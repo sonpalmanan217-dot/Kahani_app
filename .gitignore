@@ -1,0 +1,20 @@
+# Flutter / Dart
+**/.dart_tool/
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/ios/Flutter/ephemeral/
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Pods/
+*.iml
+.idea/
+.DS_Store
+
+# Machine-specific and secrets (never commit)
+**/android/local.properties
+**/android/key.properties
+*.jks
+*.keystore
+app/config/prod.json
+.env

@@ -1,0 +1,264 @@
+{
+ "_comment": "Demo content only. Videos are short placeholder clips from Flutter's sample assets; real stories are 9:16 reels. Dates are shifted so demo_anchor = now.",
+ "demo_anchor": "2026-12-05T00:00:00Z",
+ "series": [
+  {
+   "id": "ramayan",
+   "page": "katha_untold",
+   "title": "रामायण की अनकही कथाएँ",
+   "title_latin": "Ramayan ki ankahi kathayein",
+   "description": "रामायण के वो प्रसंग जो अक्सर छूट जाते हैं।",
+   "poster_url": "",
+   "sort_order": 1
+  },
+  {
+   "id": "mahabharat",
+   "page": "katha_untold",
+   "title": "महाभारत: अनसुने योद्धा",
+   "title_latin": "Mahabharat anasune yoddha",
+   "description": "कुरुक्षेत्र के वो योद्धा जिनकी कहानी कम सुनी गई।",
+   "poster_url": "",
+   "sort_order": 2
+  },
+  {
+   "id": "devi_kathayein",
+   "page": "ansuni_kathayein",
+   "title": "देवी की कथाएँ",
+   "title_latin": "Devi ki kathayein",
+   "description": "शक्ति के रूपों की अनसुनी कहानियाँ।",
+   "poster_url": "",
+   "sort_order": 3
+  },
+  {
+   "id": "shiv_puran",
+   "page": "ansuni_kathayein",
+   "title": "शिव पुराण",
+   "title_latin": "Shiv Puran",
+   "description": "सृष्टि, शिव और शक्ति की पूरी कथा।",
+   "poster_url": "",
+   "sort_order": 4
+  }
+ ],
+ "episodes": [
+  {
+   "id": "ramayan-01",
+   "page": "katha_untold",
+   "series_id": "ramayan",
+   "episode_number": 1,
+   "title": "शबरी की प्रतीक्षा",
+   "title_latin": "Shabari ki pratiksha",
+   "summary": "वर्षों की प्रतीक्षा और एक मीठा बेर।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 217,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "shabari",
+    "ram",
+    "ramayan"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-01T00:00:00Z"
+  },
+  {
+   "id": "ramayan-02",
+   "page": "katha_untold",
+   "series_id": "ramayan",
+   "episode_number": 2,
+   "title": "कुंभकर्ण की नींद",
+   "title_latin": "Kumbhkaran ki neend",
+   "summary": "एक वरदान जो श्राप बन गया।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4",
+   "duration_sec": 254,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "kumbhkaran",
+    "ravan",
+    "ramayan"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-02T00:00:00Z"
+  },
+  {
+   "id": "ramayan-03",
+   "page": "katha_untold",
+   "series_id": "ramayan",
+   "episode_number": 3,
+   "title": "उर्मिला का त्याग",
+   "title_latin": "Urmila ka tyag",
+   "summary": "चौदह वर्ष की नींद, जिसकी कथा कम कही गई।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 291,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "urmila",
+    "lakshman",
+    "ramayan"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-04T23:00:00Z"
+  },
+  {
+   "id": "ramayan-04",
+   "page": "katha_untold",
+   "series_id": "ramayan",
+   "episode_number": 4,
+   "title": "लक्ष्मण रेखा का सच",
+   "title_latin": "Lakshman rekha ka sach",
+   "summary": "सीता की रक्षा के लिए खींची गई रेखा का असली रहस्य।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4",
+   "duration_sec": 328,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "lakshman",
+    "sita",
+    "ramayan"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-05T12:00:00Z"
+  },
+  {
+   "id": "mahabharat-01",
+   "page": "katha_untold",
+   "series_id": "mahabharat",
+   "episode_number": 1,
+   "title": "बर्बरीक: तीन बाण",
+   "title_latin": "Barbarik teen baan",
+   "summary": "वह योद्धा जो युद्ध एक पल में ख़त्म कर सकता था।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 365,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "barbarik",
+    "khatu shyam",
+    "mahabharat"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-03T00:00:00Z"
+  },
+  {
+   "id": "mahabharat-02",
+   "page": "katha_untold",
+   "series_id": "mahabharat",
+   "episode_number": 2,
+   "title": "इरावान का बलिदान",
+   "title_latin": "Iravan ka balidan",
+   "summary": "अर्जुन का पुत्र, जिसकी बलि से युद्ध शुरू हुआ।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4",
+   "duration_sec": 402,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "iravan",
+    "arjun",
+    "mahabharat"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-04T00:00:00Z"
+  },
+  {
+   "id": "devi-01",
+   "page": "ansuni_kathayein",
+   "series_id": "devi_kathayein",
+   "episode_number": 1,
+   "title": "छिन्नमस्ता का रहस्य",
+   "title_latin": "Chhinnamasta ka rahasya",
+   "summary": "देवी का सबसे रहस्यमय रूप।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 439,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "chhinnamasta",
+    "devi",
+    "shakti"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-02T12:00:00Z"
+  },
+  {
+   "id": "devi-02",
+   "page": "ansuni_kathayein",
+   "series_id": "devi_kathayein",
+   "episode_number": 2,
+   "title": "धूमावती: विधवा देवी",
+   "title_latin": "Dhumavati vidhva devi",
+   "summary": "दस महाविद्याओं में सबसे अलग।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4",
+   "duration_sec": 476,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "dhumavati",
+    "mahavidya",
+    "devi"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-12-04T12:00:00Z"
+  },
+  {
+   "id": "shiv-01",
+   "page": "ansuni_kathayein",
+   "series_id": "shiv_puran",
+   "episode_number": 1,
+   "title": "शिवलिंग की उत्पत्ति",
+   "title_latin": "Shivling ki utpatti",
+   "summary": "ब्रह्मा और विष्णु की खोज।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 513,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "shiv",
+    "shivling",
+    "brahma",
+    "vishnu"
+   ],
+   "premium_only": true,
+   "publish_at": "2026-12-01T16:00:00Z"
+  },
+  {
+   "id": "shiv-02",
+   "page": "ansuni_kathayein",
+   "series_id": "shiv_puran",
+   "episode_number": 2,
+   "title": "सती और दक्ष यज्ञ",
+   "title_latin": "Sati aur Daksh yagya",
+   "summary": "एक यज्ञ जिसने सृष्टि हिला दी।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4",
+   "duration_sec": 550,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "sati",
+    "daksh",
+    "shiv"
+   ],
+   "premium_only": true,
+   "publish_at": "2026-12-03T18:00:00Z"
+  },
+  {
+   "id": "single-01",
+   "page": "ansuni_kathayein",
+   "series_id": null,
+   "episode_number": null,
+   "title": "एकलव्य का अंगूठा",
+   "title_latin": "Eklavya ka angutha",
+   "summary": "गुरुदक्षिणा की सबसे कठिन कथा।",
+   "video_url": "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4",
+   "duration_sec": 587,
+   "poster_url": "",
+   "aspect_ratio": 0.5625,
+   "tags": [
+    "eklavya",
+    "drona"
+   ],
+   "premium_only": false,
+   "publish_at": "2026-11-30T00:00:00Z"
+  }
+ ]
+}
