@@ -1,0 +1,120 @@
+// Tiny Supabase REST client (PostgREST + Auth) using the service role key.
+// No dependencies, so functions deploy fast and tests can pass a fake fetch.
+
+export interface AuthUser {
+  id: string;
+  created_at?: string;
+  email?: string | null;
+  phone?: string | null;
+  is_anonymous?: boolean;
+}
+
+export class RestError extends Error {
+  constructor(public status: number, public body: string) {
+    super(`Supabase REST ${status}: ${body.slice(0, 300)}`);
+  }
+}
+
+/** Supabase Auth could not answer (5xx, 429, network): NOT the same as "bad token". */
+export class AuthUnavailableError extends Error {
+  constructor(public status: number) {
+    super(`Supabase Auth unavailable (${status})`);
+  }
+}
+
+export class Rest {
+  constructor(
+    private baseUrl: string,
+    private serviceKey: string,
+    private fetchFn: typeof fetch = fetch,
+  ) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  private headers(extra: Record<string, string> = {}): Record<string, string> {
+    const h: Record<string, string> = { apikey: this.serviceKey, "content-type": "application/json", ...extra };
+    // Legacy keys are JWTs and go in Authorization too; new sb_secret_ keys only in apikey.
+    if (this.serviceKey.startsWith("eyJ")) h.authorization = `Bearer ${this.serviceKey}`;
+    return h;
+  }
+
+  private async call(path: string, init: RequestInit): Promise<unknown> {
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, init);
+    const text = await res.text();
+    if (!res.ok) throw new RestError(res.status, text);
+    return text ? JSON.parse(text) : null;
+  }
+
+  /** GET /rest/v1/<table>?<query> */
+  select<T>(table: string, query: string): Promise<T[]> {
+    return this.call(`/rest/v1/${table}?${query}`, { headers: this.headers() }) as Promise<T[]>;
+  }
+
+  /**
+   * Every row of a query, page by page. PostgREST silently caps a response at
+   * max_rows (1000 on Supabase), so one big select can lose rows without error.
+   * `query` must have a total `order` (end it with a unique column such as id).
+   */
+  async selectAll<T>(table: string, query: string, pageSize = 1000): Promise<T[]> {
+    const out: T[] = [];
+    for (let offset = 0;; offset += pageSize) {
+      const page = await this.select<T>(table, `${query}&limit=${pageSize}&offset=${offset}`);
+      out.push(...page);
+      if (page.length < pageSize) return out;
+      if (offset > 1_000_000) throw new Error(`selectAll ${table}: too many rows`);
+    }
+  }
+
+  /** POST rows. onConflict + mode -> upsert ("merge") or insert-if-missing ("ignore"). */
+  insert<T>(
+    table: string,
+    rows: unknown,
+    opts: { onConflict?: string; mode?: "merge" | "ignore"; returning?: boolean } = {},
+  ): Promise<T[]> {
+    const prefer = [opts.returning === false ? "return=minimal" : "return=representation"];
+    if (opts.mode === "merge") prefer.push("resolution=merge-duplicates");
+    if (opts.mode === "ignore") prefer.push("resolution=ignore-duplicates");
+    const q = opts.onConflict ? `?on_conflict=${encodeURIComponent(opts.onConflict)}` : "";
+    return this.call(`/rest/v1/${table}${q}`, {
+      method: "POST",
+      headers: this.headers({ prefer: prefer.join(",") }),
+      body: JSON.stringify(rows),
+    }).then((r) => (r ?? []) as T[]);
+  }
+
+  rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
+    return this.call(`/rest/v1/rpc/${fn}`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(args),
+    }) as Promise<T>;
+  }
+
+  /**
+   * Validates a user's access token with Supabase Auth. null = invalid/expired
+   * (401/403/400). Throws AuthUnavailableError when Auth itself is failing, so
+   * callers answer 503 (retry) instead of "unauthorized".
+   */
+  async getUser(jwt: string): Promise<AuthUser | null> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.baseUrl}/auth/v1/user`, {
+        headers: { apikey: this.serviceKey, authorization: `Bearer ${jwt}` },
+      });
+    } catch {
+      throw new AuthUnavailableError(0);
+    }
+    if (!res.ok) {
+      await res.body?.cancel();
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) return null;
+      throw new AuthUnavailableError(res.status);
+    }
+    const u = await res.json() as AuthUser;
+    return u && typeof u.id === "string" ? u : null;
+  }
+}
+
+/** PostgREST filter value quoting for eq./in. filters. */
+export function pgrstValue(v: string): string {
+  return encodeURIComponent(/^[A-Za-z0-9_.:-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
+}

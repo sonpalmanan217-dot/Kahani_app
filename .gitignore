@@ -1,20 +1,89 @@
-# Flutter / Dart
-**/.dart_tool/
-**/build/
-**/.flutter-plugins
-**/.flutter-plugins-dependencies
-**/ios/Flutter/ephemeral/
-**/ios/Flutter/Generated.xcconfig
-**/ios/Flutter/flutter_export_environment.sh
-**/ios/Pods/
-*.iml
-.idea/
-.DS_Store
+# Kahani monorepo: app/ (Flutter), admin/ (Vite + React), backend/ (Supabase, Cloudflare, Python).
+# app/, admin/ and backend/cloudflare/ also have their own .gitignore files.
 
-# Machine-specific and secrets (never commit)
-**/android/local.properties
-**/android/key.properties
+# ---------------------------------------------------------------- secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+**/.dev.vars
+**/.dev.vars.*
+*.pem
+*.p12
+*.p8
 *.jks
 *.keystore
-app/config/prod.json
-.env
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist
+**/service-account*.json
+# Packaged media keys if you run package_hls.py locally
+**/key.bin
+**/keyinfo.txt
+
+# ---------------------------------------------------------------- Supabase CLI
+backend/supabase/.temp/
+backend/supabase/.branches/
+supabase/.temp/
+
+# ---------------------------------------------------------------- Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+app/build/
+**/build/
+app/coverage/
+*.g.dart.tmp
+app/ios/Pods/
+app/ios/.symlinks/
+app/android/.gradle/
+app/android/local.properties
+app/debug-info/
+**/split-debug-info/
+
+# ---------------------------------------------------------------- Node (admin, worker)
+node_modules/
+dist/
+dist-demo/
+*.tsbuildinfo
+.wrangler/
+.vite/
+npm-debug.log*
+yarn-error.log*
+.npm/
+
+# ---------------------------------------------------------------- Python (packager, Hermes)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+kahani-job-*/
+
+# ---------------------------------------------------------------- test / scratch output
+*.log
+coverage/
+tmp/
+.tmp/
+screenshots/tmp/
+screenshots/_tmp/
+**/screenshots/tmp/
+**/screenshots/_tmp/
+*.tmp.png
+# Large raw videos dropped in for local testing
+*.mp4
+*.mov
+*.mkv
+*.webm
+!app/assets/**/*.mp4
+
+# ---------------------------------------------------------------- OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+*.swp

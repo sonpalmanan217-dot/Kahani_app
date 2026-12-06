@@ -1,0 +1,39 @@
+# Supabase CLI config for the Kahani backend. Run CLI commands from the `backend/` folder:
+#   cd backend
+#   supabase login
+#   supabase link --project-ref <PROJECT_REF>
+#   supabase functions deploy            (deploys every function below)
+#   supabase secrets set --env-file supabase/functions/.env   (copy .env.example first)
+#
+# The database schema is applied by pasting schema.sql (then seed.sql) into the SQL Editor.
+project_id = "kahani"
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[auth]
+# The app signs every device in anonymously so each viewer has a user id.
+enable_anonymous_sign_ins = true
+
+# verify_jwt = false everywhere: each function checks the caller itself
+# (user token via Supabase Auth, the service role key, a webhook secret or Google's
+# signature). This also lets browser CORS preflights through and works with the new
+# Supabase API keys.
+
+[functions.video-token]
+verify_jwt = false
+
+[functions.publish-catalog]
+verify_jwt = false
+
+[functions.r2-upload-url]
+verify_jwt = false
+
+# Called by RevenueCat (Authorization header = REVENUECAT_WEBHOOK_AUTH).
+[functions.revenuecat-webhook]
+verify_jwt = false
+
+# Called by Google AdMob (signed query string, no JWT).
+[functions.admob-ssv]
+verify_jwt = false

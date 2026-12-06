@@ -1,0 +1,79 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../motion.dart';
+import '../tokens.dart';
+
+/// Anything tappable: scales to 94% while pressed, springs back in 120 ms,
+/// and gives a light haptic tick. Use instead of InkWell (no ripples).
+class Pressable extends StatefulWidget {
+  const Pressable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.onDoubleTap,
+    this.scale = KMotion.pressScale,
+    this.haptic = true,
+    this.semanticLabel,
+    this.button = true,
+    this.behavior = HitTestBehavior.opaque,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDoubleTap;
+  final double scale;
+  final bool haptic;
+  final String? semanticLabel;
+  final bool button;
+  final HitTestBehavior behavior;
+
+  @override
+  State<Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<Pressable> {
+  bool _down = false;
+
+  bool get _enabled => widget.onTap != null || widget.onLongPress != null || widget.onDoubleTap != null;
+
+  void _set(bool v) {
+    if (_down != v && mounted) setState(() => _down = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = context.reduceMotion;
+    Widget child = AnimatedScale(
+      scale: _down && !reduce ? widget.scale : 1,
+      duration: KMotion.fast,
+      curve: _down ? Curves.easeOut : KMotion.overshoot,
+      child: AnimatedOpacity(opacity: _down && reduce ? 0.7 : 1, duration: KMotion.fast, child: widget.child),
+    );
+    if (!_enabled) return child;
+    child = GestureDetector(
+      behavior: widget.behavior,
+      onTapDown: (_) => _set(true),
+      onTapUp: (_) => _set(false),
+      onTapCancel: () => _set(false),
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              if (widget.haptic) HapticFeedback.lightImpact();
+              widget.onTap!();
+            },
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              _set(false);
+              HapticFeedback.mediumImpact();
+              widget.onLongPress!();
+            },
+      onDoubleTap: widget.onDoubleTap,
+      child: child,
+    );
+    return Semantics(button: widget.button, label: widget.semanticLabel, child: child);
+  }
+}

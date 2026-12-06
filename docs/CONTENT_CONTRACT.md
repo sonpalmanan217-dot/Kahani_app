@@ -1,66 +1,329 @@
-# Content contract: how Hermes publishes to the app
+# Content contract: how content gets into the app (v4)
 
-The app shows whatever is in two Supabase tables, `series` and `episodes`.
-Each episode is one full story **video**. Hermes adds one row per finished
-video with `backend/hermes/publish_episode.py`.
+The app shows whatever is in four Supabase tables: `genres`, `series`,
+`episodes` and `shorts` (schema: `backend/supabase/schema.sql`, demo rows:
+`backend/supabase/seed.sql`). Every episode is one 1–2 minute **vertical
+video**. Every short is a short clip that sends viewers to a series ("Watch
+full story").
 
-## Flow
+Text comes in pairs: `title` is **Hindi**, `title_en` is **English** (same for
+`description`, `summary`, `cliffhanger`, `part_label`, `caption`). The app
+shows the viewer's language and falls back to the other one when empty.
 
-1. Hermes makes the full story video (as now) and a poster image.
-2. Hermes cuts the reel for Instagram (as now).
-3. **New:** Hermes runs one of these:
-   - `python3 publish_episode.py --meta episode.json --video story.mp4 --poster poster.jpg`
-     uploads both to the public `media` bucket in Supabase.
-   - `python3 publish_episode.py --meta episode.json --video-url https://<your-video-cdn>/story.mp4 --poster poster.jpg`
-     when the video is already on a video CDN (recommended once you have many viewers).
+What changed in v4:
 
-   Either way the row lands with `status = pending_review`.
-4. You approve: set `status` to `published` in Supabase Table Editor, or
-   `python3 publish_episode.py --approve-id <id>`. Add `--approve` in step 3 to skip review.
-5. The app shows it from `publish_at`. Anyone can unlock it up to 24 hours early
-   with a rewarded ad.
+- Videos live on **Cloudflare R2** (private bucket `kahani-media`) as
+  **encrypted HLS**. A row points at its stream with `media_path`
+  (`v/<episodeId>/<ver>/master.m3u8`); nobody can play it without a
+  short-lived token from the `video-token` function. `video_url` is only for
+  old/demo public mp4s.
+- The app loads one **public catalog file** (`catalog/v1.json` on the media
+  CDN) instead of querying Supabase. It is rebuilt by the `publish-catalog`
+  function — **after changing content, press "Publish catalog now"** in the
+  admin panel (Hermes and the packager do it automatically).
+- An **admin panel** (`admin/`) edits everything; admins are listed in the
+  `admins` table.
+- New Home flags: `featured`, `todays_pick_date`, `instagram_part2`.
 
-## Episode fields (`episode.json`)
+## Ways content arrives
+
+1. **Admin panel** (recommended): create the series, create the episode,
+   upload the video file. The upload goes straight to R2 (`incoming/…`), a
+   `media_jobs` row tracks packaging, and the packager
+   (`backend/media/package_incoming.py`) fills in `media_path`, `media_ver`,
+   `duration_sec` (and a poster if none). Approve, then publish the catalog.
+2. **Hermes** (automation):
+   - `python3 publish_episode.py --meta ep.json --video ep.mp4 [--poster poster.jpg] [--clip clip15s.mp4]`
+     packages the video to encrypted HLS, uploads it to R2 and writes
+     `media_path`/`media_ver` (needs ffmpeg).
+   - `--video-url https://…` still works (LEGACY: public, not protected).
+   - Shorts: the same with `--short --meta short.json`.
+   - New rows land as `status = pending_review`; `--approve` publishes at once,
+     `--approve-id <id>` approves later. The script calls `publish-catalog`
+     at the end (`--no-catalog` to skip).
+3. **SQL / Table Editor** for one-off fixes. Remember to publish the catalog.
+
+### Safety rules
+
+- **Re-running never unpublishes.** If a row is already `published`, a re-run
+  (to fix a typo or replace the poster) keeps it live.
+- **`publish_at` must have a timezone** (`+05:30` or `Z`). The admin panel
+  shows and enters times in IST.
+- **Cache-busting names.** Every packaged video gets a new `<ver>` folder and
+  every poster a content hash in its name, so phones and the CDN never show a
+  stale copy (files are cached "immutable").
+- **One Today's pick per date.** Clear the old episode's `todays_pick_date`
+  before giving the same date to another one.
+
+## Genres (`genres`)
+
+| Field | Example | Notes |
+|---|---|---|
+| `id` | `mythology` | Lowercase. Used by series and by viewers' interests. |
+| `title` / `title_en` | `पौराणिक` / `Mythology` | Shown as a word label (never a colour). |
+| `art` | URL | Tile image (9:16). Poster uploads give `https://<media>/p/genre/<id>/<hash>.webp`. |
+| `sort_order` | `1` | |
+
+Starter genres: mythology, suspense, romance, facts, news, horror, history,
+motivation, devotional. Admins can add, rename and reorder genres.
+
+## Series (`series`)
+
+| Field | Example | Notes |
+|---|---|---|
+| `id` | `mahabharat-untold` | Permanent. |
+| `genre` | `mythology` | Must exist in `genres`. |
+| `title` / `title_en` | `महाभारत की अनकही कथाएँ` / `Untold Tales of the Mahabharat` | |
+| `description` / `description_en` | | One or two lines. |
+| `poster_url` | URL | Vertical 9:16 (1080 x 1920). |
+| `trailer_url` | URL | Optional mp4/HLS, ~45 s. |
+| `total_episodes` | `40` | Planned length. `0` = count published ones. |
+| `app_only` | `true` | "APP ONLY" badge; its episodes play with the moving watermark. |
+| `new_ep_daily` | `true` | "NEW EP DAILY" badge. |
+| `views` | `210000` | Counted by the app (`bump_view`), shown as "2.1L views". |
+| `tags` | `["karna","krishna"]` | Extra Hinglish search words. |
+| `sort_order` | `1` | |
+| `hidden` | `false` | v4. `true` = only admins see it (prepare a series before launch). |
+
+## Episodes (`episodes`, `episode.json`)
 
 | Field | Required | Example | Notes |
 |---|---|---|---|
-| `id` | yes | `ramayan-05` | lowercase, digits, `-` or `_`. Permanent: used in share links. Same id again = update. |
-| `page` | yes | `katha_untold` | `katha_untold` or `ansuni_kathayein` (which shelf). |
-| `title` | yes | `हनुमान और सुरसा` | Hindi title shown on the video. |
-| `title_latin` | no | `Hanuman aur Sursa` | Hinglish spelling, used by search. Strongly recommended. |
-| `series_id` | no | `ramayan` | Must exist in `series`. Leave out for a one-off story. |
-| `episode_number` | if series | `5` | Order inside the series. |
-| `summary` | no | `समुद्र पार…` | One line under the title. |
-| `duration_sec` | yes | `420` | Length of the full video, shown on cards before it loads. |
-| `aspect_ratio` | no | `0.5625` | width / height. `0.5625` = 9:16 reel (default), `1.7778` = 16:9 (gets a full-screen landscape button). |
-| `tags` | no | `["hanuman","sundarkand"]` | Extra search words (Hinglish). |
-| `publish_at` | no | `2026-12-06T06:00:00+05:30` | When it goes live. Default: now. Schedule the daily story here. |
-| `premium_only` | no | `false` | Ignored while Premium is switched off (launch). |
+| `id` | yes | `mahabharat-untold-09` | lowercase, digits, `-` or `_`. Permanent: used in share links and R2 paths. |
+| `series_id` | yes | `mahabharat-untold` | Must exist in `series`. |
+| `episode_number` | yes | `9` | Order inside the series (unique per series). |
+| `title` / `title_en` | yes / recommended | `कर्ण का अंतिम दान` / `Karna's Last Gift` | |
+| `summary` / `summary_en` | no | | One line under the title in the player. |
+| `cliffhanger` / `cliffhanger_en` | no | | Episode-end screen + share caption hook. |
+| `app_code` | no | `K482` | `K` + 2–5 digits, unique. Typing it in Search, `kahani://code/K482` or `https://kahani.app/k482` jumps here. |
+| `part_label` / `part_label_en` | with `app_code` | `भाग 2` / `Part 2` | |
+| `instagram_part2` | no | `true` | v4. Show in Home › "From Instagram · Part 2s". |
+| `featured` | no | `false` | v4. Promote on Home. |
+| `todays_pick_date` | no | `2026-12-06` | v4. Home "Today's pick" for that **IST** date (one per date). |
+| `access` | no | `free` | `free`, `ad` (one rewarded ad unlocks it, or Premium) or `premium` (Premium only; watermarked). |
+| `likes` / `views` | no | `12000` | Starting counts; the app increments them. |
+| `duration_sec` | yes | `108` | Filled by the packager when you upload through the admin panel. |
+| `aspect_ratio` | no | `0.5625` | width / height. |
+| `tags` | no | `["karna","daan"]` | |
+| `publish_at` | no | `2026-12-06T06:00:00+05:30` | Goes live then. Premium viewers can watch up to 24 h early. |
+| `status` | — | `pending_review` | `pending_review` → `published` (or `rejected`). |
 
-Set by the script, not by you: `video_url`, `poster_url`, `status`, `source`.
+Set by the pipeline, not by hand: `media_path` (`v/<id>/<ver>/master.m3u8`),
+`media_ver`, `video_url` (legacy only), `poster_url`, `clip_url` (public 15 s
+share clip), `source`.
+
+## Shorts (`shorts`, `short.json` with `--short`)
+
+| Field | Required | Example | Notes |
+|---|---|---|---|
+| `id` | yes | `sh-karna` | |
+| `series_id` | yes | `mahabharat-untold` | "Watch full story" opens this series at episode 1. |
+| `episode_id` | no | `mahabharat-untold-09` | The episode the clip comes from. |
+| `title` / `title_en` | yes / recommended | | |
+| `caption` / `caption_en` | no | | |
+| `featured`, `likes`, `views`, `duration_sec`, `publish_at` | no | | As for episodes. |
+
+Set by the pipeline: `media_path` (`s/<shortId>/<ver>/master.m3u8`), `media_ver`, `video_url` (legacy), `poster_url`.
+
+## Media on R2 (bucket `kahani-media`, private)
+
+| Path | What | Who can read |
+|---|---|---|
+| `v/<episodeId>/<ver>/master.m3u8`, `…/<rendition>/index.m3u8`, `…/seg_00001.ts` | encrypted HLS (720p + 480p) | Worker, with a valid token |
+| `s/<shortId>/<ver>/…` | shorts, same layout | Worker, with a valid token |
+| `k/<id>/<ver>/key.bin` | 16-byte AES-128 key (episodes and shorts) | Worker, with a valid token, `no-store` |
+| `p/<kind>/<id>/<hash>.webp` | posters / art / share clips | public via Worker, cached 1 year |
+| `incoming/<uuid>.mp4` | raw admin uploads waiting for the packager | nobody (deleted after packaging) |
+| `catalog/v1.json` | public catalog snapshot | public via Worker, cached 60 s |
+
+## The public catalog (`GET <MEDIA_BASE_URL>/catalog/v1.json`)
+
+Built by `publish-catalog`; the app loads it at start (ETag), falls back to
+Supabase REST, then to its bundled copy.
+
+```json
+{
+  "version": "3f9c0a7b1d2e4f60",            // hash of the content
+  "generated_at": "2026-12-05T06:30:00.000Z",
+  "genres":   [{ "id", "title", "title_en", "art", "sort_order" }],
+  "series":   [{ "id", "genre", "title", "title_en", "description", "description_en", "poster_url",
+                 "trailer_url", "total_episodes", "app_only", "new_ep_daily", "views", "tags", "sort_order" }],
+  "episodes": [{ "id", "series_id", "episode_number", "title", "title_en", "summary", "summary_en",
+                 "cliffhanger", "cliffhanger_en", "app_code", "part_label", "part_label_en", "access",
+                 "likes", "views", "clip_url", "duration_sec", "poster_url", "aspect_ratio", "tags",
+                 "publish_at", "featured", "todays_pick_date", "instagram_part2",
+                 "media": "hls" | "legacy" }],
+  "shorts":   [{ "id", "series_id", "episode_id", "title", "title_en", "caption", "caption_en",
+                 "poster_url", "likes", "views", "duration_sec", "publish_at", "featured",
+                 "media": "hls" | "legacy" }]
+}
+```
+
+- Contains **no video URLs, media paths or keys**. To play anything the app
+  calls `video-token`.
+- Episodes: `published`, `publish_at` ≤ now + 24 h (the app locks the early
+  window for non-Premium), series not hidden, has a video. Ordered by series,
+  then episode number. Shorts: published and live, newest first. Rows with no
+  video yet are left out.
+- `"media": "legacy"` = old public mp4 (downloadable for offline as before);
+  `"hls"` = protected stream.
+- Scheduled episodes appear once the catalog is rebuilt within 24 h of their
+  `publish_at`. The admin panel re-publishes 15 s after every save, and the
+  **required** 15-minute cron (schema.sql, end; `docs/LAUNCH_CHECKLIST.md` step 4)
+  rebuilds it for everything scheduled ahead of time.
+- The builder pages through every table (PostgREST returns at most 1000 rows
+  per request), so large libraries are never cut off.
+- Public REST reads (`/rest/v1/episodes`) never return episodes of hidden
+  series, and legacy rows with a public `video_url` only when they are `free`
+  and already released. Re-package legacy premium/ad mp4s to HLS.
+
+## Edge Functions (`backend/supabase/functions/`)
+
+All live at `https://<PROJECT_REF>.supabase.co/functions/v1/<name>`; each
+checks its caller itself (`verify_jwt = false` in `config.toml`).
+
+### `video-token` (app + admin preview)
+
+`POST {"kind": "episode" | "short", "id": "<id>", "offline": false, "ad_completed": false}`
+(`"ad_unlocked": true` is accepted as an alias of `ad_completed`; the Flutter app sends `ad_unlocked`)
+with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
+
+- `200 {"url", "expires_at", "expires_in", "watermark", "protected", "kind", "id", "offline"}`
+  - `url` = `<MEDIA_BASE_URL>/<media_path>?t=<token>`; the Worker adds the
+    same token to every playlist, segment and key URL. Cache it per episode
+    until 10 min before `expires_at`; ask again on 403.
+  - Legacy/demo rows: `url` = public `video_url`, `protected: false`, `expires_at: null`.
+  - `watermark: true` for `premium` episodes and `app_only` series → show the moving user-id watermark.
+- `401 unauthorized` (bad/expired JWT only) · `503 auth_unavailable` + `Retry-After`
+  (Supabase Auth failing: retry, do not show "locked") ·
+  `404 not_found` (missing, unpublished, > 24 h ahead, hidden series) ·
+  `429 rate_limited` + `Retry-After` (per user per hour: episodes 300
+  `VIDEO_TOKEN_PER_HOUR`, shorts 1500 `SHORT_TOKEN_PER_HOUR`; the app shows "try again", not a lock) ·
+  `403 {"error": "locked", "reason": …}` where reason is
+  `needs_ad` (show the unlock sheet), `needs_premium`, `early_access`
+  (Premium-only early window) or `offline_needs_premium`.
+- Access rules: `free` → everyone; `ad` → a row in `ad_unlocks` or Premium;
+  `premium` → `entitlements.premium_until > now`. Admins can preview anything.
+- Rewarded ads: the app sets AdMob server-side verification options
+  `userId = <Supabase user id>`, `customData = "<user id>|<episode id>"` (the app's format;
+  `"<user id>:<episode id>"`, JSON `{"u","e"}` or a bare episode id are accepted too).
+  Google then calls `admob-ssv`, which records the unlock. If that callback has
+  not arrived yet, the app calls `video-token` again with
+  `"ad_unlocked": true` (or `"ad_completed": true`) and retries for a few seconds.
+  With `ADMOB_SSV_REQUIRED=true` (the default) that claim alone unlocks nothing;
+  with `false` (temporary fallback only) it is accepted up to `AD_CLAIMS_PER_DAY`
+  (10) times a day, never for accounts younger than `AD_CLAIM_MIN_ACCOUNT_AGE_SEC` (10 min).
+- `admob-ssv` only accepts callbacks for Kahani's own rewarded ad units
+  (`ADMOB_AD_UNIT_IDS`) that are at most `ADMOB_SSV_MAX_AGE_SEC` (6 h) old.
+- Offline: `"offline": true` returns a 7-day token (`"o": 1`) for anything the
+  viewer may watch (`OFFLINE_REQUIRES_PREMIUM=true` makes it Premium-only; the
+  app then shows "unlock this episode first" instead of "download failed").
+
+Token format (shared with the Cloudflare Worker, secret `MEDIA_TOKEN_SECRET`):
+`t = base64url(JSON) + "." + base64url(HMAC_SHA256(secret, base64url(JSON)))`,
+JSON `{"s": "v/<id>/<ver>/", "k": "k/<id>/<ver>/", "u": "<user id>", "exp": <unix s>, "w": 0|1, "o"?: 1}`.
+Playback tokens last 4 h, offline tokens 7 days. `<id>` is `[A-Za-z0-9_-]{1,100}` and
+`<ver>` `[A-Za-z0-9._-]{1,40}` (the Worker rejects anything wider as `bad_scope`).
+Shared test vector (checked by both the Deno and the Worker test suites, see
+`backend/supabase/functions/tests/cross_component_test.ts`): secret `kahani-test-secret`,
+payload `{"s":"v/mahabharat-untold-09/a1b2c3/","k":"k/mahabharat-untold-09/a1b2c3/","u":"00000000-0000-0000-0000-000000000003","exp":1767225600,"w":1}`
+→ signature `gBRmVJtxsM1fAfv_7MX4UfnoyeTpjbjiPohXOlNThaQ`.
+
+### `publish-catalog` (admin panel, Hermes, packager, cron)
+
+`POST {}` (optional `{"trigger": "hermes", "dry_run": true}`) with an admin's
+token or the service role key → builds the catalog, PUTs it to R2
+`catalog/v1.json` (`Cache-Control: public, max-age=60, stale-while-revalidate=600`),
+logs to `catalog_publish_log`.
+`200 {"ok", "version", "bytes", "counts": {"genres", "series", "episodes", "shorts"}, "published_at", "key"}`;
+`dry_run` returns the catalog without uploading.
+
+### `r2-upload-url` (admin panel)
+
+- `target_id` may also be sent as `id` (the admin panel sends both).
+- Video: `POST {"purpose": "video", "kind": "episode" | "short", "target_id", "ext": "mp4" | "mov" | "m4v" | "webm" | "mkv"}` →
+  `{"upload_url", "method": "PUT", "key": "incoming/<uuid>.mp4", "expires_in", "job_id"}`.
+  The row must already exist. A `media_jobs` row is created with
+  `status = 'uploading'`; after the browser's PUT succeeds, the panel sets it
+  to `queued` and the packager takes it from there. If the PUT fails or is
+  cancelled the panel sets it to `cancelled`; an `uploading` job older than
+  6 h (the URL lifetime) is treated as abandoned, and the panel shows a Cancel
+  button for an unfinished upload (tab closed). The packager claims jobs with
+  `claim_media_job()` (sets `started_at`, `attempts`); a job stuck in
+  `processing` for 1 h is re-queued (failed after 3 attempts).
+- Poster/art: `POST {"purpose": "poster", "kind": "series" | "episode" | "short" | "genre", "target_id", "ext": "webp", "hash": "<sha256 hex>"}` →
+  `{"upload_url", "method": "PUT", "key": "p/<kind>/<id>/<hash>.webp", "public_url"}`;
+  save `public_url` into `poster_url` / `art`.
+- The R2 bucket needs a CORS rule allowing `PUT` from the admin origin.
+
+### `revenuecat-webhook` (RevenueCat)
+
+RevenueCat → Integrations → Webhooks: URL `…/functions/v1/revenuecat-webhook`,
+Authorization header = the `REVENUECAT_WEBHOOK_AUTH` secret. The app logs in
+to RevenueCat with the Supabase user id. Purchases/renewals set
+`entitlements.premium_until` to the expiration; cancellations keep access until
+then; expirations end it; transfers move it. A longer complimentary grant by
+an admin is never shortened. `SANDBOX` events (TestFlight / Play testers) are
+ignored unless `REVENUECAT_ALLOW_SANDBOX=true`.
+
+### `admob-ssv` (Google AdMob)
+
+AdMob → ad unit → Server-side verification → callback URL
+`…/functions/v1/admob-ssv`. Verifies Google's ECDSA signature (keys from
+`gstatic.com/admob/reward/verifier-keys.json`), then ignores callbacks whose
+`ad_unit` is not in `ADMOB_AD_UNIT_IDS` (Google signs every publisher's
+callbacks with the same keys) or that are older than 6 h, inserts
+`ad_unlocks(user, episode, source='ssv')` and only then records the
+transaction in `admob_ssv_log` (so an AdMob retry after a failed insert still
+unlocks; replays are harmless).
+
+Function secrets: `backend/supabase/functions/.env.example`.
+
+## Users and library (signed-in, incl. anonymous)
+
+The app calls `signInAnonymously()` on first start; phone OTP later links the
+same user. A `profiles` row is created automatically.
+
+| Table / RPC | Use |
+|---|---|
+| `profiles(id, phone, display_name, language, interests, …)` | own row: read/update |
+| `entitlements(user_id, premium_until, source, …)` | own row: read only (`is_premium()` RPC) |
+| `ad_unlocks(user_id, episode_id, source, created_at)` | own rows: read only |
+| `user_list(user_id, series_id, created_at)` | own rows: read/insert/delete (`user_id` defaults to you) |
+| `user_progress(user_id, episode_id, position_sec, completed, updated_at)` | own rows: upsert with `on_conflict=user_id,episode_id`, batched every 30 s / on pause |
+| `user_likes(user_id, episode_id, kind, created_at)` | own rows: read; change only via `toggle_like` |
+| `rpc/bump_view {"p_episode_id": id, "p_kind": "episode"\|"short"}` | +1 view (once per user per item per 6 h); returns the count |
+| `rpc/toggle_like {"p_episode_id": id, "p_kind": "episode"\|"short"}` | returns `{"liked": bool, "likes": n}`; 120 per hour |
+
+## Admins
+
+- `admins(user_id, role 'owner' | 'editor')`. Admins read everything (incl.
+  pending/hidden rows) and write genres, series, episodes, shorts and media
+  jobs; owners also add/remove admins (`admin_add(email, role)`).
+- Make yourself the first owner: snippet at the bottom of `backend/supabase/seed.sql`.
+- Admin RPCs: `admin_find_users(query)` (phone digits, e-mail or user id →
+  user, premium status), `admin_set_premium(user_id, until)` (complimentary
+  Premium; `until = null` revokes), `catalog_status` view
+  (`last_published_at` vs `content_changed_at` → "catalog out of date").
+- `media_jobs(id, kind, target_id, incoming_key, status, error, progress, media_path, media_ver, result, attempts, …)`:
+  `uploading` → `queued` → `processing` → `done` | `failed` (`cancelled`).
+  Set a failed job back to `queued` to retry.
 
 ## Files
 
-- **Video:** mp4, H.264 video + AAC audio, 9:16 (1080 x 1920 or 720 x 1280), "fast start"
-  (moov atom at the front) so it starts playing before it fully downloads.
-  With ffmpeg: `ffmpeg -i in.mp4 -c:v libx264 -crf 23 -preset medium -c:a aac -b:a 128k -movflags +faststart story.mp4`.
-  HLS (`.m3u8`) also plays, but can't be saved for offline viewing.
-- **Poster:** jpg or webp, same shape as the video (1080 x 1920 for 9:16). Shown on every card
-  and while the video loads, so pick a strong frame with the main character.
+- **Video:** any mp4/mov, ideally 9:16 1080 x 1920 or 720 x 1280. The packager
+  makes 720p (~1.8 Mbps) and 480p (~0.8 Mbps) encrypted HLS with 4 s segments.
+- **Poster:** jpg/webp/png 1080 x 1920. Default: a frame from the video.
+- **Share clip:** 15 s mp4 with the app link (auto-made if not given).
 
-## Series
+## Links
 
-Add new series once, in Supabase Table Editor > `series`
-(`id`, `page`, `title`, `title_latin`, `description`, `poster_url`, `sort_order`).
-
-## What the app reads
-
-`GET {SUPABASE_URL}/rest/v1/series?select=*&order=sort_order.asc` and
-`GET {SUPABASE_URL}/rest/v1/episodes?select=*&status=eq.published&publish_at=lte.<now+24h>`
-with the public anon key. Row level security only allows reading published rows,
-so the anon key in the app cannot change anything.
+- `kahani://episode/<id>`, `kahani://code/K482`, `kahani://series/<id>` always open the app.
+- `https://<SHARE_BASE_URL>/k482` (app code) and `https://<SHARE_BASE_URL>/e/<id>` are the shareable links.
 
 ## Keys
 
-- `SUPABASE_SERVICE_ROLE_KEY`: full access. Only on the Hermes server, as an environment variable.
-- `SUPABASE_ANON_KEY`: read-only. Goes into the app build.
+- `SUPABASE_SERVICE_ROLE_KEY`: full access. Only on servers (Hermes, packager, Edge Functions). Never in the app or the admin panel.
+- `SUPABASE_ANON_KEY`: public. In the app (`--dart-define`) and the admin panel; row level security decides what it can do.
+- `MEDIA_TOKEN_SECRET`: same value in the Worker and the Edge Functions. Changing it logs every player out of current streams (they just fetch a new token).
+- R2 access keys: only in Edge Function secrets and on the Hermes/packager machine.

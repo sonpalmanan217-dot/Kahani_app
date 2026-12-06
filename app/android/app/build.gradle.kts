@@ -1,13 +1,39 @@
 import java.util.Properties
 
-// Release signing: create android/key.properties (see README). Falls back to debug keys.
+// Release signing: create android/key.properties (see README).
 val keyProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// Store builds must have a real signing key and AdMob app id. For a local
+// test build without them pass -PALLOW_DEBUG_RELEASE=true (or put
+// ALLOW_DEBUG_RELEASE=true in android/gradle.properties): it then signs with
+// the debug key and uses Google's TEST AdMob app id.
+val allowDebugRelease = (project.findProperty("ALLOW_DEBUG_RELEASE") as String?)?.toBoolean() == true
+gradle.taskGraph.whenReady {
+    val releasing = allTasks.any { t ->
+        t.project == project && t.name.contains("Release") &&
+            (t.name.startsWith("assemble") || t.name.startsWith("bundle"))
+    }
+    if (releasing && !allowDebugRelease) {
+        val missing = mutableListOf<String>()
+        if (!keyProps.containsKey("storeFile")) missing += "android/key.properties (release signing key)"
+        if (project.findProperty("ADMOB_APP_ID") == null) missing += "ADMOB_APP_ID in android/gradle.properties"
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Release build is missing: " + missing.joinToString("; ") +
+                    ". See README section 5, or pass -PALLOW_DEBUG_RELEASE=true for a local test build."
+            )
+        }
+    }
+}
+
 plugins {
     id("com.android.application")
+    // gradle.properties has android.builtInKotlin=false, so the Kotlin plugin
+    // must be applied explicitly (MainActivity.kt + the kotlin {} block below need it).
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }

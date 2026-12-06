@@ -1,0 +1,27 @@
+# Kahani media Worker. Setup steps: see README.md in this folder.
+name = "kahani-media"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+# No workers.dev / preview URLs in production: serve only on your custom domain.
+workers_dev = false
+preview_urls = false
+
+# Custom domain (uncomment and set your domain after adding it to Cloudflare):
+# routes = [{ pattern = "media.example.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "kahani-media"
+
+[vars]
+# Public origin of this Worker (no trailing slash). Must match MEDIA_BASE_URL in Supabase.
+MEDIA_BASE_URL = "https://media.example.com"
+# Admin panel origin(s) allowed to call the Worker from a browser (comma-separated).
+ADMIN_ORIGIN = "https://admin.example.com"
+
+# Secret (NOT in this file):  npx wrangler secret put MEDIA_TOKEN_SECRET
+# Use the same value as the Supabase function secret MEDIA_TOKEN_SECRET.
+
+[observability]
+enabled = true
+head_sampling_rate = 0.05

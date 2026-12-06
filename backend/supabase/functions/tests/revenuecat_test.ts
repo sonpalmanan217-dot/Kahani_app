@@ -1,0 +1,117 @@
+import { assertEquals } from "./assert.ts";
+import { LIFETIME, planFromEvent, resolveUserId } from "../revenuecat-webhook/logic.ts";
+import { authorized, createRevenueCatHandler } from "../revenuecat-webhook/handler.ts";
+import { envOf, fakeRest } from "./fakes.ts";
+
+const UID = "00000000-0000-0000-0000-000000000003";
+const NOW = new Date("2026-12-05T12:00:00Z");
+const EXP = Date.parse("2027-01-05T12:00:00Z");
+const base = {
+  app_user_id: UID,
+  expiration_at_ms: EXP,
+  event_timestamp_ms: NOW.getTime() - 1000,
+  entitlement_ids: ["premium"],
+  product_id: "kahani_monthly",
+  store: "PLAY_STORE",
+};
+
+Deno.test("revenuecat: user id resolution", () => {
+  assertEquals(resolveUserId({ type: "X", app_user_id: UID }), UID);
+  assertEquals(
+    resolveUserId({ type: "X", app_user_id: "$RCAnonymousID:abc", aliases: ["$RCAnonymousID:abc", UID.toUpperCase()] }),
+    UID,
+  );
+  assertEquals(resolveUserId({ type: "X", app_user_id: "$RCAnonymousID:abc" }), null);
+});
+
+Deno.test("revenuecat: purchase/renewal grant until expiration", () => {
+  for (const type of ["INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE"]) {
+    const p = planFromEvent({ type, ...base }, null, NOW);
+    assertEquals(p.action === "upsert" && p.row.premium_until, new Date(EXP).toISOString(), type);
+  }
+  const life = planFromEvent({ type: "NON_RENEWING_PURCHASE", ...base, expiration_at_ms: null }, null, NOW);
+  assertEquals(life.action === "upsert" && life.row.premium_until, LIFETIME);
+  const p = planFromEvent({ type: "INITIAL_PURCHASE", ...base }, null, NOW);
+  assertEquals(p.action === "upsert" && [p.row.source, p.row.product_id, p.row.store], [
+    "revenuecat",
+    "kahani_monthly",
+    "PLAY_STORE",
+  ]);
+});
+
+Deno.test("revenuecat: cancellation keeps access until expiry; expiration ends it", () => {
+  const c = planFromEvent({ type: "CANCELLATION", ...base }, null, NOW);
+  assertEquals(c.action === "upsert" && c.row.premium_until, new Date(EXP).toISOString());
+  const e = planFromEvent({ type: "EXPIRATION", ...base, expiration_at_ms: NOW.getTime() - 5000 }, null, NOW);
+  assertEquals(e.action === "upsert" && e.row.premium_until, new Date(NOW.getTime() - 5000).toISOString());
+  const e2 = planFromEvent({ type: "EXPIRATION", ...base, expiration_at_ms: null }, null, NOW);
+  assertEquals(e2.action === "upsert" && e2.row.premium_until, NOW.toISOString());
+});
+
+Deno.test("revenuecat: ignores test, other entitlements, stale events; admin grant wins if longer", () => {
+  assertEquals(planFromEvent({ type: "TEST", ...base }, null, NOW).action, "ignore");
+  assertEquals(planFromEvent({ type: "RENEWAL", ...base, entitlement_ids: ["gold"] }, null, NOW).action, "ignore");
+  assertEquals(planFromEvent({ type: "RENEWAL", ...base, app_user_id: "anon" }, null, NOW).action, "ignore");
+  const stale = { premium_until: null, source: "revenuecat", last_event_at: NOW.toISOString() };
+  assertEquals(planFromEvent({ type: "EXPIRATION", ...base }, stale, NOW).action, "ignore");
+  const admin = { premium_until: "2030-01-01T00:00:00Z", source: "admin", last_event_at: null };
+  assertEquals(planFromEvent({ type: "EXPIRATION", ...base }, admin, NOW).action, "ignore");
+  const shortAdmin = { premium_until: "2026-12-10T00:00:00Z", source: "admin", last_event_at: null };
+  assertEquals(planFromEvent({ type: "RENEWAL", ...base }, shortAdmin, NOW).action, "upsert");
+  assertEquals(planFromEvent({ type: "BILLING_ISSUE", ...base, expiration_at_ms: null }, null, NOW).action, "ignore");
+});
+
+Deno.test("revenuecat: authorization header", () => {
+  assertEquals(authorized("Bearer abc", "abc"), true);
+  assertEquals(authorized("abc", "abc"), true);
+  assertEquals(authorized("Bearer abc", "Bearer abc"), true);
+  assertEquals(authorized("Bearer abd", "abc"), false);
+  assertEquals(authorized(null, "abc"), false);
+  assertEquals(authorized("anything", undefined), false);
+});
+
+Deno.test("revenuecat handler: upserts entitlement, 401 without secret, transfer", async () => {
+  const OTHER = "00000000-0000-0000-0000-000000000004";
+  const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/entitlements" && c.method === "GET") {
+      return c.query.includes(OTHER)
+        ? [{ premium_until: "2027-02-01T00:00:00.000Z", source: "revenuecat", last_event_at: null }]
+        : [];
+    }
+    return [];
+  });
+  const h = createRevenueCatHandler({ rest, env: envOf({ REVENUECAT_WEBHOOK_AUTH: "whsec" }), now: () => NOW });
+  const post = (body: unknown, auth = "Bearer whsec") =>
+    h(new Request("https://fn/", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }));
+  assertEquals((await post({ event: { type: "RENEWAL", ...base } }, "Bearer nope")).status, 401);
+  const res = await post({ event: { type: "RENEWAL", ...base } });
+  assertEquals(res.status, 200);
+  const up = calls.filter((c) => c.method === "POST").at(-1)!;
+  assertEquals(up.query, "?on_conflict=user_id");
+  assertEquals(up.prefer, "return=minimal,resolution=merge-duplicates");
+  assertEquals((up.body as { premium_until: string }).premium_until, new Date(EXP).toISOString());
+  assertEquals((await (await post({ event: { type: "TEST" } })).json()).ignored, "test event");
+  const tr = await post({ event: { type: "TRANSFER", transferred_from: [OTHER], transferred_to: [UID] } });
+  assertEquals((await tr.json()).transferred, 1);
+  const writes = calls.filter((c) => c.method === "POST").slice(-2).map((c) => c.body as Record<string, string>);
+  assertEquals(writes[0].user_id, OTHER);
+  assertEquals(writes[0].premium_until, NOW.toISOString());
+  assertEquals(writes[1].user_id, UID);
+  assertEquals(writes[1].premium_until, "2027-02-01T00:00:00.000Z");
+  assertEquals((await post("not json")).status, 400);
+});
+
+Deno.test("revenuecat: SANDBOX events are ignored unless REVENUECAT_ALLOW_SANDBOX", () => {
+  const sandbox = planFromEvent({ type: "INITIAL_PURCHASE", ...base, environment: "SANDBOX" }, null, NOW);
+  assertEquals(sandbox, { action: "ignore", reason: "sandbox event" });
+  const staging = planFromEvent(
+    { type: "INITIAL_PURCHASE", ...base, environment: "SANDBOX" },
+    null,
+    NOW,
+    "premium",
+    true,
+  );
+  assertEquals(staging.action, "upsert");
+  const prod = planFromEvent({ type: "INITIAL_PURCHASE", ...base, environment: "PRODUCTION" }, null, NOW);
+  assertEquals(prod.action, "upsert");
+});

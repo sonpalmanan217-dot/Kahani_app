@@ -1,0 +1,315 @@
+"""End-to-end packaging tests (need ffmpeg/ffprobe; skipped otherwise):
+
+* package_hls on a generated clip -> encrypted HLS that decodes only with the key
+* package_incoming: media_jobs row -> R2 (fake S3) -> row updated -> catalog published
+
+Run:  python3 -m unittest discover -s backend/media/tests -v
+"""
+
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+import package_hls  # noqa: E402
+import package_incoming  # noqa: E402
+import r2  # noqa: E402
+from supabase_rest import Supabase  # noqa: E402
+from test_r2 import FAKE_AK, FAKE_SK, FakeS3  # noqa: E402
+
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+def make_sample(path: str, seconds: int = 6, audio: bool = True) -> None:
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=360x640:rate=25:duration={seconds}"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency=330:sample_rate=48000:duration={seconds}"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+    if audio:
+        cmd += ["-c:a", "aac", "-shortest"]
+    subprocess.run(cmd + [path], check=True)
+
+
+class FakeSupabase(http.server.BaseHTTPRequestHandler):
+    tables: dict = {}
+    calls: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _auth_ok(self):
+        return self.headers.get("apikey") == "service-key" and self.headers.get("Authorization") == "Bearer service-key"
+
+    def _send(self, code, obj=None):
+        body = b"" if obj is None else json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _match(self):
+        u = urllib.parse.urlsplit(self.path)
+        table = u.path.rsplit("/", 1)[1]
+        filters, limit = [], None
+        for k, v in urllib.parse.parse_qsl(u.query):
+            if v.startswith("eq."):
+                filters.append((k, v[3:]))
+            elif k == "limit":
+                limit = int(v)
+        rows = [r for r in self.tables.get(table, []) if all(str(r.get(k)) == v for k, v in filters)]
+        return table, rows[:limit] if limit else rows
+
+    def do_GET(self):
+        if not self._auth_ok():
+            return self._send(401, {"message": "no"})
+        _t, rows = self._match()
+        self._send(200, rows)
+
+    def do_PATCH(self):
+        if not self._auth_ok():
+            return self._send(401, {"message": "no"})
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _t, rows = self._match()
+        for r in rows:
+            r.update(body)
+        self.calls.append(("PATCH", self.path, body))
+        if "return=representation" in (self.headers.get("Prefer") or ""):
+            return self._send(200, rows)
+        self._send(204)
+
+    def do_POST(self):
+        if not self._auth_ok():
+            return self._send(401, {"message": "no"})
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n)) if n else None
+        self.calls.append(("POST", self.path, body))
+        if self.path.endswith("/rest/v1/rpc/claim_media_job"):
+            queued = sorted((r for r in self.tables.get("media_jobs", []) if r.get("status") == "queued"),
+                            key=lambda r: str(r.get("created_at")))
+            if not queued:
+                return self._send(200, [])
+            j = queued[0]
+            j.update({"status": "processing", "started_at": "2026-12-01T00:00:01Z",
+                      "attempts": int(j.get("attempts") or 0) + 1, "worker": (body or {}).get("p_worker")})
+            return self._send(200, [j])
+        if "/rest/v1/" in self.path:  # upsert on id
+            table = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[1]
+            rows = self.tables.setdefault(table, [])
+            cur = next((r for r in rows if r.get("id") == body["id"]), None)
+            if cur:
+                cur.update(body)
+            else:
+                rows.append(dict(body))
+            return self._send(201)
+        self._send(200, {"ok": True, "version": 2})
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class PackageHls(unittest.TestCase):
+    def test_package_verify_and_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            make_sample(src, 9)
+            pkg = package_hls.package(src, "ep-test", "episode", ver="v1", out_dir=os.path.join(d, "o"),
+                                      watermark="Kahani app\nK482")
+            self.assertEqual(pkg.media_path, "v/ep-test/v1/master.m3u8")
+            self.assertEqual(pkg.key_path, "k/ep-test/v1/key.bin")
+            self.assertEqual(pkg.duration_sec, 9)
+            with open(os.path.join(pkg.local_dir, "720p", "index.m3u8")) as f:
+                pl = f.read()
+            self.assertIn('#EXT-X-KEY:METHOD=AES-128,URI="/k/ep-test/v1/key.bin"', pl)
+            self.assertNotIn("KEY_URI_PLACEHOLDER", pl)
+            self.assertEqual(pl.count("#EXTINF"), 3)  # 9 s / 4 s segments
+            with open(os.path.join(pkg.local_dir, "master.m3u8")) as f:
+                master = f.read()
+            self.assertIn("720p/index.m3u8", master)
+            self.assertIn("480p/index.m3u8", master)
+            self.assertFalse(os.path.exists(os.path.join(pkg.local_dir, "key.bin")))
+            self.assertEqual(os.path.getsize(pkg.key_file), 16)
+            rep = package_hls.verify(pkg)
+            self.assertEqual(rep["renditions"]["720p"]["height"], 1280)
+            self.assertEqual(rep["renditions"]["480p"]["width"], 480)
+            self.assertTrue(rep["encrypted_segments_unreadable_without_key"])
+            self.assertTrue(pkg.poster_key.startswith("p/episode/ep-test/"))
+            self.assertTrue(pkg.clip_key.startswith("p/clip/ep-test/"))
+
+    def test_short_without_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            make_sample(src, 4, audio=False)
+            pkg = package_hls.package(src, "sh-test", "short", out_dir=os.path.join(d, "o"), make_clip=False)
+            self.assertTrue(pkg.media_path.startswith("s/sh-test/"))
+            self.assertFalse(pkg.has_audio)
+            package_hls.verify(pkg)
+
+    def test_tampered_key_fails_verify(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            make_sample(src, 4)
+            pkg = package_hls.package(src, "ep-bad", out_dir=os.path.join(d, "o"), make_clip=False,
+                                      make_poster=False)
+            with open(pkg.key_file, "wb") as f:
+                f.write(b"\x00" * 16)
+            with self.assertRaises(package_hls.PackageError):
+                package_hls.verify(pkg)
+
+    def test_watermark_pam(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "w.pam")
+            package_hls.render_watermark_pam("Kahani app\nK482", p, scale=2)
+            with open(p, "rb") as f:
+                data = f.read()
+            self.assertTrue(data.startswith(b"P7\nWIDTH "))
+            self.assertIn(b"TUPLTYPE RGB_ALPHA", data)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class IncomingWorker(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s3 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeS3)
+        cls.sb = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeSupabase)
+        for s in (cls.s3, cls.sb):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        cls.r2 = r2.R2Client(FAKE_AK, FAKE_SK, "kahani-media",
+                             endpoint=f"http://127.0.0.1:{cls.s3.server_address[1]}", retries=0)
+        cls.supa = Supabase(f"http://127.0.0.1:{cls.sb.server_address[1]}", "service-key")
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in (cls.s3, cls.sb):
+            s.shutdown()
+            s.server_close()
+
+    def setUp(self):
+        FakeS3.store.clear()
+        FakeSupabase.calls.clear()
+        FakeSupabase.tables.clear()
+
+    def test_job_success(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "raw.mp4")
+            make_sample(src, 5)
+            self.r2.put("incoming/abc.mp4", src, "video/mp4")
+        FakeSupabase.tables.update({
+            "media_jobs": [{"id": "j1", "kind": "episode", "target_id": "ep-1", "incoming_key": "incoming/abc.mp4",
+                            "status": "queued", "error": None, "created_at": "2026-12-01T00:00:00Z"}],
+            "episodes": [{"id": "ep-1", "app_code": "K482", "poster_url": "", "clip_url": "", "duration_sec": 0}],
+        })
+        res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com")
+        self.assertEqual(res["status"], "done", res)
+        ep = FakeSupabase.tables["episodes"][0]
+        self.assertTrue(ep["media_path"].startswith("v/ep-1/") and ep["media_path"].endswith("/master.m3u8"))
+        self.assertEqual(ep["media_ver"], res["media_ver"])
+        self.assertEqual(ep["duration_sec"], 5)
+        self.assertTrue(ep["poster_url"].startswith("https://media.example.com/p/episode/ep-1/"))
+        self.assertTrue(ep["clip_url"].startswith("https://media.example.com/p/clip/ep-1/"))
+        self.assertEqual(FakeSupabase.tables["media_jobs"][0]["status"], "done")
+        keys = set(FakeS3.store)
+        ver = res["media_ver"]
+        self.assertIn(f"v/ep-1/{ver}/master.m3u8", keys)
+        self.assertIn(f"v/ep-1/{ver}/720p/index.m3u8", keys)
+        self.assertIn(f"v/ep-1/{ver}/480p/seg_00001.ts", keys)
+        self.assertIn(f"k/ep-1/{ver}/key.bin", keys)
+        self.assertEqual(len(FakeS3.store[f"k/ep-1/{ver}/key.bin"][0]), 16)
+        self.assertNotIn("incoming/abc.mp4", keys)  # raw upload removed
+        self.assertTrue(any(c[0] == "POST" and c[1].endswith("/functions/v1/publish-catalog")
+                            for c in FakeSupabase.calls))
+        # nothing left to do
+        self.assertIsNone(package_incoming.process_once(self.supa, self.r2, "https://media.example.com"))
+
+    def test_job_failure_is_recorded(self):
+        FakeSupabase.tables.update({
+            "media_jobs": [{"id": "j2", "kind": "short", "target_id": "sh-x", "incoming_key": "incoming/missing.mp4",
+                            "status": "queued", "error": None, "created_at": "2026-12-01T00:00:00Z"}],
+            "shorts": [{"id": "sh-x", "poster_url": "https://keep/me.webp"}],
+        })
+        res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com")
+        self.assertEqual(res["status"], "failed")
+        job = FakeSupabase.tables["media_jobs"][0]
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("404", job["error"])
+        self.assertFalse(any(c[0] == "POST" and "publish-catalog" in c[1] for c in FakeSupabase.calls))
+        self.assertEqual(job["attempts"], 1)
+        self.assertTrue(job["finished_at"])
+
+    def test_stale_processing_jobs_are_requeued_then_failed(self):
+        FakeSupabase.tables.update({"media_jobs": [
+            {"id": "old1", "status": "processing", "attempts": 1, "started_at": "2026-12-01T00:00:00Z"},
+            {"id": "old3", "status": "processing", "attempts": 3, "started_at": "2026-12-01T00:00:00Z"},
+            {"id": "live", "status": "processing", "attempts": 1, "started_at": "2026-12-01T01:50:00Z"},
+        ]})
+        import datetime as dt
+        now = dt.datetime(2026, 12, 1, 2, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(package_incoming.requeue_stale(self.supa, now=now), 2)
+        st = {j["id"]: j["status"] for j in FakeSupabase.tables["media_jobs"]}
+        self.assertEqual(st, {"old1": "queued", "old3": "failed", "live": "processing"})
+
+    def test_rejects_bad_incoming_key(self):
+        FakeSupabase.tables.update({
+            "media_jobs": [{"id": "j3", "kind": "episode", "target_id": "ep-1", "incoming_key": "k/ep-1/v1/key.bin",
+                            "status": "queued", "error": None, "created_at": "x"}],
+            "episodes": [{"id": "ep-1"}],
+        })
+        res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com")
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("incoming/", res["error"])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class HermesPublish(IncomingWorker):
+    """publish_episode.py --video end-to-end (subprocess, fake R2 + fake Supabase)."""
+
+    test_job_success = test_job_failure_is_recorded = test_rejects_bad_incoming_key = None
+
+    def run_cli(self, *args):
+        env = dict(os.environ,
+                   SUPABASE_URL=self.supa.url, SUPABASE_SERVICE_ROLE_KEY="service-key",
+                   R2_ENDPOINT=self.r2.endpoint, R2_ACCESS_KEY_ID=FAKE_AK, R2_SECRET_ACCESS_KEY=FAKE_SK,
+                   MEDIA_BASE_URL="https://media.example.com")
+        script = os.path.join(HERE, "..", "..", "hermes", "publish_episode.py")
+        return subprocess.run([sys.executable, script, *args], env=env, capture_output=True, text=True)
+
+    def test_video_packages_to_r2_and_publishes_catalog(self):
+        FakeSupabase.tables["series"] = [{"id": "mahabharat-untold"}]
+        meta = os.path.join(HERE, "..", "..", "hermes", "example_episode.json")
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "ep.mp4")
+            make_sample(src, 5)
+            p = self.run_cli("--meta", meta, "--video", src, "--approve")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        row = FakeSupabase.tables["episodes"][0]
+        self.assertEqual(row["status"], "published")
+        self.assertTrue(row["media_path"].startswith("v/mahabharat-untold-02/"))
+        self.assertEqual(row["video_url"], "")
+        self.assertEqual(row["duration_sec"], 112)  # meta value wins over probe
+        self.assertTrue(row["poster_url"].startswith("https://media.example.com/p/episode/mahabharat-untold-02/"))
+        self.assertTrue(row["clip_url"].startswith("https://media.example.com/p/clip/mahabharat-untold-02/"))
+        self.assertIn(row["media_path"], FakeS3.store)
+        self.assertIn(f"k/mahabharat-untold-02/{row['media_ver']}/key.bin", FakeS3.store)
+        self.assertTrue(any(c[1].endswith("/functions/v1/publish-catalog") for c in FakeSupabase.calls))
+
+    def test_legacy_video_url_still_works(self):
+        FakeSupabase.tables["series"] = [{"id": "mahabharat-untold"}]
+        meta = os.path.join(HERE, "..", "..", "hermes", "example_episode.json")
+        p = self.run_cli("--meta", meta, "--video-url", "https://cdn.example.com/a.mp4", "--no-catalog")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        row = FakeSupabase.tables["episodes"][0]
+        self.assertEqual(row["video_url"], "https://cdn.example.com/a.mp4")
+        self.assertEqual(row["status"], "pending_review")
+        self.assertNotIn("media_path", row)
+        self.assertFalse(any("publish-catalog" in c[1] for c in FakeSupabase.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

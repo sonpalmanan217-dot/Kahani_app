@@ -1,0 +1,98 @@
+// revenuecat-webhook: RevenueCat -> entitlements (service role).
+// RevenueCat dashboard > Integrations > Webhooks: URL = .../functions/v1/revenuecat-webhook,
+// Authorization header value = the REVENUECAT_WEBHOOK_AUTH secret (e.g. "Bearer <long random>").
+import { timingSafeEqual } from "../_shared/encoding.ts";
+import { json } from "../_shared/cors.ts";
+import { boolEnv, type EnvGet } from "../_shared/env.ts";
+import { pgrstValue, type Rest, RestError } from "../_shared/rest.ts";
+import { type ExistingEntitlement, planFromEvent, type RcEvent } from "./logic.ts";
+
+export interface RcDeps {
+  rest: Rest;
+  env: EnvGet;
+  now?: () => Date;
+}
+
+export function authorized(header: string | null, secret: string | undefined): boolean {
+  if (!secret || !header) return false;
+  const h = header.trim();
+  return timingSafeEqual(h, secret) || timingSafeEqual(h, `Bearer ${secret}`);
+}
+
+export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise<Response> {
+  const { rest, env } = deps;
+  const now = deps.now ?? (() => new Date());
+
+  async function existingFor(userId: string): Promise<ExistingEntitlement | null> {
+    const rows = await rest.select<ExistingEntitlement>(
+      "entitlements",
+      `select=premium_until,source,last_event_at&user_id=eq.${pgrstValue(userId)}`,
+    );
+    return rows[0] ?? null;
+  }
+
+  async function upsert(row: Record<string, unknown>): Promise<boolean> {
+    try {
+      await rest.insert("entitlements", row, { onConflict: "user_id", mode: "merge", returning: false });
+      return true;
+    } catch (e) {
+      // Unknown user (deleted account): acknowledge so RevenueCat stops retrying.
+      if (e instanceof RestError && (e.status === 409 || e.body.includes("23503"))) return false;
+      throw e;
+    }
+  }
+
+  return async (req: Request) => {
+    if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    if (!authorized(req.headers.get("authorization"), env("REVENUECAT_WEBHOOK_AUTH"))) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    let ev: RcEvent;
+    try {
+      const body = await req.json();
+      ev = body?.event;
+    } catch {
+      return json({ error: "bad_request" }, 400);
+    }
+    if (!ev) return json({ error: "bad_request", detail: "event missing" }, 400);
+    try {
+      const t = now();
+      const entitlementId = env("REVENUECAT_ENTITLEMENT_ID") || "premium";
+      const allowSandbox = boolEnv(env, "REVENUECAT_ALLOW_SANDBOX", false);
+      const first = planFromEvent(ev, null, t, entitlementId, allowSandbox);
+      if (first.action === "ignore") return json({ ok: true, ignored: first.reason });
+      if (first.action === "transfer") {
+        let until: number = t.getTime();
+        for (const id of first.from) {
+          const ex = await existingFor(id);
+          if (ex?.premium_until && ex.source !== "admin") until = Math.max(until, Date.parse(ex.premium_until));
+          if (ex && ex.source !== "admin") {
+            await upsert({
+              user_id: id,
+              premium_until: t.toISOString(),
+              source: "revenuecat",
+              updated_at: t.toISOString(),
+            });
+          }
+        }
+        for (const id of first.to) {
+          await upsert({
+            user_id: id,
+            premium_until: new Date(until).toISOString(),
+            source: "revenuecat",
+            last_event_at: t.toISOString(),
+            updated_at: t.toISOString(),
+          });
+        }
+        return json({ ok: true, transferred: first.to.length });
+      }
+      const plan = planFromEvent(ev, await existingFor(first.row.user_id), t, entitlementId, allowSandbox);
+      if (plan.action !== "upsert") return json({ ok: true, ignored: plan.action === "ignore" ? plan.reason : "n/a" });
+      const saved = await upsert(plan.row as unknown as Record<string, unknown>);
+      return json({ ok: true, user_id: plan.row.user_id, premium_until: plan.row.premium_until, saved });
+    } catch (e) {
+      console.error("revenuecat-webhook error", e instanceof Error ? e.message : e);
+      return json({ error: "internal" }, 500); // RevenueCat retries
+    }
+  };
+}

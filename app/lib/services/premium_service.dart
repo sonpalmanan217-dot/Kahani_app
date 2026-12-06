@@ -3,96 +3,215 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:purchases_flutter/purchases_flutter.dart';
 
 import '../config.dart';
-import 'local_store.dart';
+import '../state/user_prefs.dart';
+
+enum PlanPeriod { yearly, monthly }
 
 /// A plan shown on the Premium screen.
 class PremiumPlan {
-  const PremiumPlan({required this.id, required this.title, required this.price, this.note = '', this.package});
+  const PremiumPlan({
+    required this.period,
+    this.price,
+    this.monthlyEquivalent,
+    this.savePercent,
+    this.trialDays = 0,
+    this.package,
+  });
 
-  final String id;
-  final String title;
-  final String price;
-  final String note;
+  final PlanPeriod period;
 
-  /// The RevenueCat package, or null in demo mode.
+  /// Store price string ("₹999.00"), or null when the store has not answered
+  /// (show the localized placeholder `S.pricePlaceholder`).
+  final String? price;
+
+  /// Yearly plans: price per month, e.g. "₹83.25" (may be null).
+  final String? monthlyEquivalent;
+
+  /// Yearly vs 12x monthly, e.g. 58 (null if unknown).
+  final int? savePercent;
+
+  /// Free trial length from the store (7 by design). 0 = no trial.
+  final int trialDays;
+
+  /// The RevenueCat package; null in demo mode or when the store is unreachable.
   final Package? package;
+
+  bool get isYearly => period == PlanPeriod.yearly;
 }
 
-enum PurchaseOutcome { success, cancelled, failed }
+enum PurchaseOutcome { success, cancelled, failed, unavailable }
 
-/// Premium status and purchases.
+/// Premium status and purchases (RevenueCat).
 ///
-/// With RevenueCat keys it uses real Play Store / App Store subscriptions.
-/// Without keys it runs in demo mode: "buying" just flips a local switch,
-/// so the whole app can be tried before any store account exists.
+/// * With a RevenueCat key: real Play Store / App Store subscriptions.
+/// * Without a key in debug/profile builds: demo mode, "buying" flips a local switch.
+/// * Without a key in RELEASE builds: Premium is unavailable and never granted.
 class PremiumService extends ChangeNotifier {
-  PremiumService(this._store);
+  PremiumService(this._prefs);
 
-  final LocalStore _store;
+  final UserPrefs _prefs;
 
   bool _isPremium = false;
-  bool get isPremium => _isPremium;
-
-  bool get isDemo => AppConfig.revenueCatKey.isEmpty;
-
-  List<PremiumPlan> _plans = const [];
-  List<PremiumPlan> get plans => _plans;
-
+  bool _busy = false;
+  List<PremiumPlan> _plans = _placeholderPlans;
   String? lastError;
+  bool _configured = false;
 
-  static const demoPlans = [
-    PremiumPlan(id: 'monthly', title: 'मासिक', price: '₹99 / महीना'),
-    PremiumPlan(id: 'yearly', title: 'सालाना', price: '₹499 / साल', note: '58% बचत'),
+  static const _placeholderPlans = [
+    PremiumPlan(period: PlanPeriod.yearly, trialDays: 7),
+    PremiumPlan(period: PlanPeriod.monthly, trialDays: 7),
   ];
 
+  bool get isPremium => _isPremium;
+
+  /// A purchase or restore is running.
+  bool get busy => _busy;
+
+  /// Whether Premium can be offered at all in this build.
+  bool get available =>
+      AppConfig.premiumEnabled && (AppConfig.revenueCatKey.isNotEmpty || AppConfig.premiumDemoMode || kIsWeb);
+
+  /// Local demo switch instead of the store (never in release builds).
+  /// The web build (design QA only) has no store plugin, so it is always demo.
+  bool get isDemo => AppConfig.premiumEnabled && (AppConfig.premiumDemoMode || kIsWeb);
+
+  /// Yearly first, then monthly. Prices may be null (placeholders).
+  List<PremiumPlan> get plans => _plans;
+
+  PremiumPlan? plan(PlanPeriod p) {
+    for (final x in _plans) {
+      if (x.period == p) return x;
+    }
+    return null;
+  }
+
+  /// RevenueCat app user id = Supabase user id (set by [identify]), so the
+  /// `revenuecat-webhook` function can write `entitlements` for that user.
+  String? _appUserId;
+  String? _loggedInAs;
+
+  /// Links purchases to the Supabase user (anonymous or phone). Safe to call
+  /// before [init]: the id is used when RevenueCat is configured.
+  Future<void> identify(String? userId) async {
+    if (userId == null || userId.isEmpty || userId == _appUserId) return;
+    _appUserId = userId;
+    if (!_configured || _loggedInAs == userId) return;
+    try {
+      final r = await Purchases.logIn(userId);
+      _loggedInAs = userId;
+      _apply(r.customerInfo);
+    } catch (e) {
+      debugPrint('RevenueCat logIn failed: ${e.runtimeType}');
+    }
+  }
+
   Future<void> init() async {
-    if (!AppConfig.premiumEnabled) return; // ads-only launch
+    if (!available) return;
     if (isDemo) {
-      _isPremium = _store.demoPremium;
-      _plans = demoPlans;
+      _isPremium = _prefs.demoPremium;
       notifyListeners();
       return;
     }
     try {
-      await Purchases.configure(PurchasesConfiguration(AppConfig.revenueCatKey));
+      final config = PurchasesConfiguration(AppConfig.revenueCatKey);
+      final uid = _appUserId;
+      if (uid != null) config.appUserID = uid;
+      await Purchases.configure(config);
+      _configured = true;
+      _loggedInAs = uid;
       Purchases.addCustomerInfoUpdateListener(_apply);
       _apply(await Purchases.getCustomerInfo());
-      await _loadOfferings();
+      // identify() may have been called while configure() was running.
+      final later = _appUserId;
+      if (later != null && later != _loggedInAs) {
+        _appUserId = null;
+        await identify(later);
+      }
+      await refreshOfferings();
     } catch (e) {
       lastError = '$e';
-      _plans = demoPlans;
+      debugPrint('Premium init failed: $e');
       notifyListeners();
     }
   }
 
-  Future<void> _loadOfferings() async {
-    final offerings = await Purchases.getOfferings();
-    final current = offerings.current;
-    if (current == null) return;
-    final list = <PremiumPlan>[];
-    if (current.monthly != null) {
-      list.add(
-        PremiumPlan(
-          id: 'monthly',
-          title: 'मासिक',
-          price: '${current.monthly!.storeProduct.priceString} / महीना',
-          package: current.monthly,
-        ),
-      );
+  Future<void> refreshOfferings() async {
+    if (!_configured) return;
+    try {
+      final current = (await Purchases.getOfferings()).current;
+      if (current == null) return;
+      final annual = current.annual;
+      final monthly = current.monthly;
+      int? save;
+      if (annual != null && monthly != null && monthly.storeProduct.price > 0) {
+        final full = monthly.storeProduct.price * 12;
+        save = (((full - annual.storeProduct.price) / full) * 100).round();
+        if (save <= 0) save = null;
+      }
+      // Trial days THIS viewer would get (0 = charged at once). The free
+      // trial is only promised when the store says the account is eligible.
+      final eligibility = await _iosTrialEligibility([?annual, ?monthly]);
+      int days(PeriodUnit unit, int n) => switch (unit) {
+        PeriodUnit.day => n,
+        PeriodUnit.week => n * 7,
+        PeriodUnit.month => n * 30,
+        _ => 0,
+      };
+      int trial(Package p) {
+        final product = p.storeProduct;
+        if (_isIos) {
+          // The App Store lists the intro offer whether or not this Apple ID
+          // already used it: require an explicit "eligible".
+          if (eligibility[product.identifier] != IntroEligibilityStatus.introEligibilityStatusEligible) return 0;
+          final intro = product.introductoryPrice;
+          if (intro == null || intro.price > 0) return 0;
+          return days(intro.periodUnit, intro.periodNumberOfUnits);
+        }
+        // Google Play: the default option only includes a free phase when
+        // the account is eligible for it.
+        final period = product.defaultOption?.freePhase?.billingPeriod;
+        if (period == null) return 0;
+        return days(period.unit, period.value);
+      }
+
+      _plans = [
+        if (annual != null)
+          PremiumPlan(
+            period: PlanPeriod.yearly,
+            price: annual.storeProduct.priceString,
+            monthlyEquivalent: annual.storeProduct.pricePerMonthString,
+            savePercent: save,
+            trialDays: trial(annual),
+            package: annual,
+          ),
+        if (monthly != null)
+          PremiumPlan(
+            period: PlanPeriod.monthly,
+            price: monthly.storeProduct.priceString,
+            trialDays: trial(monthly),
+            package: monthly,
+          ),
+      ];
+      if (_plans.isEmpty) _plans = _placeholderPlans;
+      notifyListeners();
+    } catch (e) {
+      lastError = '$e';
     }
-    if (current.annual != null) {
-      list.add(
-        PremiumPlan(
-          id: 'yearly',
-          title: 'सालाना',
-          price: '${current.annual!.storeProduct.priceString} / साल',
-          note: 'सबसे बढ़िया',
-          package: current.annual,
-        ),
-      );
+  }
+
+  static bool get _isIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  Future<Map<String, IntroEligibilityStatus>> _iosTrialEligibility(List<Package> packages) async {
+    if (!_isIos || packages.isEmpty) return const {};
+    try {
+      final r = await Purchases.checkTrialOrIntroductoryPriceEligibility([
+        for (final p in packages) p.storeProduct.identifier,
+      ]);
+      return r.map((k, v) => MapEntry(k, v.status));
+    } catch (e) {
+      debugPrint('Trial eligibility check failed: $e');
+      return const {};
     }
-    _plans = list.isEmpty ? demoPlans : list;
-    notifyListeners();
   }
 
   void _apply(CustomerInfo info) {
@@ -101,14 +220,20 @@ class PremiumService extends ChangeNotifier {
   }
 
   Future<PurchaseOutcome> buy(PremiumPlan plan) async {
-    if (isDemo || plan.package == null) {
-      await _store.setDemoPremium(true);
+    if (!available) return PurchaseOutcome.unavailable;
+    if (isDemo) {
+      await _prefs.setDemoPremium(true);
       _isPremium = true;
       notifyListeners();
       return PurchaseOutcome.success;
     }
+    final pkg = plan.package;
+    // Never grant Premium without a real store package.
+    if (pkg == null) return PurchaseOutcome.unavailable;
+    _busy = true;
+    notifyListeners();
     try {
-      final result = await Purchases.purchase(PurchaseParams.package(plan.package!));
+      final result = await Purchases.purchase(PurchaseParams.package(pkg));
       _apply(result.customerInfo);
       return _isPremium ? PurchaseOutcome.success : PurchaseOutcome.failed;
     } on PlatformException catch (e) {
@@ -116,22 +241,36 @@ class PremiumService extends ChangeNotifier {
       if (code == PurchasesErrorCode.purchaseCancelledError) return PurchaseOutcome.cancelled;
       lastError = e.message;
       return PurchaseOutcome.failed;
+    } catch (e) {
+      lastError = '$e';
+      return PurchaseOutcome.failed;
+    } finally {
+      _busy = false;
+      notifyListeners();
     }
   }
 
-  Future<void> restore() async {
-    if (isDemo) return;
+  /// Returns true if Premium is active afterwards.
+  Future<bool> restore() async {
+    if (isDemo) return _isPremium;
+    if (!_configured) return false;
+    _busy = true;
+    notifyListeners();
     try {
       _apply(await Purchases.restorePurchases());
     } catch (e) {
       lastError = '$e';
+    } finally {
+      _busy = false;
+      notifyListeners();
     }
+    return _isPremium;
   }
 
   /// Demo mode only: switch Premium off again for testing.
   Future<void> resetDemo() async {
     if (!isDemo) return;
-    await _store.setDemoPremium(false);
+    await _prefs.setDemoPremium(false);
     _isPremium = false;
     notifyListeners();
   }

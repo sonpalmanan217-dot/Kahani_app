@@ -2,9 +2,12 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <application
-        android:label="कहानी"
+        android:label="Kahani"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -22,29 +25,38 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Deep links are handled by app_links (DeepLinkController); keep the
+                 engine from also pushing the link path as a Navigator route. -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Deep link: kahani://episode/<id> opens that story. -->
+            <!-- Deep links: kahani://episode/<id>, kahani://code/K482, kahani://series/<id>. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="kahani" android:host="episode"/>
+                <data android:scheme="kahani" android:host="code"/>
+                <data android:scheme="kahani" android:host="series"/>
             </intent-filter>
-            <!-- Add an https App Link here once you own a link domain (Branch/OneLink or your site):
+            <!-- https App Link (share links like https://kahani.app/k482 and /e/<id>).
+                 Enable once you own the domain set in SHARE_BASE_URL and host
+                 https://kahani.app/.well-known/assetlinks.json with this app's
+                 package name + release SHA-256 fingerprint:
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="YOUR-LINK-DOMAIN" android:pathPrefix="/e/"/>
+                <data android:scheme="https" android:host="kahani.app"/>
             </intent-filter> -->
         </activity>
 
 
-        <!-- AdMob app id. Defaults to Google's TEST id; set ADMOB_APP_ID in
-             android/gradle.properties for release (see README). -->
+        <!-- AdMob app id. Defaults to Google's TEST id. For release set
+             ADMOB_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY in android/gradle.properties
+             (or pass -PADMOB_APP_ID=...). -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="${admobAppId}"/>
@@ -63,6 +75,22 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- Share targets (url_launcher canLaunchUrl / share sheet). -->
+        <package android:name="com.whatsapp"/>
+        <package android:name="com.whatsapp.w4b"/>
+        <package android:name="com.instagram.android"/>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="whatsapp"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO"/>
+            <data android:scheme="mailto"/>
         </intent>
     </queries>
 </manifest>

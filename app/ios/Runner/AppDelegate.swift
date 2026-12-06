@@ -1,3 +1,4 @@
+import AppTrackingTransparency
 import Flutter
 import UIKit
 
@@ -12,5 +13,80 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "KahaniPlatform") {
+      let channel = FlutterMethodChannel(name: "kahani/platform", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler(AppDelegate.handlePlatformCall)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "KahaniSecure") {
+      let channel = FlutterMethodChannel(name: "kahani/secure", binaryMessenger: registrar.messenger())
+      AppDelegate.secureChannel = channel
+      channel.setMethodCallHandler(AppDelegate.handleSecureCall)
+      // Screen recording / AirPlay mirroring started or stopped: Flutter
+      // blurs the video and shows a message (lib/services/screen_security.dart).
+      AppDelegate.captureObserver = NotificationCenter.default.addObserver(
+        forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main
+      ) { _ in
+        AppDelegate.secureChannel?.invokeMethod("capturedChanged", arguments: AppDelegate.isScreenCaptured())
+      }
+    }
+  }
+
+  private static var secureChannel: FlutterMethodChannel?
+  private static var captureObserver: NSObjectProtocol?
+
+  private static func isScreenCaptured() -> Bool {
+    for scene in UIApplication.shared.connectedScenes {
+      if let windowScene = scene as? UIWindowScene, windowScene.screen.isCaptured { return true }
+    }
+    return false
+  }
+
+  /// lib/services/screen_security.dart. Screenshots cannot be blocked on iOS
+  /// (the moving watermark covers that case); setSecure is a no-op here.
+  private static func handleSecureCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "isCaptured":
+      result(isScreenCaptured())
+    case "setSecure":
+      result(true)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  /// lib/services/platform_extras.dart
+  private static func handlePlatformCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "requestTracking":
+      // App Tracking Transparency prompt (text: NSUserTrackingUsageDescription).
+      if #available(iOS 14, *) {
+        let current = ATTrackingManager.trackingAuthorizationStatus
+        if current != .notDetermined {
+          result(Int(current.rawValue))
+          return
+        }
+        ATTrackingManager.requestTrackingAuthorization { status in
+          DispatchQueue.main.async { result(Int(status.rawValue)) }
+        }
+      } else {
+        result(3)  // authorized (pre-iOS 14 has no prompt)
+      }
+    case "excludeFromBackup":
+      guard let path = call.arguments as? String else {
+        result(false)
+        return
+      }
+      var url = URL(fileURLWithPath: path)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      do {
+        try url.setResourceValues(values)
+        result(true)
+      } catch {
+        result(false)
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 }

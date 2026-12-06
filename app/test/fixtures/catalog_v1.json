@@ -1,0 +1,118 @@
+{
+  "version": "46363748c8bb18a2",
+  "generated_at": "2026-12-05T06:00:00.000Z",
+  "genres": [
+    {
+      "id": "mythology",
+      "title": "पौराणिक",
+      "title_en": "Mythology",
+      "art": "p/genre/mythology/ab12cd34.webp",
+      "sort_order": 1
+    },
+    {
+      "id": "suspense",
+      "title": "रहस्य",
+      "title_en": "Suspense",
+      "art": "",
+      "sort_order": 2
+    }
+  ],
+  "series": [
+    {
+      "id": "mahabharat-untold",
+      "genre": "mythology",
+      "title": "महाभारत: अनकही",
+      "title_en": "Mahabharat Untold",
+      "description": "कर्ण की अनकही कहानी",
+      "description_en": "Karna's untold story",
+      "poster_url": "p/series/mahabharat-untold/0f1e2d3c.webp",
+      "trailer_url": "",
+      "total_episodes": 20,
+      "app_only": true,
+      "new_ep_daily": true,
+      "views": 1200,
+      "tags": [
+        "karna"
+      ],
+      "sort_order": 1
+    }
+  ],
+  "episodes": [
+    {
+      "id": "mahabharat-untold-08",
+      "series_id": "mahabharat-untold",
+      "episode_number": 8,
+      "title": "पुराना एपिसोड",
+      "title_en": "Legacy mp4 episode",
+      "app_code": null,
+      "access": "free",
+      "likes": 5,
+      "views": 10,
+      "clip_url": "",
+      "duration_sec": 80,
+      "poster_url": "https://img.example.com/8.jpg",
+      "aspect_ratio": 0.5625,
+      "tags": [],
+      "publish_at": "2026-12-04T00:00:00.000Z",
+      "featured": false,
+      "todays_pick_date": null,
+      "instagram_part2": false,
+      "media": "legacy"
+    },
+    {
+      "id": "mahabharat-untold-09",
+      "series_id": "mahabharat-untold",
+      "episode_number": 9,
+      "title": "कर्ण का रहस्य",
+      "title_en": "Karna's secret",
+      "summary": "",
+      "summary_en": "",
+      "cliffhanger": "भिखारी कौन था?",
+      "cliffhanger_en": "Who was the beggar?",
+      "app_code": "K482",
+      "part_label": "भाग 2",
+      "part_label_en": "Part 2",
+      "access": "premium",
+      "likes": 77,
+      "views": 900,
+      "clip_url": "https://media.kahani.app/p/clip/mahabharat-untold-09/aa11bb22.mp4",
+      "duration_sec": 95,
+      "poster_url": "p/episode/mahabharat-untold-09/1a2b3c4d.webp",
+      "aspect_ratio": 0.5625,
+      "tags": [],
+      "publish_at": "2026-12-05T03:00:00.000Z",
+      "featured": true,
+      "todays_pick_date": "2026-12-05",
+      "instagram_part2": true,
+      "media": "hls"
+    },
+    {
+      "id": "mahabharat-untold-10",
+      "series_id": "mahabharat-untold",
+      "episode_number": 10,
+      "title": "कल का एपिसोड",
+      "title_en": "Tomorrow (premium early access)",
+      "access": "ad",
+      "publish_at": "2026-12-05T18:00:00.000Z",
+      "media": "hls"
+    }
+  ],
+  "shorts": [
+    {
+      "id": "short-karna-1",
+      "series_id": "mahabharat-untold",
+      "episode_id": "mahabharat-untold-09",
+      "title": "कर्ण",
+      "title_en": "Karna",
+      "caption": "",
+      "caption_en": "",
+      "poster_url": "p/short/short-karna-1/9f8e7d6c.webp",
+      "likes": 3,
+      "views": 40,
+      "duration_sec": 20,
+      "publish_at": "2026-12-05T04:00:00.000Z",
+      "featured": false,
+      "media": "hls"
+    }
+  ]
+}

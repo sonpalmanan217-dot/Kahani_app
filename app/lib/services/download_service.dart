@@ -1,90 +1,412 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/models.dart';
-import 'local_store.dart';
+import '../state/rules.dart';
+import 'offline_hls.dart';
+import 'platform_extras.dart';
+import 'video_token_service.dart';
 
-enum DownloadResult { done, limitReached, failed }
+/// `locked`: the server refused an offline token for this episode (not unlocked
+/// for this viewer, or downloads are Premium-only on this backend).
+enum DownloadResult { done, limitReached, notSupported, locked, failed }
 
-/// Saves story videos on the phone for offline watching (mp4 only; HLS
-/// streams can't be saved as one file).
-/// Free viewers can keep [AppConfig.freeDownloadLimit] at a time; Premium is unlimited.
+/// A downloaded episode ready to play: an mp4 [file] (demo / legacy) or a
+/// loopback HLS [uri] served by [OfflineHlsServer].
+class LocalMedia {
+  const LocalMedia.file(File this.file, {this.watermark = false}) : uri = null;
+  const LocalMedia.hls(Uri this.uri, {this.watermark = false}) : file = null;
+  final File? file;
+  final Uri? uri;
+  final bool watermark;
+}
+
+/// Saves episodes on the phone for offline watching.
+///
+/// * **Backend mode** (`video-token` configured): asks for a 7-day offline
+///   token, downloads the 480p rendition of the AES-128 encrypted HLS stream
+///   (playlist + segments stay encrypted on disk), stores the segment key
+///   sealed by [OfflineKeyVault], and plays it back through the loopback
+///   [OfflineHlsServer]. Episodes that are not free are re-checked on every
+///   open against the viewer's entitlement, with a 7-day offline grace.
+/// * **Demo mode**: plain mp4 files (HLS cannot be saved without a token).
+/// * Files live in `<app support dir>/downloads/` (excluded from iCloud and
+///   Android backups); the index stores RELATIVE names only (absolute paths
+///   change on iOS between installs/updates).
+/// * Free viewers keep at most [AppConfig.freeDownloadLimit] episodes at once,
+///   counting downloads still in progress. Premium is unlimited.
+/// * Starting the same episode twice returns the running download.
+/// * Media URLs are never logged.
 class DownloadService extends ChangeNotifier {
-  DownloadService(this._store, {required this.isPremium, http.Client? client}) : _client = client ?? http.Client();
-
-  final LocalStore _store;
-  final bool Function() isPremium;
-  final http.Client _client;
-
-  /// episodeId -> 0..1 while downloading.
-  final Map<String, double> progress = {};
-
-  Map<String, String> get _index => _store.downloads;
-
-  bool isDownloaded(String id) {
-    final path = _index[id];
-    return path != null && File(path).existsSync();
+  DownloadService(
+    this._prefs, {
+    required this.isPremium,
+    http.Client? client,
+    Future<Directory> Function()? baseDir,
+    this.tokens,
+    bool Function(String episodeId)? unlockedByAd,
+    DateTime Function()? clock,
+    OfflineKeyVault? vault,
+    OfflineHlsServer? server,
+  }) : _client = client ?? http.Client(),
+       _baseDir = baseDir ?? getApplicationSupportDirectory,
+       _unlockedByAd = unlockedByAd, // ignore: prefer_initializing_formals
+       _clock = clock ?? DateTime.now {
+    _index = _readIndex();
+    _vault = vault ?? OfflineKeyVault(_baseDir);
+    _server = server ?? OfflineHlsServer(root: _downloadsDir, vault: _vault);
   }
 
-  String? localPath(String id) => isDownloaded(id) ? _index[id] : null;
+  static const _key = 'downloads_v3';
 
-  List<String> get downloadedIds => _index.keys.where(isDownloaded).toList();
+  final SharedPreferences _prefs;
+  final bool Function() isPremium;
+  final http.Client _client;
+  final Future<Directory> Function() _baseDir;
 
-  int get freeSlotsLeft => (AppConfig.freeDownloadLimit - downloadedIds.length).clamp(0, 999);
+  /// Signed playback tokens; null or disabled = demo mp4 downloads only.
+  final VideoTokenService? tokens;
+  bool Function(String episodeId)? _unlockedByAd;
+  final DateTime Function() _clock;
+  late final OfflineKeyVault _vault;
+  late final OfflineHlsServer _server;
 
+  /// episodeId -> entry
+  late Map<String, _Entry> _index;
+  final Map<String, double> _progress = {};
+  final Map<String, Future<DownloadResult>> _running = {};
+  Directory? _dir;
+
+  bool get _secure => tokens?.enabled ?? false;
+
+  /// Wired by main.dart once the AccessController exists.
+  set unlockedByAdLookup(bool Function(String episodeId) f) => _unlockedByAd = f;
+
+  Map<String, _Entry> _readIndex() {
+    final raw = _prefs.getString(_key);
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).map(
+        (k, v) => MapEntry(k.toString(), _Entry.fromJson(Map<String, dynamic>.from(v as Map))),
+      );
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeIndex() => _prefs.setString(_key, jsonEncode(_index.map((k, v) => MapEntry(k, v.toJson()))));
+
+  Future<Directory> _downloadsDir() async {
+    final cached = _dir;
+    if (cached != null && await cached.exists()) return cached;
+    final d = _dir = Directory('${(await _baseDir()).path}/downloads');
+    if (!await d.exists()) await d.create(recursive: true);
+    // Re-downloadable video: keep it out of iCloud backup (App Store 2.23).
+    // Android excludes files/downloads/ in res/xml/backup_rules.xml.
+    await PlatformExtras.excludeFromBackup(d.path);
+    return d;
+  }
+
+  /// The saved mp4 file (null if not downloaded or saved as HLS).
+  Future<File?> localFile(String episodeId) async {
+    final e = _index[episodeId];
+    if (e == null || e.isHls) return null;
+    final f = File('${(await _downloadsDir()).path}/${e.file}');
+    if (await f.exists()) return f;
+    await _drop(episodeId);
+    return null;
+  }
+
+  /// What to play for a downloaded episode, or null (not downloaded, files
+  /// gone, or the offline entitlement grace ran out → stream online instead,
+  /// where the server decides).
+  Future<LocalMedia?> localMedia(String episodeId) async {
+    if (kIsWeb) return null;
+    final e = _index[episodeId];
+    if (e == null) return null;
+    if (!e.isHls) {
+      final f = await localFile(episodeId);
+      return f == null ? null : LocalMedia.file(f, watermark: e.watermark);
+    }
+    final dir = Directory('${(await _downloadsDir()).path}/${e.file}');
+    if (!await File('${dir.path}/index.m3u8').exists()) {
+      await _drop(episodeId);
+      return null;
+    }
+    final now = _clock().toUtc();
+    final premium = isPremium();
+    final ok = offlinePlayable(
+      access: e.access,
+      isPremium: premium,
+      unlockedByAd: _unlockedByAd?.call(episodeId) ?? false,
+      verifiedAt: e.verifiedAt,
+      now: now,
+      grace: const Duration(days: AppConfig.offlineGraceDays),
+    );
+    if (!ok) return null;
+    if (premium && now.isAfter(e.verifiedAt)) {
+      _index[episodeId] = e.copyWith(verifiedAt: now);
+      unawaited(_writeIndex());
+    }
+    return LocalMedia.hls(await _server.urlFor(e.file), watermark: e.watermark);
+  }
+
+  Future<void> _drop(String episodeId) async {
+    _index.remove(episodeId);
+    await _writeIndex();
+    notifyListeners();
+  }
+
+  bool isDownloaded(String episodeId) => _index.containsKey(episodeId);
+  bool isDownloading(String episodeId) => _running.containsKey(episodeId);
+
+  /// 0..1 while downloading, null otherwise.
+  double? progressOf(String episodeId) => _progress[episodeId];
+
+  List<String> get downloadedIds => _index.keys.toList();
+
+  /// Total size on disk, for "86 MB".
+  int get totalBytes => _index.values.fold(0, (a, e) => a + e.bytes);
+  int bytesOf(String episodeId) => _index[episodeId]?.bytes ?? 0;
+
+  /// Downloaded + in progress.
+  int get usedSlots => _index.length + _running.keys.where((id) => !_index.containsKey(id)).length;
+  int get freeSlotsLeft => (AppConfig.freeDownloadLimit - usedSlots).clamp(0, AppConfig.freeDownloadLimit);
   bool get canDownloadMore => isPremium() || freeSlotsLeft > 0;
 
-  Future<DownloadResult> download(Episode e) async {
-    if (isDownloaded(e.id)) return DownloadResult.done;
-    if (!canDownloadMore) return DownloadResult.limitReached;
-    if (e.videoUrl.contains('.m3u8')) return DownloadResult.failed;
+  /// With the backend every episode can be saved (the server decides access);
+  /// the demo can only save plain mp4 files.
+  /// Never on web (design QA build): there is no app-private storage.
+  bool canDownload(Episode e) => !kIsWeb && (_secure || (!e.isHls && e.videoUrl.startsWith('http')));
 
-    final dir = Directory('${(await getApplicationDocumentsDirectory()).path}/downloads');
-    await dir.create(recursive: true);
-    final file = File('${dir.path}/${e.id}.mp4');
-    final tmp = File('${file.path}.part');
-
-    progress[e.id] = 0;
+  Future<DownloadResult> download(Episode e) {
+    if (isDownloaded(e.id)) return Future.value(DownloadResult.done);
+    final running = _running[e.id];
+    if (running != null) return running;
+    if (!canDownload(e)) return Future.value(DownloadResult.notSupported);
+    if (!canDownloadMore) return Future.value(DownloadResult.limitReached);
+    final f = (_secure ? _downloadSecure(e) : _downloadMp4(e, Uri.parse(e.videoUrl))).whenComplete(() {
+      _running.remove(e.id);
+      _progress.remove(e.id);
+      notifyListeners();
+    });
+    _running[e.id] = f;
+    _progress[e.id] = 0;
     notifyListeners();
+    return f;
+  }
+
+  void _report(String id, double p) {
+    _progress[id] = p.clamp(0.0, 1.0);
+    notifyListeners();
+  }
+
+  Future<DownloadResult> _downloadMp4(Episode e, Uri uri, {bool watermark = false}) async {
+    final dir = await _downloadsDir();
+    final name = '${_safe(e.id)}.mp4';
+    final file = File('${dir.path}/$name');
+    final tmp = File('${file.path}.part');
     try {
-      final res = await _client.send(http.Request('GET', Uri.parse(e.videoUrl)));
+      final res = await _client.send(http.Request('GET', uri));
       if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
       final total = res.contentLength ?? 0;
       var received = 0;
+      var lastNotify = DateTime.now();
       final sink = tmp.openWrite();
-      await for (final chunk in res.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) {
-          progress[e.id] = received / total;
-          notifyListeners();
+      try {
+        await for (final chunk in res.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0 && DateTime.now().difference(lastNotify).inMilliseconds > 150) {
+            lastNotify = DateTime.now();
+            _report(e.id, received / total);
+          }
         }
+      } finally {
+        await sink.close();
       }
-      await sink.close();
       await tmp.rename(file.path);
-      await _store.setDownloads({..._index, e.id: file.path});
+      _index[e.id] = _Entry(name, received, access: e.access, verifiedAt: _clock().toUtc(), watermark: watermark);
+      await _writeIndex();
       return DownloadResult.done;
     } catch (err) {
-      debugPrint('Download failed for ${e.id}: $err');
+      debugPrint('Download failed for ${e.id}: ${err is HttpException ? err.message : err.runtimeType}');
       if (await tmp.exists()) await tmp.delete();
       return DownloadResult.failed;
-    } finally {
-      progress.remove(e.id);
-      notifyListeners();
     }
   }
 
-  Future<void> remove(String id) async {
-    final path = _index[id];
-    if (path != null) {
-      final f = File(path);
-      if (await f.exists()) await f.delete();
+  Future<DownloadResult> _downloadSecure(Episode e) async {
+    final PlaybackSource source;
+    try {
+      source = await tokens!.episode(e, offline: true);
+    } catch (err) {
+      debugPrint('Offline token refused for ${e.id}: ${err.runtimeType}');
+      return err is VideoAccessDenied && err.status == 403 ? DownloadResult.locked : DownloadResult.failed;
     }
-    await _store.setDownloads(Map.of(_index)..remove(id));
+    if (!source.isHls) return _downloadMp4(e, source.uri, watermark: source.watermark);
+
+    final root = await _downloadsDir();
+    final dirName = _safe(e.id);
+    final tmp = Directory('${root.path}/$dirName.part');
+    try {
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+      await tmp.create(recursive: true);
+
+      var base = source.uri;
+      var text = await _getText(base);
+      if (Hls.isMaster(text)) {
+        final v = Hls.pickOffline(Hls.variants(text, base));
+        if (v == null) throw const FormatException('no renditions');
+        base = _withToken(v.uri, source.uri);
+        text = await _getText(base);
+      }
+      final pl = Hls.rewriteMedia(text, base);
+      if (pl.segments.isEmpty) throw const FormatException('empty playlist');
+      var bytes = 0;
+      final keyUri = pl.keyUri;
+      if (keyUri != null) {
+        final key = await _getBytes(_withToken(keyUri, source.uri));
+        await File('${tmp.path}/key.sealed').writeAsBytes(await _vault.seal(key, dirName), flush: true);
+      }
+      final initUri = pl.initUri;
+      if (initUri != null) bytes += await _save(_withToken(initUri, source.uri), File('${tmp.path}/init.mp4'));
+      for (var i = 0; i < pl.segments.length; i++) {
+        final (remote, name) = pl.segments[i];
+        bytes += await _save(_withToken(remote, source.uri), File('${tmp.path}/$name'));
+        _report(e.id, (i + 1) / pl.segments.length);
+      }
+      await File('${tmp.path}/index.m3u8').writeAsString(pl.localText, flush: true);
+
+      final dest = Directory('${root.path}/$dirName');
+      if (await dest.exists()) await dest.delete(recursive: true);
+      await tmp.rename(dest.path);
+      _index[e.id] = _Entry(
+        dirName,
+        bytes,
+        kind: _Kind.hls,
+        access: e.access,
+        verifiedAt: _clock().toUtc(),
+        watermark: source.watermark,
+      );
+      await _writeIndex();
+      return DownloadResult.done;
+    } catch (err) {
+      debugPrint('Download failed for ${e.id}: ${err is HttpException ? err.message : err.runtimeType}');
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+      return DownloadResult.failed;
+    }
+  }
+
+  /// Keeps the playback token on child URIs (the media Worker already adds
+  /// `?t=` to every playlist line; this covers playlists that were not rewritten).
+  static Uri _withToken(Uri u, Uri source) {
+    final t = source.queryParameters['t'];
+    if (t == null || u.queryParameters.containsKey('t') || u.host != source.host) return u;
+    return u.replace(queryParameters: {...u.queryParameters, 't': t});
+  }
+
+  Future<String> _getText(Uri u) async => utf8.decode(await _getBytes(u));
+
+  Future<List<int>> _getBytes(Uri u) async {
+    final res = await _client.get(u).timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+    return res.bodyBytes;
+  }
+
+  Future<int> _save(Uri u, File f) async {
+    final res = await _client.send(http.Request('GET', u)).timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+    final sink = f.openWrite();
+    var n = 0;
+    try {
+      await for (final chunk in res.stream) {
+        sink.add(chunk);
+        n += chunk.length;
+      }
+    } finally {
+      await sink.close();
+    }
+    return n;
+  }
+
+  Future<void> remove(String episodeId) async {
+    final e = _index.remove(episodeId);
+    if (e != null) {
+      final path = '${(await _downloadsDir()).path}/${e.file}';
+      if (e.isHls) {
+        final d = Directory(path);
+        if (await d.exists()) await d.delete(recursive: true);
+      } else {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      }
+      await _writeIndex();
+    }
     notifyListeners();
   }
+
+  @override
+  void dispose() {
+    unawaited(_server.close());
+    super.dispose();
+  }
+
+  static String _safe(String id) => id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+}
+
+enum _Kind { mp4, hls }
+
+class _Entry {
+  _Entry(
+    this.file,
+    this.bytes, {
+    this.kind = _Kind.mp4,
+    this.access = EpisodeAccess.free,
+    DateTime? verifiedAt,
+    this.watermark = false,
+  }) : verifiedAt = verifiedAt ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+
+  /// mp4 file name, or the episode folder name for HLS.
+  final String file;
+  final int bytes;
+  final _Kind kind;
+  final EpisodeAccess access;
+
+  /// Last time the viewer's right to this episode was confirmed.
+  final DateTime verifiedAt;
+  final bool watermark;
+
+  bool get isHls => kind == _Kind.hls;
+
+  _Entry copyWith({DateTime? verifiedAt}) =>
+      _Entry(file, bytes, kind: kind, access: access, verifiedAt: verifiedAt ?? this.verifiedAt, watermark: watermark);
+
+  factory _Entry.fromJson(Map<String, dynamic> j) => _Entry(
+    '${j['file']}',
+    (j['bytes'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] == 'hls' ? _Kind.hls : _Kind.mp4,
+    access: EpisodeAccess.parse(j['access']),
+    // Older (mp4-only) entries have no date: they were free demo files.
+    verifiedAt: j['verified_at'] is num
+        ? DateTime.fromMillisecondsSinceEpoch((j['verified_at'] as num).toInt(), isUtc: true)
+        : null,
+    watermark: j['watermark'] == true,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'file': file,
+    'bytes': bytes,
+    'kind': kind.name,
+    'access': access.name,
+    'verified_at': verifiedAt.millisecondsSinceEpoch,
+    'watermark': watermark,
+  };
 }

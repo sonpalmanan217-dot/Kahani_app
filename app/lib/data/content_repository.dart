@@ -1,7 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart' show compute, debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/models.dart';
@@ -9,16 +13,205 @@ import '../state/rules.dart';
 
 /// Where stories come from.
 abstract class ContentRepository {
-  Future<Catalog> fetchCatalog();
+  Future<CatalogData> fetch();
 }
 
-/// Picks Supabase when keys are set, otherwise the bundled demo feed.
-ContentRepository createRepository() => AppConfig.hasBackend ? SupabaseContentRepository() : DemoContentRepository();
+/// Builds the catalog source chain from config:
+///
+/// 1. `MEDIA_BASE_URL/catalog/v1.json` (Cloudflare CDN, ETag / 304) when set,
+/// 2. Supabase REST when keys are set,
+/// 3. the bundled demo feed when nothing is configured.
+///
+/// The last good catalog on the phone ([CatalogCache], used by `Catalog`) is
+/// the final fallback when every source fails.
+ContentRepository createRepository({SharedPreferences? prefs}) {
+  final sources = <ContentRepository>[
+    if (AppConfig.hasMediaCdn)
+      CdnCatalogRepository(baseUrl: AppConfig.mediaBaseUrl, store: prefs == null ? null : CatalogEtagStore(prefs)),
+    if (AppConfig.hasBackend) SupabaseContentRepository(),
+  ];
+  if (sources.isEmpty) return DemoContentRepository();
+  if (!AppConfig.hasBackend) sources.add(DemoContentRepository());
+  return sources.length == 1 ? sources.single : FallbackContentRepository(sources);
+}
+
+/// Tries each source in order; the first one that answers wins.
+/// Throws the last error when all fail (the caller then shows its cache).
+class FallbackContentRepository implements ContentRepository {
+  FallbackContentRepository(this.sources) : assert(sources.isNotEmpty);
+
+  final List<ContentRepository> sources;
+
+  @override
+  Future<CatalogData> fetch() async {
+    Object? lastError;
+    StackTrace? lastStack;
+    for (final source in sources) {
+      try {
+        final data = await source.fetch();
+        if (!data.isEmpty) return data;
+        lastError = StateError('${source.runtimeType} returned an empty catalog');
+      } catch (e, st) {
+        lastError = e;
+        lastStack = st;
+        debugPrint('Catalog source ${source.runtimeType} failed: ${e.runtimeType}');
+      }
+    }
+    Error.throwWithStackTrace(lastError ?? StateError('no catalog source'), lastStack ?? StackTrace.current);
+  }
+}
+
+/// Big text blobs (the catalog JSON) as files in the app support folder, NOT in
+/// SharedPreferences: prefs are loaded and parsed in one go at startup and the
+/// catalog grows with the library. Every error is swallowed (no folder in
+/// tests / web): the blob is then simply missing.
+class BlobStore {
+  BlobStore({Future<Directory> Function()? dir}) : _dir = dir ?? getApplicationSupportDirectory;
+  final Future<Directory> Function() _dir;
+
+  Future<File> _file(String name) async => File('${(await _dir()).path}/$name');
+
+  Future<String?> read(String name) async {
+    try {
+      final f = await _file(name);
+      return await f.exists() ? await f.readAsString() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> write(String name, String text) async {
+    try {
+      final f = await _file(name);
+      await f.parent.create(recursive: true);
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(text, flush: true);
+      await tmp.rename(f.path);
+    } catch (e) {
+      debugPrint('BlobStore write failed: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> delete(String name) async {
+    try {
+      final f = await _file(name);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+}
+
+/// Decodes a catalog JSON string; large ones off the UI thread.
+Future<Map<String, dynamic>> decodeCatalogJson(String body) async =>
+    body.length > 200 * 1024 ? compute(_decodeTop, body) : _decodeTop(body);
+
+Map<String, dynamic> _decodeTop(String body) {
+  final j = jsonDecode(body);
+  if (j is! Map<String, dynamic>) throw const FormatException('catalog is not an object');
+  return j;
+}
+
+/// Remembers the CDN catalog's ETag (prefs) and body (one file) so a refresh
+/// that answers `304 Not Modified` costs a few bytes.
+class CatalogEtagStore {
+  CatalogEtagStore(this._prefs, {BlobStore? blobs}) : _blobs = blobs ?? BlobStore();
+  final SharedPreferences _prefs;
+  final BlobStore _blobs;
+  static const _kEtag = 'catalog_cdn_etag_v1';
+  static const _kLegacyBody = 'catalog_cdn_body_v1'; // pre-1.0.1: body in prefs
+  static const _file = 'catalog_cdn_v1.json';
+
+  Future<(String etag, String body)?> read() async {
+    final etag = _prefs.getString(_kEtag);
+    if (etag == null || etag.isEmpty) return null;
+    final body = await _blobs.read(_file);
+    if (body == null || body.isEmpty) return null;
+    return (etag, body);
+  }
+
+  Future<void> write(String etag, String body) async {
+    await _blobs.write(_file, body);
+    await _prefs.setString(_kEtag, etag);
+    if (_prefs.containsKey(_kLegacyBody)) await _prefs.remove(_kLegacyBody);
+  }
+
+  Future<void> clear() async {
+    await _prefs.remove(_kEtag);
+    await _prefs.remove(_kLegacyBody);
+    await _blobs.delete(_file);
+  }
+}
+
+/// The public catalog snapshot published by the `publish-catalog` function to
+/// R2 and served (cached 60 s) by the media Worker: `GET /catalog/v1.json`.
+///
+/// Shape: `{version, generated_at, genres, series, episodes, shorts}`; it never
+/// contains playable media URLs (playback asks `video-token`).
+class CdnCatalogRepository implements ContentRepository {
+  CdnCatalogRepository({required String baseUrl, http.Client? client, this.store})
+    : _base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl,
+      _client = client ?? http.Client();
+
+  final String _base;
+  final http.Client _client;
+  final CatalogEtagStore? store;
+
+  /// In-memory copy for 304s when there is no [store].
+  (String, String)? _memory;
+
+  Uri get uri => Uri.parse('$_base/catalog/v1.json');
+
+  @override
+  Future<CatalogData> fetch() async {
+    final saved = await store?.read() ?? _memory;
+    final res = await _client
+        .get(uri, headers: {'Accept': 'application/json', if (saved != null) 'If-None-Match': saved.$1})
+        .timeout(const Duration(seconds: 12));
+    if (res.statusCode == 304 && saved != null) return await _parse(saved.$2);
+    if (res.statusCode != 200) throw Exception('CDN catalog: HTTP ${res.statusCode}');
+    final body = utf8.decode(res.bodyBytes);
+    final data = await _parse(body); // throws on a broken file: never store it
+    final etag = res.headers['etag'];
+    if (etag != null && etag.isNotEmpty) {
+      _memory = (etag, body);
+      await store?.write(etag, body);
+    }
+    return data;
+  }
+
+  Future<CatalogData> _parse(String body) async =>
+      CatalogData.fromJson(resolveMediaPaths(await decodeCatalogJson(body), _base));
+}
+
+/// Image fields in the catalog may be R2 paths (`p/series/x/ab12.webp`) served
+/// publicly by the media Worker; turns them into full URLs. Full URLs and
+/// `asset:` images are left alone. Video fields are never touched (playback
+/// always asks `video-token`).
+Map<String, dynamic> resolveMediaPaths(Map<String, dynamic> catalog, String mediaBaseUrl) {
+  if (mediaBaseUrl.isEmpty) return catalog;
+  final base = mediaBaseUrl.endsWith('/') ? mediaBaseUrl.substring(0, mediaBaseUrl.length - 1) : mediaBaseUrl;
+  const keys = ['poster_url', 'poster', 'art'];
+  Object? fix(Object? v) {
+    if (v is! String || v.isEmpty) return v;
+    final path = v.startsWith('/') ? v.substring(1) : v;
+    return path.startsWith('p/') ? '$base/$path' : v;
+  }
+
+  List<dynamic> rows(Object? list) => list is List
+      ? [
+          for (final r in list)
+            if (r is Map) {for (final e in r.entries) '${e.key}': keys.contains(e.key) ? fix(e.value) : e.value} else r,
+        ]
+      : const [];
+  return {
+    ...catalog,
+    for (final table in const ['genres', 'series', 'episodes', 'shorts']) table: rows(catalog[table]),
+  };
+}
 
 /// Bundled sample stories (assets/demo_feed.json) so the app runs with no backend.
 ///
 /// The demo file stores dates relative to `demo_anchor`; they are shifted so
-/// the newest story is always "today" and one is always in the early window.
+/// the newest episode is always "today" and one is always in the early window.
 class DemoContentRepository implements ContentRepository {
   DemoContentRepository({this.assetPath = 'assets/demo_feed.json', DateTime Function()? clock})
     : _clock = clock ?? DateTime.now;
@@ -27,25 +220,28 @@ class DemoContentRepository implements ContentRepository {
   final DateTime Function() _clock;
 
   @override
-  Future<Catalog> fetchCatalog() async {
+  Future<CatalogData> fetch() async {
     final raw = await rootBundle.loadString(assetPath);
     return parseDemoFeed(raw, _clock().toUtc());
   }
 
-  static Catalog parseDemoFeed(String raw, DateTime nowUtc) {
+  static CatalogData parseDemoFeed(String raw, DateTime nowUtc) {
     final j = jsonDecode(raw) as Map<String, dynamic>;
-    final catalog = Catalog.fromJson(j);
-    final anchor = DateTime.parse(j['demo_anchor'] as String).toUtc();
+    final data = CatalogData.fromJson(j);
+    final anchor = DateTime.tryParse('${j['demo_anchor']}')?.toUtc();
+    if (anchor == null) return data;
     final shift = nowUtc.difference(anchor);
-    return Catalog(
-      series: catalog.series,
-      episodes: catalog.episodes.map((e) => e.copyWith(publishAt: e.publishAt.add(shift))).toList(),
+    return CatalogData(
+      genres: data.genres,
+      series: data.series,
+      episodes: data.episodes.map((e) => e.copyWith(publishAt: e.publishAt.add(shift))).toList(),
+      shorts: data.shorts,
     );
   }
 }
 
-/// Reads the `series` and `episodes` tables through Supabase's REST API
-/// using the public anon key (read-only thanks to row level security).
+/// Reads the `genres`, `series`, `episodes` and `shorts` tables through
+/// Supabase's REST API with the public anon key (read-only thanks to RLS).
 class SupabaseContentRepository implements ContentRepository {
   SupabaseContentRepository({http.Client? client}) : _client = client ?? http.Client();
 
@@ -60,26 +256,75 @@ class SupabaseContentRepository implements ContentRepository {
   Uri _uri(String table, Map<String, String> query) =>
       Uri.parse('${AppConfig.supabaseUrl}/rest/v1/$table').replace(queryParameters: query);
 
+  Future<List<dynamic>> _get(String table, Map<String, String> query) async {
+    final res = await _client.get(_uri(table, query), headers: _headers).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) throw Exception('GET $table failed: HTTP ${res.statusCode}');
+    return jsonDecode(utf8.decode(res.bodyBytes)) as List<dynamic>;
+  }
+
+  /// Supabase answers at most 1000 rows per request (max_rows) without saying
+  /// so: page until a short page comes back.
+  static const pageSize = 1000;
+
+  Future<List<dynamic>> _getAll(String table, Map<String, String> query) async {
+    final out = <dynamic>[];
+    for (var offset = 0; offset < 50 * pageSize; offset += pageSize) {
+      final page = await _get(table, {...query, 'limit': '$pageSize', 'offset': '$offset'});
+      out.addAll(page);
+      if (page.length < pageSize) break;
+    }
+    return out;
+  }
+
   @override
-  Future<Catalog> fetchCatalog() async {
+  Future<CatalogData> fetch() async {
     final until = DateTime.now().toUtc().add(earlyAccessWindow).toIso8601String();
-    final seriesRes = await _client.get(_uri('series', {'select': '*', 'order': 'sort_order.asc'}), headers: _headers);
-    final epRes = await _client.get(
-      _uri('episodes', {
+    final results = await Future.wait([
+      _get('genres', {'select': '*', 'order': 'sort_order.asc'}),
+      _getAll('series', {'select': '*', 'order': 'sort_order.asc,id.asc'}),
+      _getAll('episodes', {
         'select': '*',
         'status': 'eq.published',
         'publish_at': 'lte.$until',
-        'order': 'publish_at.desc',
-        'limit': '1000',
+        'order': 'publish_at.desc,id.asc',
       }),
-      headers: _headers,
+      _get('shorts', {'select': '*', 'status': 'eq.published', 'order': 'publish_at.desc', 'limit': '300'}),
+    ]);
+    return CatalogData.fromJson(
+      resolveMediaPaths({
+        'genres': results[0],
+        'series': results[1],
+        'episodes': results[2],
+        'shorts': results[3],
+      }, AppConfig.mediaBaseUrl),
     );
-    if (seriesRes.statusCode != 200 || epRes.statusCode != 200) {
-      throw Exception('Content fetch failed: ${seriesRes.statusCode}/${epRes.statusCode}');
+  }
+}
+
+/// Keeps the last good catalog on the phone (one file, not prefs) so the app
+/// opens offline.
+class CatalogCache {
+  CatalogCache({SharedPreferences? prefs, BlobStore? blobs})
+    : _prefs = prefs, // ignore: prefer_initializing_formals
+      _blobs = blobs ?? BlobStore();
+  final SharedPreferences? _prefs;
+  final BlobStore _blobs;
+  static const _file = 'catalog_cache_v3.json';
+  static const _legacyKey = 'catalog_cache_v3'; // pre-1.0.1: kept in prefs
+
+  Future<CatalogData?> read() async {
+    var raw = await _blobs.read(_file);
+    raw ??= _prefs?.getString(_legacyKey);
+    if (raw == null) return null;
+    try {
+      return CatalogData.fromJson(await decodeCatalogJson(raw));
+    } catch (_) {
+      return null;
     }
-    return Catalog.fromJson({
-      'series': jsonDecode(utf8.decode(seriesRes.bodyBytes)),
-      'episodes': jsonDecode(utf8.decode(epRes.bodyBytes)),
-    });
+  }
+
+  Future<void> write(CatalogData c) async {
+    await _blobs.write(_file, jsonEncode(c.toJson()));
+    if (_prefs?.containsKey(_legacyKey) ?? false) await _prefs!.remove(_legacyKey);
   }
 }

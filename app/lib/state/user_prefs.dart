@@ -1,0 +1,336 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart' show ThemeMode;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'rules.dart';
+
+/// One watched episode in History.
+class HistoryEntry {
+  const HistoryEntry(this.episodeId, this.at);
+  final String episodeId;
+  final DateTime at;
+}
+
+/// Everything the viewer chose or did, saved on the phone.
+///
+/// Listen with `context.watch<UserPrefs>()` or, better, `context.select`
+/// for just the field you need: progress updates notify often.
+class UserPrefs extends ChangeNotifier {
+  UserPrefs(this._p, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now {
+    _load();
+  }
+
+  static Future<UserPrefs> open() async => UserPrefs(await SharedPreferences.getInstance());
+
+  final SharedPreferences _p;
+  final DateTime Function() _clock;
+
+  static const _kOnboarded = 'onboarding_done_v3';
+  static const _kLang = 'language_v3';
+  static const _kInterests = 'interests_v3';
+  static const _kAutoplay = 'autoplay_v3';
+  static const _kReminder = 'reminder_v3';
+  static const _kTheme = 'theme_mode_v3';
+  static const _kMyList = 'my_list_v3';
+  static const _kLikes = 'likes_v3';
+  static const _kHistory = 'history_v3';
+  static const _kProgress = 'progress_v3';
+  static const _kCompleted = 'completed_v3';
+  static const _kDays = 'watch_days_v3';
+  static const _kLastPlayed = 'last_played_v3';
+  static const _kDemoPremium = 'demo_premium_v3';
+
+  late bool _onboardingDone;
+  late String _language;
+  late List<String> _interests;
+  late bool _autoplay;
+  late bool _reminder;
+  late ThemeMode _themeMode;
+  late Set<String> _myList;
+  late Set<String> _likes;
+  late List<HistoryEntry> _history;
+  late Map<String, int> _progress;
+  late Set<String> _completed;
+  late Set<String> _days;
+  String? _lastPlayed;
+
+  void _load() {
+    _onboardingDone = _p.getBool(_kOnboarded) ?? false;
+    _language = _p.getString(_kLang) ?? 'en';
+    _interests = _p.getStringList(_kInterests) ?? const [];
+    _autoplay = _p.getBool(_kAutoplay) ?? true;
+    _reminder = _p.getBool(_kReminder) ?? true;
+    _themeMode = ThemeMode.values.firstWhere((m) => m.name == _p.getString(_kTheme), orElse: () => ThemeMode.system);
+    _myList = (_p.getStringList(_kMyList) ?? const []).toSet();
+    _likes = (_p.getStringList(_kLikes) ?? const []).toSet();
+    _history = _decodeHistory(_p.getString(_kHistory));
+    _progress = _decodeIntMap(_p.getString(_kProgress));
+    _completed = (_p.getStringList(_kCompleted) ?? const []).toSet();
+    _days = (_p.getStringList(_kDays) ?? const []).toSet();
+    _lastPlayed = _p.getString(_kLastPlayed);
+  }
+
+  static Map<String, int> _decodeIntMap(String? raw) {
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static List<HistoryEntry> _decodeHistory(String? raw) {
+    if (raw == null) return [];
+    try {
+      return (jsonDecode(raw) as List)
+          .whereType<Map>()
+          .map((m) => HistoryEntry(m['id'].toString(), DateTime.parse(m['at'].toString())))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // ---- Onboarding & settings ----
+
+  bool get onboardingDone => _onboardingDone;
+
+  /// 'en' or 'hi'.
+  String get language => _language;
+  bool get isHindi => _language == 'hi';
+
+  /// Favourite genre ids, in the order picked.
+  List<String> get interests => List.unmodifiable(_interests);
+  bool get autoplay => _autoplay;
+
+  /// Daily story reminder (stored only; push comes later). Fixed at 8:00 PM for now.
+  bool get reminder => _reminder;
+  ThemeMode get themeMode => _themeMode;
+
+  Future<void> setLanguage(String lang) async {
+    if (lang != 'en' && lang != 'hi') return;
+    _language = lang;
+    notifyListeners();
+    await _p.setString(_kLang, lang);
+  }
+
+  Future<void> setInterests(List<String> genreIds) async {
+    _interests = List.of(genreIds);
+    notifyListeners();
+    await _p.setStringList(_kInterests, _interests);
+  }
+
+  Future<void> setAutoplay(bool v) async {
+    _autoplay = v;
+    notifyListeners();
+    await _p.setBool(_kAutoplay, v);
+  }
+
+  Future<void> setReminder(bool v) async {
+    _reminder = v;
+    notifyListeners();
+    await _p.setBool(_kReminder, v);
+  }
+
+  Future<void> setThemeMode(ThemeMode m) async {
+    _themeMode = m;
+    notifyListeners();
+    await _p.setString(_kTheme, m.name);
+  }
+
+  Future<void> completeOnboarding() async {
+    _onboardingDone = true;
+    notifyListeners();
+    await _p.setBool(_kOnboarded, true);
+  }
+
+  // ---- My List (series ids) ----
+
+  Set<String> get myList => Set.unmodifiable(_myList);
+  bool inMyList(String seriesId) => _myList.contains(seriesId);
+
+  /// Returns the new state (true = now in My List).
+  Future<bool> toggleMyList(String seriesId) async {
+    final added = _myList.add(seriesId);
+    if (!added) _myList.remove(seriesId);
+    notifyListeners();
+    await _p.setStringList(_kMyList, _myList.toList());
+    return added;
+  }
+
+  // ---- Likes (episode or short ids) ----
+
+  bool isLiked(String id) => _likes.contains(id);
+
+  Future<bool> toggleLike(String id) async {
+    final added = _likes.add(id);
+    if (!added) _likes.remove(id);
+    notifyListeners();
+    await _p.setStringList(_kLikes, _likes.toList());
+    return added;
+  }
+
+  /// Double-tap like: only ever adds.
+  Future<void> like(String id) async {
+    if (_likes.add(id)) {
+      notifyListeners();
+      await _p.setStringList(_kLikes, _likes.toList());
+    }
+  }
+
+  // ---- Progress & history ----
+
+  /// Saved position of an episode (zero if none or completed).
+  Duration positionOf(String episodeId) => Duration(seconds: _progress[episodeId] ?? 0);
+  bool isCompleted(String episodeId) => _completed.contains(episodeId);
+  String? get lastPlayedId => _lastPlayed;
+
+  /// 0..1 watched, given the episode length.
+  double progressFraction(String episodeId, int durationSec) {
+    if (_completed.contains(episodeId)) return 1;
+    if (durationSec <= 0) return 0;
+    return ((_progress[episodeId] ?? 0) / durationSec).clamp(0.0, 1.0);
+  }
+
+  /// Episode ids started but not finished, most recently played first.
+  List<String> get inProgressIds {
+    final order = <String>[];
+    for (final h in _history) {
+      if (!order.contains(h.episodeId)) order.add(h.episodeId);
+    }
+    final started = _progress.entries.where((e) => e.value > 0 && !_completed.contains(e.key)).map((e) => e.key);
+    final rest = started.where((id) => !order.contains(id));
+    return [...order.where((id) => started.contains(id)), ...rest];
+  }
+
+  /// Newest first.
+  List<HistoryEntry> get history => List.unmodifiable(_history);
+
+  Timer? _flush;
+
+  /// Called by the player every second or so. Writes to disk at most every 5s.
+  void saveProgress(String episodeId, Duration position) {
+    final sec = position.inSeconds;
+    if (_progress[episodeId] == sec) return;
+    _progress[episodeId] = sec;
+    if (_lastPlayed != episodeId) {
+      _lastPlayed = episodeId;
+      _touchHistory(episodeId);
+    }
+    if (sec >= 30) _recordDay();
+    notifyListeners();
+    _flush ??= Timer(const Duration(seconds: 5), flush);
+  }
+
+  /// Marks an episode finished (clears its position, counts for the streak).
+  Future<void> markCompleted(String episodeId) async {
+    _completed.add(episodeId);
+    _progress.remove(episodeId);
+    _lastPlayed = episodeId;
+    _touchHistory(episodeId);
+    _recordDay();
+    notifyListeners();
+    await _p.setStringList(_kCompleted, _completed.toList());
+    await flush();
+  }
+
+  Future<void> clearHistory() async {
+    _history.clear();
+    notifyListeners();
+    await flush();
+  }
+
+  void _touchHistory(String episodeId) {
+    _history.removeWhere((h) => h.episodeId == episodeId);
+    _history.insert(0, HistoryEntry(episodeId, _clock()));
+    if (_history.length > 200) _history.removeRange(200, _history.length);
+  }
+
+  void _recordDay() {
+    if (_days.add(dayKey(_clock()))) {
+      _p.setStringList(_kDays, _days.toList());
+    }
+  }
+
+  /// Writes pending progress and history now (also called on app pause).
+  Future<void> flush() async {
+    _flush?.cancel();
+    _flush = null;
+    await _p.setString(_kProgress, jsonEncode(_progress));
+    await _p.setString(
+      _kHistory,
+      jsonEncode(_history.map((h) => {'id': h.episodeId, 'at': h.at.toIso8601String()}).toList()),
+    );
+    if (_lastPlayed != null) await _p.setString(_kLastPlayed, _lastPlayed!);
+  }
+
+  // ---- Streak ----
+
+  Streak get streak => computeStreak(_days, _clock());
+
+  // ---- Demo Premium (debug builds without RevenueCat only) ----
+
+  bool get demoPremium => _p.getBool(_kDemoPremium) ?? false;
+  Future<void> setDemoPremium(bool v) => _p.setBool(_kDemoPremium, v);
+
+  // ---- Account sync (lib/services/user_sync.dart) ----
+
+  /// Liked episode/short ids.
+  Set<String> get likedIds => Set.unmodifiable(_likes);
+
+  /// Saved positions in seconds (in-progress episodes only).
+  Map<String, int> get progressSeconds => Map.unmodifiable(_progress);
+
+  Set<String> get completedIds => Set.unmodifiable(_completed);
+
+  /// Merges what the account has on the server (another phone, reinstall):
+  /// lists are united, a finished episode stays finished, otherwise the
+  /// furthest position wins. Never removes anything local.
+  Future<void> mergeRemote({
+    Set<String> myList = const {},
+    Set<String> likes = const {},
+    Map<String, int> progress = const {},
+    Set<String> completed = const {},
+  }) async {
+    var changed = false;
+    changed |= _addAll(_myList, myList);
+    changed |= _addAll(_likes, likes);
+    for (final id in completed) {
+      if (_completed.add(id)) {
+        _progress.remove(id);
+        changed = true;
+      }
+    }
+    progress.forEach((id, sec) {
+      if (_completed.contains(id) || sec <= 0) return;
+      if ((_progress[id] ?? 0) < sec) {
+        _progress[id] = sec;
+        changed = true;
+      }
+    });
+    if (!changed) return;
+    notifyListeners();
+    await _p.setStringList(_kMyList, _myList.toList());
+    await _p.setStringList(_kLikes, _likes.toList());
+    await _p.setStringList(_kCompleted, _completed.toList());
+    await flush();
+  }
+
+  static bool _addAll(Set<String> into, Set<String> from) {
+    final before = into.length;
+    into.addAll(from);
+    return into.length != before;
+  }
+
+  /// Raw access for other on-device stores (downloads index, ad unlocks, auth session).
+  SharedPreferences get raw => _p;
+
+  @override
+  void dispose() {
+    _flush?.cancel();
+    super.dispose();
+  }
+}

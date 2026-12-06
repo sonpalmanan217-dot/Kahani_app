@@ -1,0 +1,90 @@
+/// Motion tokens (Motion.dc.html).
+///
+/// Fast 120 ms (press) · Base 250 ms (tabs, fades) · Slow 350 ms (screen,
+/// shared element) · Sheet 320 ms with a small overshoot · Like pop 300 ms.
+/// Spring: damping 18, stiffness 220. Ease-out cubic(.2,.8,.2,1).
+/// Reduce motion (`context.reduceMotion`) → fades only.
+library;
+
+import 'package:material_ui/material_ui.dart';
+
+class KMotion {
+  KMotion._();
+
+  static const fast = Duration(milliseconds: 120);
+  static const base = Duration(milliseconds: 250);
+  static const slow = Duration(milliseconds: 350);
+  static const sheet = Duration(milliseconds: 320);
+  static const like = Duration(milliseconds: 300);
+  static const imageFade = Duration(milliseconds: 200);
+
+  /// NextUp autoplay countdown.
+  static const autoplay = Duration(seconds: 3);
+
+  /// Splash minimum time.
+  static const splash = Duration(seconds: 2);
+
+  /// cubic-bezier(.2,.8,.2,1)
+  static const easeOut = Cubic(0.2, 0.8, 0.2, 1);
+
+  /// Small overshoot for sheets and pops: cubic-bezier(.3,1.4,.5,1).
+  static const overshoot = Cubic(0.3, 1.4, 0.5, 1);
+
+  /// Spring damping 18, stiffness 220, mass 1.
+  static const spring = SpringDescription(mass: 1, stiffness: 220, damping: 18);
+
+  /// Press scale for [Pressable].
+  static const pressScale = 0.94;
+
+  /// Like heart peak scale.
+  static const likeScale = 1.35;
+}
+
+/// Hero tags shared by thumbnails and the player (thumbnail → player zoom).
+class HeroTags {
+  HeroTags._();
+  static String episode(String episodeId) => 'ep-art-$episodeId';
+  static String series(String seriesId) => 'series-art-$seriesId';
+  static String short(String shortId) => 'short-art-$shortId';
+}
+
+/// Default page transition: fade + 4% slide up, 250 ms, ease-out.
+/// Reduce motion → plain fade.
+class KPageTransitionsBuilder extends PageTransitionsBuilder {
+  const KPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final curved = CurvedAnimation(parent: animation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn);
+    if (reduce) return FadeTransition(opacity: curved, child: child);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, 0.04), end: Offset.zero).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Route used for full-screen video (player, FromInsta, ad break): black
+/// background and a pure fade so the Hero zoom carries the motion.
+class KFadeRoute<T> extends PageRouteBuilder<T> {
+  KFadeRoute({required WidgetBuilder builder, super.settings, super.opaque, super.fullscreenDialog})
+    : super(
+        transitionDuration: KMotion.slow,
+        reverseTransitionDuration: KMotion.base,
+        pageBuilder: (context, _, _) => builder(context),
+        transitionsBuilder: (context, animation, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: animation, curve: KMotion.easeOut),
+          child: child,
+        ),
+      );
+}

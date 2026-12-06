@@ -1,0 +1,565 @@
+/// All user-visible copy, English + Hindi.
+///
+/// ```dart
+/// final s = S.of(context);
+/// Text(s.continueLabel);
+/// Text(s.episodeOf(9, 40));
+/// ```
+///
+/// The language comes from `UserPrefs.language` through [StringsScope]
+/// (set up in main.dart). Content titles come from the models
+/// (`episode.titleFor(s.lang)`), not from here.
+library;
+
+import 'package:flutter/widgets.dart';
+
+class S {
+  const S._(this.lang);
+
+  /// 'en' or 'hi'.
+  final String lang;
+
+  static const en = S._('en');
+  static const hi = S._('hi');
+
+  static S forLang(String lang) => lang == 'hi' ? hi : en;
+
+  /// Current strings. Safe in build and in callbacks.
+  static S of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<StringsScope>()?.strings ?? en;
+
+  bool get isHindi => lang == 'hi';
+  String _t(String e, String h) => isHindi ? h : e;
+
+  // ---------------------------------------------------------------- general
+  String get appName => _t('Kahani', 'कहानी');
+  String get appNameAlt => _t('कहानी', 'Kahani');
+  String get tagline => _t('Short video stories', 'छोटी वीडियो कहानियाँ');
+  String get back => _t('Back', 'वापस');
+  String get close => _t('Close', 'बंद करें');
+  String get skip => _t('Skip', 'छोड़ें');
+  String get continueLabel => _t('Continue', 'आगे बढ़ें');
+  String get cancel => _t('Cancel', 'रद्द करें');
+  String get ok => _t('OK', 'ठीक है');
+  String get retry => _t('Retry', 'फिर कोशिश करें');
+  String get remove => _t('Remove', 'हटाएँ');
+  String get clear => _t('Clear', 'मिटाएँ');
+  String get open => _t('Open', 'खोलें');
+  String get more => _t('More', 'और');
+  String get less => _t('Less', 'कम');
+  String get or => _t('or', 'या');
+  String get somethingWrong => _t('Something went wrong. Please try again.', 'कुछ गड़बड़ हो गई। फिर से कोशिश करें।');
+  String get offlineBanner =>
+      _t("You're offline. Showing saved stories.", 'आप ऑफ़लाइन हैं। सेव की गई कहानियाँ दिख रही हैं।');
+  String get emptyCatalog =>
+      _t('No stories yet. Pull down to refresh.', 'अभी कोई कहानी नहीं। रीफ़्रेश करने के लिए नीचे खींचें।');
+  String get comingSoon => _t('Coming soon', 'जल्द आ रहा है');
+
+  /// "STEP 1 OF 3"
+  String stepOf(int n, int total) => _t('STEP $n OF $total', 'चरण $n / $total');
+
+  // ---------------------------------------------------------------- tabs
+  String get tabHome => _t('Home', 'होम');
+  String get tabShorts => _t('Shorts', 'शॉर्ट्स');
+  String get tabMyList => _t('My List', 'मेरी सूची');
+  String get tabProfile => _t('Profile', 'प्रोफ़ाइल');
+
+  // ---------------------------------------------------------------- 02 language
+  String get chooseLanguageTitle => _t('Choose your language', 'अपनी भाषा चुनें');
+  String get chooseLanguageSub => _t('For the app and the stories.', 'ऐप और कहानियों के लिए।');
+  String get languageEnglish => 'English';
+  String get languageEnglishNote => _t('Default', 'डिफ़ॉल्ट');
+  String get languageHindi => 'हिंदी';
+  String get languageHindiNote => 'Hindi';
+  String get changeLanguageLater =>
+      _t('You can change this anytime in Profile.', 'इसे आप कभी भी प्रोफ़ाइल में बदल सकते हैं।');
+
+  // ---------------------------------------------------------------- 03 interests
+  String get interestsTitle => _t('What do you love watching?', 'आपको क्या देखना पसंद है?');
+  String get interestsSub =>
+      _t("Pick 3 or more. We'll show these first.", '3 या ज़्यादा चुनें। हम इन्हें पहले दिखाएँगे।');
+
+  /// "Continue · 3 selected"
+  String continueSelected(int n) => _t('Continue · $n selected', 'आगे बढ़ें · $n चुने');
+
+  /// "Pick 2 more"
+  String pickMore(int n) => _t('Pick $n more', '$n और चुनें');
+
+  /// Fallback genre names when the catalog has none (content genres carry their own titles).
+  String genreName(String id) => switch (id) {
+    'mythology' => _t('Mythology', 'पौराणिक'),
+    'suspense' => _t('Suspense', 'रहस्य'),
+    'romance' => _t('Romance', 'प्रेम कहानियाँ'),
+    'facts' => _t('Facts', 'रोचक तथ्य'),
+    'news' => _t('News', 'ख़बरें'),
+    'horror' => _t('Horror', 'डरावनी'),
+    'history' => _t('History', 'इतिहास'),
+    'motivation' => _t('Motivation', 'प्रेरणा'),
+    'devotional' => _t('Devotional', 'भक्ति'),
+    _ => id,
+  };
+
+  // ---------------------------------------------------------------- 04 login
+  String get later => _t('Later', 'बाद में');
+  String get loginTitle => _t('Save your stories', 'अपनी कहानियाँ सेव करें');
+  String get loginSub => _t(
+    'Pick up where you left off and keep Premium on any phone.',
+    'जहाँ छोड़ा था वहीं से देखें, और Premium किसी भी फ़ोन पर पाएँ।',
+  );
+  String get mobileNumber => _t('Mobile number', 'मोबाइल नंबर');
+  String get countryCode => '+91';
+  String get phoneHint => '98765 43210';
+
+  /// "We'll text you a 4-digit code."
+  String otpNote(int digits) => _t("We'll text you a $digits-digit code.", 'हम आपको $digits अंकों का कोड SMS करेंगे।');
+  String get sendCode => _t('Send code', 'कोड भेजें');
+  String get continueWithGoogle => _t('Continue with Google', 'Google से जारी रखें');
+  String get googleComingSoon => _t('Google sign-in is coming soon.', 'Google साइन-इन जल्द आ रहा है।');
+  String get termsPrefix => _t('By continuing you agree to our ', 'आगे बढ़कर आप हमारी ');
+  String get terms => _t('Terms', 'शर्तों');
+  String get and => _t(' and ', ' और ');
+  String get privacyPolicy => _t('Privacy Policy', 'प्राइवेसी पॉलिसी');
+  String get termsSuffix => _t('.', ' से सहमत हैं।');
+
+  /// Whole sentence (when links are not needed).
+  String get termsNotice => '$termsPrefix$terms$and$privacyPolicy$termsSuffix';
+  String get enterCode => _t('Enter the code', 'कोड डालें');
+  String codeSentTo(String phone) => _t('Code sent to $phone', '$phone पर कोड भेजा गया');
+  String get verify => _t('Verify', 'पुष्टि करें');
+  String get resendCode => _t('Resend code', 'कोड दोबारा भेजें');
+  String resendIn(int sec) => _t('Resend in ${sec}s', '$sec सेकंड में दोबारा भेजें');
+  String get changeNumber => _t('Change number', 'नंबर बदलें');
+  String get invalidPhone => _t('Enter a valid 10-digit mobile number.', 'सही 10 अंकों का मोबाइल नंबर डालें।');
+  String get wrongCode => _t('That code is not right. Try again.', 'यह कोड सही नहीं है। फिर से कोशिश करें।');
+  String demoCodeHint(String code) => _t('Demo: use code $code', 'डेमो: कोड $code डालें');
+  String get signedIn => _t("You're signed in", 'आप साइन इन हैं');
+
+  // ---------------------------------------------------------------- 05 home
+  String get moreStories => _t('More stories', 'और कहानियाँ');
+
+  /// Streak pill: "7 days"
+  String streakDays(int n) => _t(n == 1 ? '1 day' : '$n days', '$n दिन');
+  String get premium => _t('Premium', 'प्रीमियम');
+  String get searchHint => _t('Search a story or app code', 'कहानी या ऐप कोड खोजें');
+  String get forYou => _t('For you', 'आपके लिए');
+  String get todaysPick => _t("TODAY'S PICK", 'आज की पसंद');
+
+  /// "Ep 12"
+  String epShort(int n) => _t('Ep $n', 'एपि. $n');
+  String get appOnly => _t('App only', 'सिर्फ़ ऐप पर');
+  String get appOnlyBadge => _t('APP ONLY', 'सिर्फ़ ऐप पर');
+  String get fromInstagramRow => _t('From Instagram · Part 2s', 'Instagram से आए? · भाग 2');
+  String get seeAll => _t('See all', 'सभी देखें');
+
+  /// "Code K482"
+  String codeLabel(String code) => _t('Code $code', 'कोड $code');
+  String get continueWatching => _t('Continue watching', 'आगे देखें');
+
+  /// "40 sec left" / "3 min left"
+  String timeLeft(Duration d) {
+    if (d.inSeconds < 60) return _t('${d.inSeconds} sec left', '${d.inSeconds} सेकंड बाकी');
+    final m = (d.inSeconds / 60).ceil();
+    return _t('$m min left', '$m मिनट बाकी');
+  }
+
+  String get newEpisodes => _t('New episodes', 'नए एपिसोड');
+  String popularIn(String genre) => _t('Popular in $genre', '$genre में लोकप्रिय');
+  String get comingTomorrow => _t('Coming tomorrow · Premium early', 'कल आ रहा है · प्रीमियम में पहले');
+
+  // ---------------------------------------------------------------- 06 series
+  String get trailerLabel => _t('Trailer', 'ट्रेलर');
+  String get seriesNotFound => _t("This series isn't available yet.", 'यह सीरीज़ अभी उपलब्ध नहीं है।');
+  String get nothingToDownload =>
+      _t('No unlocked episodes to download yet.', 'डाउनलोड के लिए कोई खुला एपिसोड नहीं है।');
+
+  /// "Trailer · 0:45"
+  String trailer(String duration) => _t('Trailer · $duration', 'ट्रेलर · $duration');
+  String get newEpDailyBadge => _t('NEW EP DAILY', 'रोज़ नया एपिसोड');
+  String episodesCount(int n) => _t(n == 1 ? '1 episode' : '$n episodes', '$n एपिसोड');
+  String get minEach => _t('1–2 min each', 'हर एक 1–2 मिनट');
+
+  /// "2.1L views"
+  String viewsCount(int n) => _t('${compactCount(n)} views', '${compactCount(n)} व्यूज़');
+
+  /// "Continue · Episode 9"
+  String continueEpisode(int n) => _t('Continue · Episode $n', 'जारी रखें · एपिसोड $n');
+  String playEpisode(int n) => _t('Play · Episode $n', 'चलाएँ · एपिसोड $n');
+  String get myList => _t('My List', 'मेरी सूची');
+  String get addedToMyList => _t('Added to My List', 'मेरी सूची में जोड़ा');
+  String get removedFromMyList => _t('Removed from My List', 'मेरी सूची से हटाया');
+  String get download => _t('Download', 'डाउनलोड');
+  String get downloaded => _t('Downloaded', 'डाउनलोड हो गया');
+  String get downloading => _t('Downloading…', 'डाउनलोड हो रहा है…');
+  String get share => _t('Share', 'शेयर');
+  String get episodes => _t('Episodes', 'एपिसोड');
+  String get watched => _t('Watched', 'देख लिया');
+  String get free => _t('Free', 'फ़्री');
+  String get premiumOrAd => _t('Premium or watch 1 ad', 'प्रीमियम या 1 विज्ञापन देखें');
+  String get premiumOnlyLabel => _t('Premium', 'प्रीमियम');
+  String get earlyAccess => _t('Premium · a day early', 'प्रीमियम · एक दिन पहले');
+
+  /// "8. Secret of the Chakravyuh"
+  String numberedTitle(int n, String title) => '$n. $title';
+  String downloadLimit(int n) => _t(
+    'Free plan keeps $n downloads. Get Premium for unlimited.',
+    'फ़्री प्लान में $n डाउनलोड रख सकते हैं। असीमित के लिए प्रीमियम लें।',
+  );
+  String get downloadLocked => _t(
+    'Unlock this episode first (watch an ad or get Premium), then download it.',
+    'पहले यह एपिसोड अनलॉक करें (विज्ञापन देखें या Premium लें), फिर डाउनलोड करें।',
+  );
+  String get downloadFailed => _t('Download failed. Check your internet.', 'डाउनलोड नहीं हुआ। इंटरनेट जाँचें।');
+  String get downloadNotSupported => _t("This episode can't be downloaded.", 'यह एपिसोड डाउनलोड नहीं हो सकता।');
+  String get downloadStarted => _t('Downloading for offline', 'ऑफ़लाइन के लिए डाउनलोड हो रहा है');
+
+  // ---------------------------------------------------------------- 07 player
+  String get unlockShort => _t('Unlock', 'अनलॉक करें');
+  String get fastForward2x => '2×';
+  String get closePlayer => _t('Close player', 'प्लेयर बंद करें');
+
+  /// "Episode 9 of 40"
+  String episodeOf(int n, int total) => _t('Episode $n of $total', 'एपिसोड $n / $total');
+  String get langToggle => 'EN · हिं';
+  String get pause => _t('Pause', 'रोकें');
+  String get play => _t('Play', 'चलाएँ');
+  String get save => _t('Save', 'सेव');
+  String get saved => _t('Saved', 'सेव हुआ');
+  String get like => _t('Like', 'पसंद');
+
+  /// "Swipe up for Episode 10 ↑"
+  String swipeUpFor(int n) => _t('Swipe up for Episode $n ↑', 'एपिसोड $n के लिए ऊपर स्वाइप करें ↑');
+  String get videoError => _t("Couldn't play this video.", 'वीडियो नहीं चल पाया।');
+  String get videoLocked => _t('This episode is locked for your account.', 'यह एपिसोड आपके अकाउंट के लिए लॉक है।');
+
+  /// iOS: shown over the blurred video while the screen is recorded/mirrored.
+  String get screenCaptureBlocked => _t(
+    'Video is hidden while your screen is being recorded or mirrored.',
+    'स्क्रीन रिकॉर्ड या मिरर होते समय वीडियो छिपा रहता है।',
+  );
+  String get allCaughtUp => _t("You're all caught up", 'आपने सब देख लिया');
+  String get newEpisodeTomorrow => _t('New episode tomorrow', 'नया एपिसोड कल');
+  String get backToSeries => _t('Back to series', 'सीरीज़ पर वापस');
+
+  /// "1:05 / 1:48"
+  String positionOf(String pos, String total) => '$pos / $total';
+
+  // ---------------------------------------------------------------- 08 next up
+  /// "EPISODE 9 COMPLETE"
+  String episodeComplete(int n) => _t('EPISODE $n COMPLETE', 'एपिसोड $n पूरा');
+  String get findOutNext => _t('Find out in the next episode.', 'अगले एपिसोड में जानिए।');
+
+  /// "UP NEXT · EPISODE 10"
+  String upNextEpisode(int n) => _t('UP NEXT · EPISODE $n', 'अगला · एपिसोड $n');
+
+  /// "Playing in 3 sec"
+  String playingIn(int sec) => _t('Playing in $sec sec', '$sec सेकंड में शुरू');
+  String get playNow => _t('Play now', 'अभी चलाएँ');
+  String get lovedItStatus => _t('Loved it? Put it on your Status', 'पसंद आई? अपने स्टेटस पर लगाएँ');
+  String get statusTargets => 'WhatsApp Status · Instagram Story';
+  String get adBadge => _t('AD', 'विज्ञापन');
+  String get sponsored => _t('SPONSORED', 'प्रायोजित');
+
+  // ---------------------------------------------------------------- 09 ad break
+  String get shortBreak => _t('Short break · story continues soon', 'छोटा सा ब्रेक · कहानी जल्द जारी रहेगी');
+
+  /// "Skip in 5"
+  String skipIn(int sec) => _t('Skip in $sec', '$sec में स्किप');
+  String get skipAd => _t('Skip ad', 'विज्ञापन छोड़ें');
+
+  /// "Up next · Episode 10"
+  String upNextLower(int n) => _t('Up next · Episode $n', 'अगला · एपिसोड $n');
+  String get watchWithoutAds => _t('Watch without ads · Premium', 'बिना विज्ञापन देखें · प्रीमियम');
+
+  // ---------------------------------------------------------------- 10 unlock
+  /// "Episode 11 · Ashwatthama's Curse"
+  String episodeLine(int n, String title) => _t('Episode $n · $title', 'एपिसोड $n · $title');
+  String get unlockTitle => _t('Unlock this episode', 'यह एपिसोड अनलॉक करें');
+  String get unlockSub => _t(
+    'The story gets intense from here. Choose how to keep watching.',
+    'यहाँ से कहानी और रोचक होती है। आगे देखने का तरीका चुनें।',
+  );
+  String get unlockEarlySub => _t(
+    'This new episode comes out tomorrow. Premium members watch it a day early.',
+    'यह नया एपिसोड कल आएगा। प्रीमियम सदस्य इसे एक दिन पहले देखते हैं।',
+  );
+  String get unlockPremiumSub => _t('This episode is part of Premium.', 'यह एपिसोड प्रीमियम में है।');
+  String get watchShortAd => _t('Watch a short ad', 'एक छोटा विज्ञापन देखें');
+
+  /// "Unlock episode 11 for free"
+  String unlockEpisodeFree(int n) => _t('Unlock episode $n for free', 'एपिसोड $n मुफ़्त में अनलॉक करें');
+  String get freeBadge => _t('FREE', 'मुफ़्त');
+  String get getPremium => _t('Get Premium', 'प्रीमियम लें');
+  String get allEpisodesNoAds => _t('All episodes now · no ads', 'सभी एपिसोड अभी · कोई विज्ञापन नहीं');
+
+  /// "₹99/mo"
+  String perMonth(String price) => _t('$price/mo', '$price/माह');
+
+  /// "₹499/yr"
+  String perYear(String price) => _t('$price/yr', '$price/साल');
+  String get notNow => _t('Not now', 'अभी नहीं');
+  String get adNotReady => _t(
+    'No ad available right now. Try again in a moment.',
+    'अभी कोई विज्ञापन नहीं है। थोड़ी देर में फिर कोशिश करें।',
+  );
+  String get unlockedToast => _t('Unlocked! Enjoy the episode.', 'अनलॉक हो गया! एपिसोड का मज़ा लें।');
+  String get adNotFinished =>
+      _t('Watch the full ad to unlock the episode.', 'एपिसोड अनलॉक करने के लिए पूरा विज्ञापन देखें।');
+
+  // ---------------------------------------------------------------- 11 premium
+  String get autoRenewNote => _t(
+    'Subscriptions renew automatically unless cancelled at least 24 hours before the period ends. '
+        'Payment is charged to your Play Store / App Store account. Manage or cancel any time in your store settings.',
+    'सब्सक्रिप्शन अपने-आप रिन्यू होता है, जब तक अवधि ख़त्म होने से कम से कम 24 घंटे पहले रद्द न करें। '
+        'भुगतान आपके Play Store / App Store खाते से होगा। स्टोर सेटिंग्स में कभी भी बदलें या रद्द करें।',
+  );
+  String get pricesUnavailable => _t("Couldn't load prices from the store.", 'स्टोर से कीमतें लोड नहीं हो पाईं।');
+  String get kahaniPremium => _t('KAHANI PREMIUM', 'कहानी प्रीमियम');
+  String get premiumHeadline => _t('Every story. No ads.', 'हर कहानी। कोई विज्ञापन नहीं।');
+  String get perkNoAds => _t('No ads, ever', 'कभी कोई विज्ञापन नहीं');
+  String get perkAppOnly => _t('All app-only episodes, unlocked', 'सिर्फ़-ऐप वाले सभी एपिसोड अनलॉक');
+  String get perkEarly => _t('New episodes a day early', 'नए एपिसोड एक दिन पहले');
+  String get perkOffline => _t('Download and watch offline', 'डाउनलोड करें और ऑफ़लाइन देखें');
+  String get planYearly => _t('Yearly', 'सालाना');
+  String get planMonthly => _t('Monthly', 'मासिक');
+
+  /// "Best value · save 58%"
+  String bestValueSave(int? percent) => percent == null
+      ? _t('Best value', 'सबसे फ़ायदेमंद')
+      : _t('Best value · save $percent%', 'सबसे फ़ायदेमंद · $percent% बचत');
+  String get flexible => _t('Flexible', 'कभी भी बदलें');
+
+  /// "Start 7-day free trial"
+  String startTrial(int days) => _t('Start $days-day free trial', '$days दिन का फ़्री ट्रायल शुरू करें');
+  String get subscribe => _t('Subscribe', 'सब्सक्राइब करें');
+
+  /// "Then ₹499/yr. Cancel anytime in Play Store / App Store."
+  String thenPrice(String price) => _t(
+    'Then $price. Cancel anytime in Play Store / App Store.',
+    'फिर $price। Play Store / App Store में कभी भी रद्द करें।',
+  );
+
+  /// Shown when the store has not returned a price.
+  String get pricePlaceholder => '₹—';
+  String get restorePurchases => _t('Restore purchases', 'खरीदारी वापस लाएँ');
+  String get premiumUnavailable => _t('Premium is not available yet.', 'प्रीमियम अभी उपलब्ध नहीं है।');
+  String get purchaseFailed =>
+      _t("Payment didn't go through. Please try again.", 'भुगतान नहीं हो पाया। फिर से कोशिश करें।');
+  String get welcomePremium => _t("You're Premium now. Enjoy!", 'अब आप प्रीमियम हैं। आनंद लें!');
+  String get nothingToRestore => _t('No purchases to restore.', 'वापस लाने के लिए कोई खरीदारी नहीं।');
+  String get demoPremiumNote => _t('Demo mode: no real payment.', 'डेमो मोड: कोई असली भुगतान नहीं।');
+  String get youArePremium => _t("You're a Premium member", 'आप प्रीमियम सदस्य हैं');
+
+  // ---------------------------------------------------------------- 12 shorts
+  String get noShortsYet => _t('No Shorts yet. Check back soon.', 'अभी कोई शॉर्ट्स नहीं। जल्द ही फिर देखें।');
+  String get swipeForMoreStories => _t('Swipe up for more stories', 'और कहानियों के लिए ऊपर स्वाइप करें');
+  String get shortsTitle => _t('Shorts', 'शॉर्ट्स');
+  String get search => _t('Search', 'खोजें');
+
+  /// "Ramayan · Episode 1 of 32"
+  String seriesEpisodeOf(String series, int n, int total) =>
+      _t('$series · Episode $n of $total', '$series · एपिसोड $n / $total');
+
+  /// "Watch full story · 32 episodes"
+  String watchFullStory(int n) => _t('Watch full story · $n episodes', 'पूरी कथा देखें · $n एपिसोड');
+
+  // ---------------------------------------------------------------- 13 search
+  String get recentSearches => _t('Recent searches', 'हाल की खोजें');
+  String get searchFieldHint => _t('Search stories or app code', 'कहानियाँ या ऐप कोड खोजें');
+  String get appCodeMatch => _t('APP CODE MATCH', 'ऐप कोड मिला');
+  String get codeHelp => _t(
+    'Saw a code on Instagram? Type it here to jump straight to that episode.',
+    'Instagram पर कोड देखा? उसे यहाँ लिखें और सीधे उस एपिसोड पर जाएँ।',
+  );
+  String get trendingSearches => _t('Trending searches', 'ट्रेंडिंग खोजें');
+  List<String> get trendingTerms => isHindi
+      ? const ['कर्ण', 'भूतिया', 'अंतरिक्ष', 'प्रेम', 'ख़बरें']
+      : const ['Karna', 'Haunted hotel', 'Space facts', 'Love stories', "Today's news"];
+  String get browseGenres => _t('Browse genres', 'शैलियाँ देखें');
+  String noResults(String q) => _t('No stories found for "$q"', '"$q" के लिए कोई कहानी नहीं मिली');
+  String codeNotFound(String code) => _t('No episode with code $code yet.', 'कोड $code का कोई एपिसोड अभी नहीं है।');
+  String get seriesHeader => _t('Series', 'सीरीज़');
+
+  /// "Mahabharat · 1:52 · App only"
+  String dotJoin(List<String> parts) => parts.where((p) => p.isNotEmpty).join(' · ');
+
+  // ---------------------------------------------------------------- 14 my list
+  String get downloadRemoved => _t('Download removed', 'डाउनलोड हटाया');
+  String get clearHistoryConfirm =>
+      _t('All watched stories will be removed from history.', 'देखी गई सारी कहानियाँ इतिहास से हट जाएँगी।');
+  String get openSeries => _t('Open series', 'सीरीज़ खोलें');
+  String get myListTitle => _t('My List', 'मेरी सूची');
+  String get tabSaved => _t('Saved', 'सेव की गई');
+  String get tabDownloads => _t('Downloads', 'डाउनलोड');
+  String get tabHistory => _t('History', 'इतिहास');
+
+  /// "12 episodes · 86 MB · watch without internet"
+  String downloadsSummary(int episodes, String size) =>
+      _t('$episodes episodes · $size · watch without internet', '$episodes एपिसोड · $size · बिना इंटरनेट देखें');
+
+  /// "Ep 9 of 40"
+  String epOfTotal(int n, int total) => _t('Ep $n of $total', 'एपि. $n / $total');
+  String get newEpToday => _t('new ep today', 'आज नया एपिसोड');
+
+  /// "Not started · 24 eps"
+  String notStarted(int total) => _t('Not started · $total eps', 'शुरू नहीं किया · $total एपिसोड');
+
+  /// "6 eps downloaded · 41 MB"
+  String epsDownloaded(int n, String size) => _t('$n eps downloaded · $size', '$n एपिसोड डाउनलोड · $size');
+
+  /// "Watched 2 hrs ago", "Watched yesterday"...
+  String watchedAgo(DateTime at, DateTime now) {
+    final d = now.difference(at);
+    if (d.inMinutes < 1) return _t('Watched just now', 'अभी देखा');
+    if (d.inMinutes < 60) return _t('Watched ${d.inMinutes} min ago', '${d.inMinutes} मिनट पहले देखा');
+    if (d.inHours < 24 && now.day == at.day) {
+      return _t('Watched ${d.inHours} ${d.inHours == 1 ? 'hr' : 'hrs'} ago', '${d.inHours} घंटे पहले देखा');
+    }
+    final days = DateTime(now.year, now.month, now.day).difference(DateTime(at.year, at.month, at.day)).inDays;
+    if (days <= 1) return _t('Watched yesterday', 'कल देखा');
+    return _t('Watched $days days ago', '$days दिन पहले देखा');
+  }
+
+  String get emptySaved =>
+      _t('Nothing saved yet. Tap "My List" on any series.', 'अभी कुछ सेव नहीं। किसी भी सीरीज़ पर "मेरी सूची" दबाएँ।');
+  String get emptyDownloads => _t(
+    'No downloads yet. Download episodes to watch without internet.',
+    'अभी कोई डाउनलोड नहीं। बिना इंटरनेट देखने के लिए एपिसोड डाउनलोड करें।',
+  );
+  String get emptyHistory => _t('Nothing watched yet.', 'अभी कुछ नहीं देखा।');
+  String get clearHistory => _t('Clear history', 'इतिहास मिटाएँ');
+  String get browseStories => _t('Browse stories', 'कहानियाँ देखें');
+
+  // ---------------------------------------------------------------- 15 profile
+  /// Stand-alone link labels (`terms` is the in-sentence Hindi form).
+  String get termsOfUse => _t('Terms of use', 'उपयोग की शर्तें');
+  String get termsShort => _t('Terms', 'शर्तें');
+  String get privacyShort => _t('Privacy', 'प्राइवेसी');
+  String get appearance => _t('Appearance', 'थीम');
+  String get signedOut => _t('Signed out', 'साइन आउट हो गया');
+  String get couldNotOpen => _t("Couldn't open. Please try again.", 'खोल नहीं सके। फिर से कोशिश करें।');
+  String get feedbackSubject => _t('Kahani app — help & feedback', 'कहानी ऐप — मदद और सुझाव');
+  String get guest => _t('Guest', 'मेहमान');
+  String get signInToSave => _t('Sign in to save your stories', 'अपनी कहानियाँ सेव करने के लिए साइन इन करें');
+  String get signIn => _t('Sign in', 'साइन इन करें');
+  String get signOut => _t('Sign out', 'साइन आउट');
+  String get goPremium => _t('Go Premium', 'प्रीमियम लें');
+  String get goPremiumSub => _t('No ads · every episode · offline', 'कोई विज्ञापन नहीं · हर एपिसोड · ऑफ़लाइन');
+  String get tryFree => _t('Try free', 'फ़्री आज़माएँ');
+
+  /// "7-day streak"
+  String streakTitle(int n) => _t('$n-day streak', '$n दिन की स्ट्रीक');
+
+  /// "Best: 12 days"
+  String bestStreak(int n) => _t('Best: $n days', 'सबसे अच्छी: $n दिन');
+  String get streakStart => _t('Watch a story today to start a streak', 'स्ट्रीक शुरू करने के लिए आज एक कहानी देखें');
+
+  /// Monday..Sunday initials.
+  List<String> get weekdayInitials =>
+      isHindi ? const ['सो', 'मं', 'बु', 'गु', 'शु', 'श', 'र'] : const ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  String get language => _t('Language', 'भाषा');
+
+  /// Name of the current language, shown next to "Language".
+  String get currentLanguageName => isHindi ? 'हिंदी' : 'English';
+  String get dailyReminder => _t('Daily story reminder', 'रोज़ कहानी का रिमाइंडर');
+  String get reminderNote => _t('Every day at 8:00 PM', 'रोज़ रात 8:00 बजे');
+  String get autoplayNext => _t('Autoplay next episode', 'अगला एपिसोड अपने-आप चलाएँ');
+  String get autoplayNote => _t('Starts after 3 seconds', '3 सेकंड बाद शुरू');
+  String get darkMode => _t('Dark mode', 'डार्क मोड');
+  String get darkModeNote => _t('Easier on the eyes at night', 'रात में आँखों को आराम');
+  String get themeSystem => _t('System', 'सिस्टम');
+  String get themeLight => _t('Light', 'लाइट');
+  String get themeDark => _t('Dark', 'डार्क');
+  String get inviteFriends => _t('Invite friends', 'दोस्तों को बुलाएँ');
+  String get inviteNote => _t('Get 7 days Premium for each friend', 'हर दोस्त पर 7 दिन प्रीमियम पाएँ');
+  String inviteMessage(String link) => _t(
+    "I'm watching short video stories on Kahani. Try it: $link",
+    'मैं कहानी ऐप पर छोटी वीडियो कहानियाँ देख रहा/रही हूँ। आप भी देखें: $link',
+  );
+  String get helpFeedback => _t('Help & feedback', 'मदद और सुझाव');
+  String get privacySettings => _t('Privacy settings', 'प्राइवेसी सेटिंग्स');
+  String get premiumActive => _t('Premium active', 'प्रीमियम चालू है');
+  String version(String v) => _t('Version $v', 'वर्ज़न $v');
+
+  // ---------------------------------------------------------------- 16 from insta
+  String get fromInstagram => _t('From Instagram', 'Instagram से');
+  String get watchedPart1 => _t('You watched Part 1 on Instagram', 'आपने भाग 1 Instagram पर देखा');
+
+  /// "Shakuni's Dice · Part 2"
+  String titleWithPart(String title, String part) => part.isEmpty ? title : '$title · $part';
+
+  /// "App code K482"
+  String appCode(String code) => _t('App code $code', 'ऐप कोड $code');
+
+  /// "Play Part 2"
+  String playPart(String part) => _t('Play $part', '$part चलाएँ');
+  String get skipSetupNote =>
+      _t('New here? We skip setup and play this first.', 'नए हैं? सेटअप छोड़कर पहले यह चलाते हैं।');
+  String get alsoOnlyOnApp => _t('Also only on the app', 'ये भी सिर्फ़ ऐप पर');
+  String get fullSeries => _t('Full series', 'पूरी सीरीज़');
+
+  /// "Part 3 · The Rigged Game"
+  String partTitle(String part, String title) => part.isEmpty ? title : '$part · $title';
+
+  /// "Part 3" when the episode has no part label of its own.
+  String partN(int n) => _t('Part $n', 'भाग $n');
+  String get episodeNotFound => _t("This episode isn't available yet.", 'यह एपिसोड अभी उपलब्ध नहीं है।');
+
+  // ---------------------------------------------------------------- 17 share
+  String get shareThisStory => _t('Share this story', 'यह कहानी शेयर करें');
+
+  /// "WATCH PART 2 ON"
+  String watchPartOn(String part) => _t('WATCH ${part.toUpperCase()} ON', '$part देखें');
+  String get watchFullOn => _t('WATCH FULL STORY ON', 'पूरी कहानी देखें');
+  String get kahaniApp => _t('Kahani app', 'कहानी ऐप');
+  String get captionEditable => _t('Caption (you can edit)', 'कैप्शन (बदल सकते हैं)');
+
+  /// Ready caption with the link.
+  String shareCaption(String hook, String link, {String part = ''}) {
+    final h = hook.trim();
+    final sep = h.isEmpty || RegExp(r'[.?!।]$').hasMatch(h) ? ' ' : '. ';
+    final head = h.isEmpty ? '' : '$h$sep';
+    return part.isEmpty
+        ? _t('${head}Watch the full story free on Kahani: $link', '$headपूरी कहानी कहानी ऐप पर मुफ़्त देखें: $link')
+        : _t('${head}Watch $part free on Kahani: $link', '$headकहानी ऐप पर $part मुफ़्त देखें: $link');
+  }
+
+  String get clip15s => _t('15s clip', '15 सेकंड क्लिप');
+  String get poster => _t('Poster', 'पोस्टर');
+  String get whatsappStatus => 'WhatsApp Status';
+  String get instagramStory => 'Instagram Story';
+  String get whatsappChat => _t('WhatsApp chat', 'WhatsApp चैट');
+  String get copyLink => _t('Copy link', 'लिंक कॉपी करें');
+  String get linkNote => _t(
+    "The link opens this exact episode in the app, or the app store if they don't have it yet.",
+    'लिंक ऐप में यही एपिसोड खोलता है, और ऐप न हो तो ऐप स्टोर।',
+  );
+  String get linkCopied => _t('Link copied', 'लिंक कॉपी हो गया');
+  String get shareFailed => _t("Couldn't share. Try again.", 'शेयर नहीं हो पाया। फिर से कोशिश करें।');
+
+  // ---------------------------------------------------------------- formatting
+  /// 2100000 -> "21L" / "21 लाख"; 12000 -> "12K" / "12 हज़ार"; 950 -> "950".
+  String compactCount(int n) {
+    String f(double v) => v >= 10 ? v.round().toString() : v.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+    if (n >= 10000000) return _t('${f(n / 10000000)}Cr', '${f(n / 10000000)} करोड़');
+    if (n >= 100000) return _t('${f(n / 100000)}L', '${f(n / 100000)} लाख');
+    if (n >= 1000) return _t('${f(n / 1000)}K', '${f(n / 1000)} हज़ार');
+    return '$n';
+  }
+
+  /// Bytes -> "86 MB".
+  String fileSize(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).round()} MB';
+    return '${(bytes / 1024).round()} KB';
+  }
+}
+
+/// Provides [S] to the tree. main.dart wraps the app with it, keyed on
+/// `UserPrefs.language`, so switching language rebuilds every screen.
+class StringsScope extends InheritedWidget {
+  const StringsScope({super.key, required this.strings, required super.child});
+
+  final S strings;
+
+  @override
+  bool updateShouldNotify(StringsScope oldWidget) => oldWidget.strings.lang != strings.lang;
+}

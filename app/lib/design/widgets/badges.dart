@@ -1,0 +1,309 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../motion.dart';
+import '../tokens.dart';
+import 'pressable.dart';
+
+enum KBadgeTone {
+  /// Saffron fill, white text ("TODAY'S PICK", "PART 2").
+  primary,
+
+  /// rgba(0,0,0,.7) fill, white text (duration chips, "APP ONLY" on art).
+  dark,
+
+  /// Gold fill, near-black text (PREMIUM).
+  gold,
+
+  /// Surface fill, ink text (on light backgrounds).
+  surface,
+
+  /// Transparent with white hairline (on video).
+  outline,
+
+  /// White fill, ink text (app code chip "K482").
+  light,
+}
+
+/// Small upper-case label: badges and duration chips. 11/14 semibold.
+class KBadge extends StatelessWidget {
+  const KBadge(this.text, {super.key, this.tone = KBadgeTone.dark, this.icon, this.uppercase = false});
+
+  final String text;
+  final KBadgeTone tone;
+  final IconData? icon;
+
+  /// Upper-cases the text (English only; Hindi is unaffected).
+  final bool uppercase;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final (Color bg, Color fg, Border? border) = switch (tone) {
+      KBadgeTone.primary => (c.primary, c.onPrimary, null),
+      KBadgeTone.dark => (const Color(0xB3000000), Colors.white, null),
+      KBadgeTone.gold => (c.gold, c.onGold, null),
+      KBadgeTone.surface => (c.surface, c.ink, null),
+      KBadgeTone.outline => (Colors.transparent, Colors.white, Border.all(color: Colors.white70)),
+      KBadgeTone.light => (c.bg, c.ink, Border.all(color: c.border)),
+    };
+    // On saffron the light theme uses white text; dark theme on-primary is near-black.
+    final label = uppercase ? text.toUpperCase() : text;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6), border: border),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 12, color: fg), const SizedBox(width: 3)],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: KText.label.copyWith(color: fg),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Filter pill (Home genre row, trending searches). 36 high.
+/// Selected = ink fill with bg text; otherwise surface fill.
+class KChip extends StatelessWidget {
+  const KChip({super.key, required this.label, this.selected = false, this.onTap, this.icon});
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final fg = selected ? c.bg : c.ink;
+    return Pressable(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: KMotion.base,
+        curve: KMotion.easeOut,
+        height: KSize.chipHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: selected ? c.ink : c.surface,
+          borderRadius: BorderRadius.circular(KRadius.full),
+        ),
+        alignment: Alignment.center,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[Icon(icon, size: 16, color: fg), const SizedBox(width: 6)],
+            Text(
+              label,
+              maxLines: 1,
+              style: KText.caption.copyWith(color: fg, fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Row heading with an optional "See all" link (saffron).
+class SectionHeader extends StatelessWidget {
+  const SectionHeader({super.key, required this.title, this.actionLabel, this.onAction, this.padding, this.gap = 10});
+
+  final String title;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final EdgeInsetsGeometry? padding;
+
+  /// Space below the title (part of the header, so the action's tap area can
+  /// use it without pushing the row down: the design has a 10 px gap).
+  final double gap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: padding ?? const EdgeInsets.symmetric(horizontal: KSpace.gutter),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: gap),
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: KText.heading.copyWith(color: c.ink),
+              ),
+            ),
+          ),
+          if (actionLabel != null)
+            Pressable(
+              onTap: onAction,
+              child: Padding(
+                // Baseline-aligned with the 17 px title; the tap area runs
+                // down through the gap.
+                padding: EdgeInsets.only(left: KSpace.s3, top: 3, bottom: gap),
+                child: Text(
+                  actionLabel!,
+                  style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Home header streak pill: flame + "7 days".
+class StreakBadge extends StatelessWidget {
+  const StreakBadge({super.key, required this.label, this.onTap});
+
+  /// Already localised, e.g. `S.of(context).streakDays(7)`.
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Pressable(
+      onTap: onTap,
+      child: Container(
+        height: KSize.chipHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.full)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.local_fire_department_rounded, size: 16, color: c.primary),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: KText.caption.copyWith(
+                fontWeight: FontWeight.w600,
+                color: isDark ? c.primary : const Color(0xFFC2570D),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Gold "Premium" pill with crown (Home header). Gold = Premium only.
+class PremiumPill extends StatelessWidget {
+  const PremiumPill({super.key, required this.label, this.onTap, this.compact = false});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  /// Crown only.
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Pressable(
+      onTap: onTap,
+      semanticLabel: label,
+      child: Container(
+        height: KSize.chipHeight,
+        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+        decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(KRadius.full)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CrownIcon(size: 16, color: Color(0xFF111113)),
+            if (!compact) ...[
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onGold),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Crown glyph (Premium). Drawn, so it matches the design on every platform.
+class CrownIcon extends StatelessWidget {
+  const CrownIcon({super.key, this.size = 24, this.color});
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _CrownPainter(color ?? context.colors.onGold));
+}
+
+class _CrownPainter extends CustomPainter {
+  _CrownPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    final w = s.width, h = s.height;
+    final p = Path()
+      ..moveTo(w * 0.08, h * 0.30)
+      ..lineTo(w * 0.32, h * 0.52)
+      ..lineTo(w * 0.50, h * 0.22)
+      ..lineTo(w * 0.68, h * 0.52)
+      ..lineTo(w * 0.92, h * 0.30)
+      ..lineTo(w * 0.82, h * 0.78)
+      ..lineTo(w * 0.18, h * 0.78)
+      ..close();
+    canvas.drawPath(p, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_CrownPainter old) => old.color != color;
+}
+
+/// The Kahani mark: saffron arch with a white play triangle.
+class KahaniLogo extends StatelessWidget {
+  const KahaniLogo({super.key, this.height = 30, this.color});
+  final double height;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size(height * 112 / 128, height), painter: _LogoPainter(color ?? KahaniColors.light.primary));
+}
+
+class _LogoPainter extends CustomPainter {
+  _LogoPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    final k = s.width / 112;
+    final arch = Path()
+      ..moveTo(0, 128 * k)
+      ..lineTo(0, 56 * k)
+      ..arcToPoint(Offset(112 * k, 56 * k), radius: Radius.circular(56 * k))
+      ..lineTo(112 * k, 128 * k)
+      ..close();
+    canvas.drawPath(arch, Paint()..color = color);
+    final play = Path()
+      ..moveTo(44 * k, 58 * k)
+      ..lineTo(76 * k, 78 * k)
+      ..lineTo(44 * k, 98 * k)
+      ..close();
+    canvas.drawPath(play, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(_LogoPainter old) => old.color != color;
+}

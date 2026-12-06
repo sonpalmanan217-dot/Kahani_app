@@ -1,82 +1,716 @@
--- Kahani app content schema for Supabase (Postgres).
--- Run once in Supabase: Dashboard > SQL Editor > New query > paste > Run.
+-- Kahani app schema for Supabase (Postgres), v4.
 --
--- The app reads these tables with the public ANON key (read-only, published rows only).
--- Hermes writes with the SERVICE ROLE key, which stays on the Hermes server only.
+-- HOW TO RUN: Supabase Dashboard > SQL Editor > New query > paste this whole
+-- file > Run. Safe to run again at any time: it only creates what is missing
+-- and never deletes your content. It upgrades a v3 database in place.
+--
+-- Who can do what (row level security):
+--   * Anyone (anon key)        : read genres, visible series, published episodes/shorts.
+--   * Signed-in users          : their own profile, list, progress, likes, entitlement.
+--                                (The app signs every device in anonymously, so every
+--                                viewer is a "signed-in user" with a user id.)
+--   * Admins (table `admins`)  : read and write ALL content, incl. pending rows,
+--                                media jobs and publish log. Owners manage admins.
+--   * Service role (servers)   : everything. Used by Edge Functions and Hermes only.
+--
+-- Field meanings: docs/CONTENT_CONTRACT.md.
+-- Make yourself admin: see the bottom of backend/supabase/seed.sql.
+
+create extension if not exists pgcrypto;
+
+-- ================================================================ content tables (v3)
+create table if not exists public.genres (
+  id          text primary key,                    -- 'mythology', 'suspense', ...
+  title       text not null,                       -- Hindi: 'पौराणिक'
+  title_en    text not null default '',            -- English: 'Mythology'
+  art         text not null default '',            -- tile image URL (9:16)
+  sort_order  int  not null default 0
+);
 
 create table if not exists public.series (
-  id           text primary key,                 -- e.g. 'ramayan'
-  page         text not null check (page in ('katha_untold', 'ansuni_kathayein')),
-  title        text not null,                    -- Hindi title
-  title_latin  text not null default '',         -- Hinglish, used by search
-  description  text not null default '',
-  poster_url   text not null default '',          -- series artwork (vertical 9:16 jpg/webp)
-  sort_order   int  not null default 0,
-  created_at   timestamptz not null default now()
+  id              text primary key,                -- 'mahabharat-untold'
+  genre           text not null references public.genres(id),
+  title           text not null,                   -- Hindi
+  title_en        text not null default '',
+  description     text not null default '',
+  description_en  text not null default '',
+  poster_url      text not null default '',        -- vertical 9:16 jpg/webp
+  trailer_url     text not null default '',        -- optional mp4/HLS
+  total_episodes  int  not null default 0,         -- planned count; 0 = count published
+  app_only        boolean not null default false,  -- "APP ONLY" badge
+  new_ep_daily    boolean not null default false,  -- "NEW EP DAILY" badge
+  views           bigint not null default 0,
+  tags            text[] not null default '{}',
+  sort_order      int  not null default 0,
+  created_at      timestamptz not null default now()
 );
 
 create table if not exists public.episodes (
-  id               text primary key,             -- e.g. 'ramayan-05' (also used in share links)
-  page             text not null check (page in ('katha_untold', 'ansuni_kathayein')),
-  series_id        text references public.series(id) on delete set null,
-  episode_number   int,
+  id               text primary key,               -- 'mahabharat-untold-09' (used in share links)
+  series_id        text not null references public.series(id) on delete cascade,
+  episode_number   int  not null,
   title            text not null,
-  title_latin      text not null default '',
+  title_en         text not null default '',
   summary          text not null default '',
-  video_url        text not null,                -- full story, mp4 (H.264/AAC) or HLS .m3u8
+  summary_en       text not null default '',
+  cliffhanger      text not null default '',
+  cliffhanger_en   text not null default '',
+  app_code         text unique,                    -- 'K482' (null = none)
+  part_label       text not null default '',
+  part_label_en    text not null default '',
+  access           text not null default 'free' check (access in ('free', 'ad', 'premium')),
+  likes            bigint not null default 0,
+  video_url        text not null default '',       -- legacy/public mp4 or HLS (demo); '' when media_path is used
+  clip_url         text not null default '',
   duration_sec     int  not null default 0,
-  poster_url       text not null default '',     -- thumbnail shown before the video plays
-  aspect_ratio     real not null default 0.5625, -- width/height: 0.5625 = 9:16 reel, 1.7778 = 16:9
+  poster_url       text not null default '',
+  aspect_ratio     real not null default 0.5625,
   tags             text[] not null default '{}',
-  premium_only     boolean not null default false,
   publish_at       timestamptz not null default now(),
-  -- Hermes uploads as 'pending_review'; you flip to 'published' to approve.
   status           text not null default 'pending_review'
                    check (status in ('pending_review', 'published', 'rejected')),
   source           text not null default 'hermes',
   created_at       timestamptz not null default now(),
-  updated_at       timestamptz not null default now()
+  updated_at       timestamptz not null default now(),
+  constraint app_code_format check (app_code is null or app_code ~ '^K[0-9]{2,5}$'),
+  unique (series_id, episode_number)
 );
 
-create index if not exists episodes_feed_idx on public.episodes (status, publish_at desc);
-create index if not exists episodes_series_idx on public.episodes (series_id, episode_number);
+create table if not exists public.shorts (
+  id            text primary key,
+  series_id     text not null references public.series(id) on delete cascade,
+  episode_id    text references public.episodes(id) on delete set null,
+  title         text not null,
+  title_en      text not null default '',
+  caption       text not null default '',
+  caption_en    text not null default '',
+  video_url     text not null default '',
+  poster_url    text not null default '',
+  likes         bigint not null default 0,
+  duration_sec  int  not null default 0,
+  publish_at    timestamptz not null default now(),
+  status        text not null default 'pending_review'
+                check (status in ('pending_review', 'published', 'rejected')),
+  source        text not null default 'hermes',
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
 
--- Keep updated_at fresh.
+-- ================================================================ v4 columns (upgrade-safe)
+alter table public.genres   add column if not exists created_at timestamptz not null default now();
+alter table public.genres   add column if not exists updated_at timestamptz not null default now();
+
+alter table public.series   add column if not exists hidden     boolean not null default false; -- true = only admins see it
+alter table public.series   add column if not exists updated_at timestamptz not null default now();
+
+-- Media on Cloudflare R2 (private, encrypted HLS): 'v/<episodeId>/<ver>/master.m3u8'.
+-- Played only through the video-token Edge Function. video_url stays for legacy/demo mp4.
+alter table public.episodes add column if not exists media_path       text;
+alter table public.episodes add column if not exists media_ver        text;
+alter table public.episodes add column if not exists featured         boolean not null default false;
+alter table public.episodes add column if not exists todays_pick_date date;     -- Home "Today's pick" for that IST date
+alter table public.episodes add column if not exists instagram_part2  boolean not null default false; -- Home "From Instagram · Part 2s"
+alter table public.episodes add column if not exists views            bigint not null default 0;
+alter table public.episodes alter column video_url set default '';
+
+alter table public.shorts   add column if not exists media_path text;       -- 's/<shortId>/<ver>/master.m3u8'
+alter table public.shorts   add column if not exists media_ver  text;
+alter table public.shorts   add column if not exists featured   boolean not null default false;
+alter table public.shorts   add column if not exists views      bigint not null default 0;
+alter table public.shorts   alter column video_url set default '';
+
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'episodes_media_path_format') then
+    alter table public.episodes add constraint episodes_media_path_format
+      check (media_path is null or media_path ~ '^v/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+\.m3u8$');
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'shorts_media_path_format') then
+    alter table public.shorts add constraint shorts_media_path_format
+      check (media_path is null or media_path ~ '^s/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+\.m3u8$');
+  end if;
+end $$;
+
+create index if not exists episodes_feed_idx     on public.episodes (status, publish_at desc);
+create index if not exists episodes_series_idx   on public.episodes (series_id, episode_number);
+create index if not exists episodes_featured_idx on public.episodes (featured) where featured;
+create index if not exists episodes_part2_idx    on public.episodes (instagram_part2) where instagram_part2;
+-- One "Today's pick" per date (clear the old one before re-using a date).
+create unique index if not exists episodes_todays_pick_uidx on public.episodes (todays_pick_date)
+  where todays_pick_date is not null;
+create index if not exists shorts_feed_idx       on public.shorts (status, publish_at desc);
+
+-- ================================================================ updated_at + "catalog changed" signal
+-- Counter-only updates (views/likes) do NOT count as content changes, so they
+-- neither bump updated_at nor fire the catalog notification.
+create or replace function public.content_changed(o jsonb, n jsonb) returns boolean
+language sql immutable as $$
+  select (o - 'views' - 'likes' - 'updated_at') is distinct from (n - 'views' - 'likes' - 'updated_at')
+$$;
+
 create or replace function public.touch_updated_at() returns trigger language plpgsql as $$
-begin new.updated_at = now(); return new; end $$;
-drop trigger if exists episodes_touch on public.episodes;
-create trigger episodes_touch before update on public.episodes
+begin
+  if tg_op = 'UPDATE' and not public.content_changed(to_jsonb(old), to_jsonb(new)) then
+    new.updated_at = old.updated_at;
+  else
+    new.updated_at = now();
+  end if;
+  return new;
+end $$;
+
+create or replace function public.notify_catalog_change() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and not public.content_changed(to_jsonb(old), to_jsonb(new)) then
+    return null;
+  end if;
+  perform pg_notify('kahani_catalog', tg_table_name);
+  return null;
+end $$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['genres', 'series', 'episodes', 'shorts'] loop
+    execute format('drop trigger if exists %I on public.%I', t || '_touch', t);
+    execute format('create trigger %I before update on public.%I for each row execute function public.touch_updated_at()', t || '_touch', t);
+    execute format('drop trigger if exists %I on public.%I', t || '_catalog_notify', t);
+    execute format('create trigger %I after insert or update or delete on public.%I for each row execute function public.notify_catalog_change()', t || '_catalog_notify', t);
+  end loop;
+end $$;
+
+-- ================================================================ users
+create table if not exists public.profiles (
+  id            uuid primary key references auth.users(id) on delete cascade,
+  phone         text,
+  display_name  text not null default '',
+  language      text not null default 'hi',
+  interests     text[] not null default '{}',
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists profiles_phone_idx on public.profiles (phone);
+
+-- New auth user (incl. anonymous) -> profile row. Phone is copied when OTP links it.
+create or replace function public.handle_auth_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, phone) values (new.id, nullif(new.phone, ''))
+  on conflict (id) do update set phone = coalesce(excluded.phone, public.profiles.phone), updated_at = now();
+  return new;
+end $$;
+revoke execute on function public.handle_auth_user() from public;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_auth_user();
+drop trigger if exists on_auth_user_phone on auth.users;
+create trigger on_auth_user_phone after update of phone on auth.users
+  for each row when (new.phone is distinct from old.phone) execute function public.handle_auth_user();
+
+-- Users who signed up before v4 get a profile too.
+insert into public.profiles (id, phone)
+select id, nullif(phone::text, '') from auth.users
+on conflict (id) do nothing;
+
+-- ---------------------------------------------------------------- admins
+create table if not exists public.admins (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  role        text not null default 'editor' check (role in ('owner', 'editor')),
+  created_at  timestamptz not null default now()
+);
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.admins where user_id = auth.uid())
+$$;
+
+create or replace function public.is_owner() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.admins where user_id = auth.uid() and role = 'owner')
+$$;
+
+-- ---------------------------------------------------------------- entitlements (Premium)
+-- Written by the revenuecat-webhook Edge Function (service role) and by admins
+-- (complimentary Premium, source = 'admin', via admin_set_premium()).
+create table if not exists public.entitlements (
+  user_id        uuid primary key references auth.users(id) on delete cascade,
+  premium_until  timestamptz,
+  source         text not null default 'revenuecat',   -- 'revenuecat' | 'admin'
+  product_id     text,
+  store          text,
+  last_event_at  timestamptz,                          -- ignore out-of-order webhook events
+  updated_at     timestamptz not null default now()
+);
+
+create or replace function public.is_premium(p_user uuid default auth.uid()) returns boolean
+language sql stable security definer set search_path = public as $$
+  -- Only your own status (admins: anyone's).
+  select coalesce((select premium_until > now() from public.entitlements
+                    where user_id = p_user and (p_user = auth.uid() or public.is_admin())), false)
+$$;
+
+-- ---------------------------------------------------------------- ad unlocks
+-- One row = this user unlocked this 'ad' episode by finishing a rewarded ad.
+-- Inserted only by Edge Functions (admob-ssv, or video-token's rate-limited client claim).
+create table if not exists public.ad_unlocks (
+  user_id     uuid not null references auth.users(id) on delete cascade,
+  episode_id  text not null references public.episodes(id) on delete cascade,
+  source      text not null default 'ssv',           -- 'ssv' | 'client'
+  created_at  timestamptz not null default now(),
+  primary key (user_id, episode_id)
+);
+
+-- AdMob SSV replay protection (transaction ids already seen).
+create table if not exists public.admob_ssv_log (
+  transaction_id  text primary key,
+  user_id         uuid,
+  episode_id      text,
+  ad_unit         text,
+  created_at      timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------- rate limits
+-- Fixed-window counters used by RPCs and Edge Functions:
+--   'video_token' / 'video_token_short' (per hour), 'ad_claim' (per day = the ad-unlock rate table),
+--   'views', 'view:<kind>:<id>', 'likes'.
+create table if not exists public.rate_limits (
+  user_id       uuid not null,
+  bucket        text not null,
+  window_start  timestamptz not null,
+  hits          int  not null default 0,
+  primary key (user_id, bucket, window_start)
+);
+create index if not exists rate_limits_window_idx on public.rate_limits (window_start);
+
+-- Returns true while the caller is within p_max hits for the current window.
+create or replace function public.hit_rate_limit(p_user uuid, p_bucket text, p_window_seconds int, p_max int)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare
+  v_start timestamptz := to_timestamp(floor(extract(epoch from now()) / p_window_seconds) * p_window_seconds);
+  v_hits  int;
+begin
+  insert into public.rate_limits (user_id, bucket, window_start, hits)
+  values (p_user, p_bucket, v_start, 1)
+  on conflict (user_id, bucket, window_start) do update set hits = public.rate_limits.hits + 1
+  returning hits into v_hits;
+  if random() < 0.001 then
+    delete from public.rate_limits where window_start < now() - interval '2 days';
+  end if;
+  return v_hits <= p_max;
+end $$;
+
+-- ---------------------------------------------------------------- user library sync
+create table if not exists public.user_list (
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  series_id   text not null,
+  created_at  timestamptz not null default now(),
+  primary key (user_id, series_id)
+);
+
+create table if not exists public.user_progress (
+  user_id       uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  episode_id    text not null,
+  position_sec  int  not null default 0 check (position_sec >= 0),
+  completed     boolean not null default false,
+  updated_at    timestamptz not null default now(),
+  primary key (user_id, episode_id)
+);
+
+-- Likes are changed only through toggle_like() so counters stay correct.
+-- episode_id holds the episode id (kind 'episode') or the short id (kind 'short').
+create table if not exists public.user_likes (
+  user_id     uuid not null references auth.users(id) on delete cascade,
+  episode_id  text not null,
+  kind        text not null default 'episode' check (kind in ('episode', 'short')),
+  created_at  timestamptz not null default now(),
+  primary key (user_id, kind, episode_id)
+);
+
+-- ---------------------------------------------------------------- counters (RPC)
+-- select bump_view('mahabharat-untold-09')  -> new view count (1 per user per item per 6 h).
+create or replace function public.bump_view(p_episode_id text, p_kind text default 'episode')
+returns bigint language plpgsql security definer set search_path = public as $$
+declare
+  v_uid    uuid := auth.uid();
+  v_views  bigint;
+  v_series text;
+begin
+  if v_uid is null then raise exception 'sign in required' using errcode = '42501'; end if;
+  if p_kind not in ('episode', 'short') then raise exception 'bad kind' using errcode = '22023'; end if;
+  if p_kind = 'episode' then
+    select views, series_id into v_views, v_series from public.episodes
+     where id = p_episode_id and status = 'published';
+  else
+    select views, series_id into v_views, v_series from public.shorts
+     where id = p_episode_id and status = 'published';
+  end if;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+
+  if not public.hit_rate_limit(v_uid, 'views', 3600, 600)
+     or not public.hit_rate_limit(v_uid, 'view:' || p_kind || ':' || p_episode_id, 21600, 1) then
+    return v_views;                                   -- counted already / too many: no-op
+  end if;
+
+  if p_kind = 'episode' then
+    update public.episodes set views = views + 1 where id = p_episode_id returning views into v_views;
+    update public.series   set views = views + 1 where id = v_series;
+  else
+    update public.shorts   set views = views + 1 where id = p_episode_id returning views into v_views;
+  end if;
+  return v_views;
+end $$;
+
+-- select toggle_like('mahabharat-untold-09')  -> {"liked": true, "likes": 12001}
+create or replace function public.toggle_like(p_episode_id text, p_kind text default 'episode')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_uid   uuid := auth.uid();
+  v_liked boolean;
+  v_likes bigint;
+begin
+  if v_uid is null then raise exception 'sign in required' using errcode = '42501'; end if;
+  if p_kind not in ('episode', 'short') then raise exception 'bad kind' using errcode = '22023'; end if;
+  if p_kind = 'episode' then
+    perform 1 from public.episodes where id = p_episode_id and status = 'published';
+  else
+    perform 1 from public.shorts where id = p_episode_id and status = 'published';
+  end if;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  if not public.hit_rate_limit(v_uid, 'likes', 3600, 120) then
+    raise exception 'too many likes, try later' using errcode = '54000';
+  end if;
+
+  delete from public.user_likes where user_id = v_uid and kind = p_kind and episode_id = p_episode_id;
+  if found then
+    v_liked := false;
+  else
+    insert into public.user_likes (user_id, episode_id, kind) values (v_uid, p_episode_id, p_kind);
+    v_liked := true;
+  end if;
+
+  if p_kind = 'episode' then
+    update public.episodes set likes = greatest(likes + case when v_liked then 1 else -1 end, 0)
+     where id = p_episode_id returning likes into v_likes;
+  else
+    update public.shorts set likes = greatest(likes + case when v_liked then 1 else -1 end, 0)
+     where id = p_episode_id returning likes into v_likes;
+  end if;
+  return jsonb_build_object('liked', v_liked, 'likes', v_likes);
+end $$;
+
+-- ---------------------------------------------------------------- media jobs (admin uploads -> packaging)
+-- status: 'uploading' (presigned URL handed out) -> 'queued' (upload finished; the
+-- admin panel sets this) -> 'processing' (packager claimed it) -> 'done' | 'failed'.
+create table if not exists public.media_jobs (
+  id            uuid primary key default gen_random_uuid(),
+  kind          text not null check (kind in ('episode', 'short')),
+  target_id     text not null,                       -- episodes.id / shorts.id
+  incoming_key  text not null,                       -- 'incoming/<uuid>.mp4'
+  status        text not null default 'queued'
+                check (status in ('uploading', 'queued', 'processing', 'done', 'failed', 'cancelled')),
+  error         text,
+  progress      int  not null default 0 check (progress between 0 and 100),
+  media_path    text,                                -- result: 'v/<id>/<ver>/master.m3u8'
+  media_ver     text,
+  result        jsonb not null default '{}',         -- duration_sec, poster_url, clip_url, ...
+  attempts      int  not null default 0,
+  worker        text,
+  created_by    uuid default auth.uid(),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  started_at    timestamptz,
+  finished_at   timestamptz
+);
+create index if not exists media_jobs_status_idx on public.media_jobs (status, created_at);
+create index if not exists media_jobs_target_idx on public.media_jobs (kind, target_id);
+
+drop trigger if exists media_jobs_touch on public.media_jobs;
+create trigger media_jobs_touch before update on public.media_jobs
   for each row execute function public.touch_updated_at();
 
--- Row level security: anyone may READ series and PUBLISHED episodes; nobody may write
--- with the anon key. (The service role key bypasses RLS, which is what Hermes uses.)
-alter table public.series   enable row level security;
-alter table public.episodes enable row level security;
+-- Packager (service role): atomically take the oldest queued job.
+create or replace function public.claim_media_job(p_worker text default 'packager')
+returns setof public.media_jobs language sql security definer set search_path = public as $$
+  update public.media_jobs j
+     set status = 'processing', started_at = now(), attempts = j.attempts + 1, worker = p_worker, error = null
+   where j.id = (select id from public.media_jobs where status = 'queued'
+                  order by created_at for update skip locked limit 1)
+  returning j.*
+$$;
+
+-- ---------------------------------------------------------------- catalog publish log
+create table if not exists public.catalog_publish_log (
+  id            bigserial primary key,
+  created_at    timestamptz not null default now(),
+  published_by  uuid,                                -- admin user id; null = service key (Hermes/cron)
+  trigger       text not null default 'admin',       -- 'admin' | 'hermes' | 'packager' | 'cron'
+  ok            boolean not null default true,
+  version       text,
+  bytes         int,
+  counts        jsonb not null default '{}',
+  error         text
+);
+create index if not exists catalog_publish_log_created_idx on public.catalog_publish_log (created_at desc);
+
+-- "Is the public catalog stale?" for the admin dashboard.
+create or replace view public.catalog_status with (security_invoker = true) as
+select
+  (select max(created_at) from public.catalog_publish_log where ok) as last_published_at,
+  greatest((select max(updated_at) from public.genres),
+           (select max(updated_at) from public.series),
+           (select max(updated_at) from public.episodes),
+           (select max(updated_at) from public.shorts)) as content_changed_at;
+
+-- ================================================================ admin RPCs
+-- Owner: add an existing user (by e-mail) as admin. They must have signed in once
+-- (or been invited from Supabase > Authentication > Users > Invite).
+create or replace function public.admin_add(p_email text, p_role text default 'editor')
+returns uuid language plpgsql security definer set search_path = public, auth as $$
+declare v_id uuid;
+begin
+  if not public.is_owner() then raise exception 'owners only' using errcode = '42501'; end if;
+  if p_role not in ('owner', 'editor') then raise exception 'bad role' using errcode = '22023'; end if;
+  select id into v_id from auth.users where lower(email) = lower(trim(p_email)) limit 1;
+  if v_id is null then raise exception 'no user with that e-mail; invite them first' using errcode = 'P0002'; end if;
+  insert into public.admins (user_id, role) values (v_id, p_role)
+  on conflict (user_id) do update set role = excluded.role;
+  return v_id;
+end $$;
+
+-- Admin: find users by phone (any part), e-mail or user id.
+create or replace function public.admin_find_users(p_query text)
+returns table (user_id uuid, phone text, email text, display_name text, created_at timestamptz,
+               is_anonymous boolean, premium_until timestamptz, premium_source text)
+language plpgsql stable security definer set search_path = public, auth as $$
+declare q text := trim(coalesce(p_query, ''));
+begin
+  if not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
+  if length(q) < 3 then return; end if;
+  return query
+    -- The verified auth phone wins; profiles.phone is only a copy (users cannot write it).
+    select u.id, coalesce(nullif(u.phone::text, ''), p.phone), u.email::text, coalesce(p.display_name, ''), u.created_at,
+           coalesce(u.is_anonymous, false), e.premium_until, e.source
+      from auth.users u
+      left join public.profiles p on p.id = u.id
+      left join public.entitlements e on e.user_id = u.id
+     where u.id::text = q
+        or regexp_replace(coalesce(nullif(u.phone::text, ''), p.phone, ''), '\D', '', 'g')
+           like '%' || regexp_replace(q, '\D', '', 'g') || '%' and regexp_replace(q, '\D', '', 'g') <> ''
+        or lower(coalesce(u.email::text, '')) like '%' || lower(q) || '%'
+     order by u.created_at desc
+     limit 50;
+end $$;
+
+-- Admin: grant complimentary Premium until a time, or revoke (p_until = null).
+create or replace function public.admin_set_premium(p_user uuid, p_until timestamptz)
+returns public.entitlements language plpgsql security definer set search_path = public as $$
+declare v_row public.entitlements;
+begin
+  if not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
+  insert into public.entitlements (user_id, premium_until, source, updated_at)
+  values (p_user, coalesce(p_until, now()), 'admin', now())
+  on conflict (user_id) do update
+    set premium_until = coalesce(p_until, now()), source = 'admin', updated_at = now()
+  returning * into v_row;
+  return v_row;
+end $$;
+
+-- ================================================================ privileges
+-- Functions are executable by PUBLIC by default: lock the internal ones down.
+revoke execute on function public.hit_rate_limit(uuid, text, int, int) from public, anon, authenticated;
+revoke execute on function public.claim_media_job(text) from public, anon, authenticated;
+revoke execute on function public.bump_view(text, text) from public, anon;
+revoke execute on function public.toggle_like(text, text) from public, anon;
+revoke execute on function public.admin_add(text, text) from public, anon;
+revoke execute on function public.admin_find_users(text) from public, anon;
+revoke execute on function public.admin_set_premium(uuid, timestamptz) from public, anon;
+grant execute on function public.hit_rate_limit(uuid, text, int, int) to service_role;
+grant execute on function public.claim_media_job(text) to service_role;
+grant execute on function public.bump_view(text, text), public.toggle_like(text, text),
+  public.admin_add(text, text), public.admin_find_users(text),
+  public.admin_set_premium(uuid, timestamptz) to authenticated, service_role;
+grant execute on function public.is_admin(), public.is_owner(), public.is_premium(uuid)
+  to anon, authenticated, service_role;
+
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.genres, public.series, public.episodes, public.shorts, public.catalog_status
+  to anon, authenticated;
+grant insert, update, delete on public.genres, public.series, public.episodes, public.shorts
+  to authenticated;                                   -- RLS: admins only
+-- Profiles: users edit their name/language/interests only. phone is copied from the
+-- verified auth phone by handle_auth_user() — never user-writable (admin lookup by phone).
+revoke insert, update on public.profiles from authenticated;
+grant select on public.profiles to authenticated;
+grant insert (id, display_name, language, interests), update (display_name, language, interests)
+  on public.profiles to authenticated;
+grant select, insert, update, delete on public.user_list, public.user_progress to authenticated;
+grant select on public.user_likes, public.ad_unlocks to authenticated;
+grant select, insert, update, delete on public.entitlements, public.admins, public.media_jobs to authenticated;
+grant select on public.catalog_publish_log to authenticated;
+revoke all on public.profiles, public.admins, public.entitlements, public.ad_unlocks, public.admob_ssv_log,
+  public.rate_limits, public.user_list, public.user_progress, public.user_likes, public.media_jobs,
+  public.catalog_publish_log from anon;
+revoke all on public.admob_ssv_log, public.rate_limits from authenticated;
+grant all on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
+-- ================================================================ row level security
+alter table public.genres              enable row level security;
+alter table public.series              enable row level security;
+alter table public.episodes            enable row level security;
+alter table public.shorts              enable row level security;
+alter table public.profiles            enable row level security;
+alter table public.admins              enable row level security;
+alter table public.entitlements        enable row level security;
+alter table public.ad_unlocks          enable row level security;
+alter table public.admob_ssv_log       enable row level security;   -- no policies: service role only
+alter table public.rate_limits         enable row level security;   -- no policies: service role only
+alter table public.user_list           enable row level security;
+alter table public.user_progress       enable row level security;
+alter table public.user_likes          enable row level security;
+alter table public.media_jobs          enable row level security;
+alter table public.catalog_publish_log enable row level security;
+
+-- ---- content: public read
+drop policy if exists "public read genres" on public.genres;
+create policy "public read genres" on public.genres for select using (true);
 
 drop policy if exists "public read series" on public.series;
-create policy "public read series" on public.series for select using (true);
+create policy "public read series" on public.series for select using (not hidden);
 
+-- Published episodes up to 1 day early (Premium early access; the app locks the early window),
+-- never from a hidden series. Legacy rows keep a PUBLIC mp4 link in video_url, which would
+-- bypass video-token's premium / ad / early-access checks: those rows are listed publicly only
+-- when they are free and already released (the CDN catalog never contains video_url; playback
+-- goes through video-token). Re-package legacy premium/ad videos to HLS (media_path).
 drop policy if exists "public read published episodes" on public.episodes;
 create policy "public read published episodes" on public.episodes
-  for select using (status = 'published' and publish_at <= now() + interval '1 day');
+  for select using (
+    status = 'published' and publish_at <= now() + interval '1 day'
+    and exists (select 1 from public.series s where s.id = series_id and not s.hidden)
+    and (video_url = '' or (access = 'free' and publish_at <= now()))
+  );
 
--- Public storage bucket for videos and posters (files are public by URL).
--- For many viewers, host videos on a video CDN instead and pass --video-url (see README).
-insert into storage.buckets (id, name, public)
-values ('media', 'media', true)
+drop policy if exists "public read published shorts" on public.shorts;
+create policy "public read published shorts" on public.shorts
+  for select using (
+    status = 'published' and publish_at <= now()
+    and exists (select 1 from public.series s where s.id = series_id and not s.hidden)
+  );
+
+-- ---- content: admins read everything (incl. pending/hidden) and write
+do $$
+declare t text;
+begin
+  foreach t in array array['genres', 'series', 'episodes', 'shorts'] loop
+    execute format('drop policy if exists "admin read all %1$s" on public.%1$I', t);
+    execute format('create policy "admin read all %1$s" on public.%1$I for select to authenticated using ((select public.is_admin()))', t);
+    execute format('drop policy if exists "admin insert %1$s" on public.%1$I', t);
+    execute format('create policy "admin insert %1$s" on public.%1$I for insert to authenticated with check ((select public.is_admin()))', t);
+    execute format('drop policy if exists "admin update %1$s" on public.%1$I', t);
+    execute format('create policy "admin update %1$s" on public.%1$I for update to authenticated using ((select public.is_admin())) with check ((select public.is_admin()))', t);
+    execute format('drop policy if exists "admin delete %1$s" on public.%1$I', t);
+    execute format('create policy "admin delete %1$s" on public.%1$I for delete to authenticated using ((select public.is_admin()))', t);
+  end loop;
+end $$;
+
+-- ---- profiles
+drop policy if exists "own profile read" on public.profiles;
+create policy "own profile read" on public.profiles for select to authenticated
+  using (id = (select auth.uid()) or (select public.is_admin()));
+drop policy if exists "own profile insert" on public.profiles;
+create policy "own profile insert" on public.profiles for insert to authenticated
+  with check (id = (select auth.uid()));
+drop policy if exists "own profile update" on public.profiles;
+create policy "own profile update" on public.profiles for update to authenticated
+  using (id = (select auth.uid())) with check (id = (select auth.uid()));
+
+-- ---- admins (anyone signed in can see whether THEY are an admin; owners manage)
+drop policy if exists "admins read" on public.admins;
+create policy "admins read" on public.admins for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_admin()));
+drop policy if exists "owners insert admins" on public.admins;
+create policy "owners insert admins" on public.admins for insert to authenticated
+  with check ((select public.is_owner()));
+drop policy if exists "owners update admins" on public.admins;
+create policy "owners update admins" on public.admins for update to authenticated
+  using ((select public.is_owner())) with check ((select public.is_owner()));
+drop policy if exists "owners delete admins" on public.admins;
+create policy "owners delete admins" on public.admins for delete to authenticated
+  using ((select public.is_owner()) and user_id <> (select auth.uid()));   -- can't remove yourself
+
+-- ---- entitlements
+drop policy if exists "own entitlement read" on public.entitlements;
+create policy "own entitlement read" on public.entitlements for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_admin()));
+drop policy if exists "admin write entitlements" on public.entitlements;
+create policy "admin write entitlements" on public.entitlements for all to authenticated
+  using ((select public.is_admin())) with check ((select public.is_admin()) and source = 'admin');
+
+-- ---- ad unlocks (read own; written by Edge Functions)
+drop policy if exists "own ad unlocks read" on public.ad_unlocks;
+create policy "own ad unlocks read" on public.ad_unlocks for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_admin()));
+
+-- ---- library sync: own rows
+drop policy if exists "own list" on public.user_list;
+create policy "own list" on public.user_list for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+drop policy if exists "own progress" on public.user_progress;
+create policy "own progress" on public.user_progress for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+drop policy if exists "own likes read" on public.user_likes;
+create policy "own likes read" on public.user_likes for select to authenticated
+  using (user_id = (select auth.uid()));
+
+-- ---- media jobs + publish log: admins
+drop policy if exists "admin media jobs" on public.media_jobs;
+create policy "admin media jobs" on public.media_jobs for all to authenticated
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+drop policy if exists "admin read publish log" on public.catalog_publish_log;
+create policy "admin read publish log" on public.catalog_publish_log for select to authenticated
+  using ((select public.is_admin()));
+
+-- ================================================================ legacy public storage bucket (v3)
+-- Kept for old mp4 uploads. New videos live on private Cloudflare R2.
+do $$ begin
+  if to_regclass('storage.buckets') is not null then
+    insert into storage.buckets (id, name, public) values ('media', 'media', true)
+    on conflict (id) do nothing;
+  end if;
+end $$;
+
+-- ================================================================ starter genres
+insert into public.genres (id, title, title_en, sort_order) values
+  ('mythology',  'पौराणिक',        'Mythology',  1),
+  ('suspense',   'रहस्य',          'Suspense',   2),
+  ('romance',    'प्रेम कहानियाँ', 'Romance',    3),
+  ('facts',      'रोचक तथ्य',      'Facts',      4),
+  ('news',       'ख़बरें',          'News',       5),
+  ('horror',     'डरावनी',         'Horror',     6),
+  ('history',    'इतिहास',         'History',    7),
+  ('motivation', 'प्रेरणा',         'Motivation', 8),
+  ('devotional', 'भक्ति',          'Devotional', 9)
 on conflict (id) do nothing;
 
--- Starter series (edit freely).
-insert into public.series (id, page, title, title_latin, description, sort_order) values
-  ('ramayan',        'katha_untold',     'रामायण की अनकही कथाएँ', 'Ramayan ki ankahi kathayein', 'रामायण के वो प्रसंग जो अक्सर छूट जाते हैं।', 1),
-  ('mahabharat',     'katha_untold',     'महाभारत: अनसुने योद्धा', 'Mahabharat anasune yoddha',  'कुरुक्षेत्र के वो योद्धा जिनकी कहानी कम सुनी गई।', 2),
-  ('devi_kathayein', 'ansuni_kathayein', 'देवी की कथाएँ',          'Devi ki kathayein',          'शक्ति के रूपों की अनसुनी कहानियाँ।', 3),
-  ('shiv_puran',     'ansuni_kathayein', 'शिव पुराण',              'Shiv Puran',                 'सृष्टि, शिव और शक्ति की पूरी कथा।', 4)
-on conflict (id) do nothing;
-
--- Upgrading from the earlier audio version of this schema? Run once:
--- alter table public.series   rename column cover_url to poster_url;
--- alter table public.episodes rename column audio_url to video_url;
--- alter table public.episodes rename column cover_url to poster_url;
--- alter table public.episodes drop column if exists teaser_video_url;
--- alter table public.episodes add column if not exists aspect_ratio real not null default 0.5625;
+-- ================================================================ REQUIRED at launch: re-publish the catalog every 15 min
+-- The public catalog only lists episodes whose publish_at is within 24 h of the
+-- moment it was built (shorts: already released). Scheduled content therefore
+-- reaches the app only when the catalog is rebuilt. The admin panel re-publishes
+-- after every save, and this cron covers everything scheduled ahead of time.
+-- Step-by-step (docs/LAUNCH_CHECKLIST.md, step 4):
+--   1. Database > Extensions: enable pg_cron and pg_net.
+--   2. Store the service role key in Vault ONCE (SQL editor; replace the value):
+--        select vault.create_secret('<SERVICE_ROLE_KEY>', 'kahani_service_role_key');
+--   3. Run (replace <PROJECT_REF>):
+--
+-- select cron.schedule('kahani-publish-catalog', '*/15 * * * *', $cron$
+--   select net.http_post(
+--     url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/publish-catalog',
+--     headers := jsonb_build_object(
+--                  'Content-Type', 'application/json',
+--                  'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
+--                                                  where name = 'kahani_service_role_key')),
+--     body    := '{"trigger":"cron"}'::jsonb)
+-- $cron$);
+--
+-- Check it runs: select * from cron.job_run_details order by start_time desc limit 5;

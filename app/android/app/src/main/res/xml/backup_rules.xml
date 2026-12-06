@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup (Android 11 and lower). Everything else (preferences: My List,
+     history, settings) is backed up. Excluded: re-downloadable offline videos
+     (they would blow the 25 MB quota and stop all backups) and the private
+     sign-in session (phone number + tokens), which must not move to another device. -->
+<full-backup-content>
+    <exclude domain="file" path="downloads/"/>
+    <exclude domain="file" path="secure/"/>
+</full-backup-content>
