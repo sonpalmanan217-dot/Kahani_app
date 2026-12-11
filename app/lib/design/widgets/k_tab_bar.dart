@@ -98,7 +98,10 @@ class _KTabBarState extends State<KTabBar> {
     final onTap = widget.onTap;
     final dark = widget.dark;
     final c = context.colors;
-    final bg = dark ? Colors.black : c.bg;
+    final themeDark = Theme.of(context).brightness == Brightness.dark;
+    // Dark theme: a hair lighter than the page plus a hairline, so content
+    // scrolling under the bar has an edge (a shadow is invisible on black).
+    final bg = dark ? Colors.black : (themeDark ? Color.lerp(c.bg, c.surface, 0.5)! : c.bg);
     final muted = dark ? const Color(0xFFA1A1AA) : c.inkMuted;
     final active = dark ? KahaniColors.video.primary : c.primary;
     final bottom = MediaQuery.paddingOf(context).bottom;
@@ -107,8 +110,15 @@ class _KTabBarState extends State<KTabBar> {
       duration: KMotion.base,
       decoration: BoxDecoration(
         color: bg,
-        boxShadow: dark ? null : const [BoxShadow(color: Color(0x0F000000), blurRadius: 16, offset: Offset(0, -4))],
-        border: dark ? const Border(top: BorderSide(color: Color(0xFF18181B))) : null,
+        boxShadow: (dark || themeDark)
+            ? null
+            : const [BoxShadow(color: Color(0x0F000000), blurRadius: 16, offset: Offset(0, -4))],
+        border: Border(
+          top: BorderSide(
+            color: dark ? const Color(0xFF18181B) : (themeDark ? c.border : Colors.transparent),
+            width: dark ? 1 : 0.5,
+          ),
+        ),
       ),
       padding: EdgeInsets.only(bottom: bottom > 0 ? bottom - 6 : 6),
       child: SizedBox(

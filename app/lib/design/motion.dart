@@ -48,8 +48,9 @@ class HeroTags {
   static String short(String shortId) => 'short-art-$shortId';
 }
 
-/// Default page transition: fade + 4% slide up, 250 ms, ease-out.
-/// Reduce motion → plain fade.
+/// Default page transition: 4% slide up over 250 ms with a quick fade (the
+/// page is opaque after ~100 ms, so the two pages never double-expose), and
+/// the outgoing page drifts up 2% underneath. Reduce motion → plain fade.
 class KPageTransitionsBuilder extends PageTransitionsBuilder {
   const KPageTransitionsBuilder();
 
@@ -64,11 +65,21 @@ class KPageTransitionsBuilder extends PageTransitionsBuilder {
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final curved = CurvedAnimation(parent: animation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn);
     if (reduce) return FadeTransition(opacity: curved, child: child);
-    return FadeTransition(
-      opacity: curved,
-      child: SlideTransition(
-        position: Tween(begin: const Offset(0, 0.04), end: Offset.zero).animate(curved),
-        child: child,
+    return SlideTransition(
+      position: Tween(
+        begin: Offset.zero,
+        end: const Offset(0, -0.02),
+      ).animate(CurvedAnimation(parent: secondaryAnimation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn)),
+      child: FadeTransition(
+        opacity: CurvedAnimation(
+          parent: animation,
+          curve: const Interval(0, 0.4, curve: Curves.easeOut),
+          reverseCurve: const Interval(0, 0.4, curve: Curves.easeIn),
+        ),
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.04), end: Offset.zero).animate(curved),
+          child: child,
+        ),
       ),
     );
   }

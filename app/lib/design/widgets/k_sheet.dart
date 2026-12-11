@@ -130,7 +130,7 @@ class _KBottomSheetState extends State<KBottomSheet> {
                 },
           child: Material(
             color: bg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.lg)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.xl)),
             clipBehavior: Clip.antiAlias,
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: media.size.height * 0.92),

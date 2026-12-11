@@ -55,6 +55,8 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
   final Color inkMuted;
 
   /// Saffron: play buttons, progress, active tab, links. Small doses.
+  /// AA-safe for text in both themes: light #B4520C is 5.06:1 under white
+  /// text and 4.6:1 on [surface]; dark #F08A3C is 8.4:1 on black.
   final Color primary;
   final Color onPrimary;
 
@@ -71,7 +73,8 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
   final Color goldSoft;
   final Color goldBorder;
 
-  /// Black overlay on every thumbnail and video.
+  /// Flat black overlay (dim layers). For captions over art use the
+  /// [KScrim] gradients instead: they fade into the art with no hard edge.
   final Color scrim;
 
   /// Text and icons over video or scrim (white).
@@ -80,7 +83,8 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
   /// Errors and failed payments only.
   final Color danger;
 
-  /// Placeholder thumbnail colours (behind images while they load).
+  /// Legacy art colours. Image placeholders are now one neutral charcoal
+  /// ([KImage]); avoid these for new UI (genre is a word, never a colour).
   final Color artMaroon;
   final Color artIndigo;
   final Color artTeal;
@@ -91,7 +95,7 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
   /// shadow-card.
   final List<BoxShadow> cardShadow;
 
-  /// Placeholder colour for a thumbnail, stable per id.
+  /// Legacy: hashed art colour per id. [KImage] no longer uses it.
   Color artFor(String id) {
     final list = [artMaroon, artIndigo, artTeal];
     return list[id.hashCode.abs() % list.length];
@@ -103,7 +107,7 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
     border: Color(0xFFE6E6E8),
     ink: Color(0xFF111113),
     inkMuted: Color(0xFF6B6B70),
-    primary: Color(0xFFD2600F),
+    primary: Color(0xFFB4520C), // AA-safe for text (brand mark keeps #D2600F)
     onPrimary: Color(0xFFFFFFFF),
     primarySoft: Color(0xFFFFF1E6),
     gold: Color(0xFFF5C451),
@@ -207,8 +211,9 @@ class KahaniColors extends ThemeExtension<KahaniColors> {
 class KAccent {
   KAccent._();
 
-  /// WhatsApp-style share / status green (#25A35A).
-  static const shareGreen = Color(0xFF25A35A);
+  /// WhatsApp-style share / status green. #1A7F45 = 5.0:1 under white text
+  /// (the old #25A35A was 3.25:1 and failed AA).
+  static const shareGreen = Color(0xFF1A7F45);
 
   /// Light gold on black: "EPISODE n COMPLETE", AD tag, ad progress.
   static const goldOnBlack = Color(0xFFF5C451);
@@ -217,7 +222,56 @@ class KAccent {
   static const heartRed = Color(0xFFE2483D);
 
   /// Brand saffron used on video surfaces and exported share cards.
+  /// Graphics only (logo, progress); for white text on saffron use
+  /// [ctaOnVideo], for saffron text use [saffronText].
   static const saffron = Color(0xFFD2600F);
+
+  /// Saffron fill for CTAs with white labels on black video surfaces
+  /// ("Watch full story", NextUp "Play now"). 5.06:1 under white text.
+  static const ctaOnVideo = Color(0xFFB4520C);
+
+  /// Saffron for text/badges on light surfaces when not using
+  /// `context.colors.primary` (4.6:1 on #F4F4F5, 5.06:1 on white).
+  static const saffronText = Color(0xFFB4520C);
+}
+
+/// Caption scrims: soft gradients that fade the art into the caption, so
+/// there is never a hard horizontal edge across a poster. One cheap draw,
+/// no blur: safe inside scrolling lists.
+///
+/// ```dart
+/// Positioned(left: 0, right: 0, bottom: 0,
+///   child: DecoratedBox(
+///     decoration: const BoxDecoration(gradient: KScrim.bottom),
+///     child: Padding(padding: EdgeInsets.fromLTRB(10, 40, 10, 10), child: caption),
+///   ))
+/// ```
+/// Keep about 40 px of fade above the text so it sits on the 55-75% part.
+class KScrim {
+  KScrim._();
+
+  /// Transparent → 55% → 75% black, top to bottom (bottom captions).
+  static const bottom = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x00000000), Color(0x8C000000), Color(0xBF000000)],
+    stops: [0, 0.45, 1],
+  );
+
+  /// 45% black → transparent, top to bottom (top headers over art/video).
+  static const top = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x73000000), Color(0x00000000)],
+  );
+
+  /// Stronger bottom scrim for long text blocks (series header, FromInsta).
+  static const bottomStrong = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x00000000), Color(0x99000000), Color(0xD1000000)],
+    stops: [0, 0.4, 1],
+  );
 }
 
 /// Font families (bundled, SIL OFL). Poppins has Latin + Devanagari;
@@ -280,13 +334,19 @@ class KRadius {
   KRadius._();
 
   /// Badges, duration chips.
-  static const double sm = 8;
+  static const double xs = 6;
 
-  /// Thumbnails, cards, inputs, buttons.
+  /// Small thumbs (80 dp or less), icon tiles.
+  static const double sm = 10;
+
+  /// Thumbnails, buttons, inputs.
   static const double md = 14;
 
+  /// Cards and panels.
+  static const double lg = 20;
+
   /// Hero banner, bottom sheets.
-  static const double lg = 24;
+  static const double xl = 24;
 
   /// Chips, avatars, round icon buttons.
   static const double full = 999;
@@ -294,7 +354,9 @@ class KRadius {
 
 class KSize {
   KSize._();
-  static const double tapTarget = 44;
+
+  /// Minimum hit area (Android 48 dp). Visuals may be smaller inside it.
+  static const double tapTarget = 48;
   static const double buttonHeight = 52;
   static const double icon = 24;
   static const double tabBar = 72;

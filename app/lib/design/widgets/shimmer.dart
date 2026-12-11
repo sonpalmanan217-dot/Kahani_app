@@ -8,6 +8,15 @@ class Shimmer extends StatefulWidget {
   const Shimmer({super.key, required this.child});
   final Widget child;
 
+  /// Skeleton fill: a step off both bg and surface, so skeletons show on
+  /// white, on the grey Profile page and on black.
+  static Color baseColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1C1C1F) : const Color(0xFFECECEE);
+
+  /// The sweep: always lighter than [baseColor].
+  static Color highlightColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF2A2A2E) : const Color(0xFFF9F9FA);
+
   @override
   State<Shimmer> createState() => _ShimmerState();
 }
@@ -33,9 +42,8 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final base = c.surface;
-    final hi = Color.lerp(c.surface, c.bg, 0.6)!;
+    final base = Shimmer.baseColor(context);
+    final hi = Shimmer.highlightColor(context);
     return AnimatedBuilder(
       animation: _c,
       child: widget.child,
@@ -73,7 +81,7 @@ class Skeleton extends StatelessWidget {
     width: width,
     height: height,
     decoration: BoxDecoration(
-      color: context.colors.surface,
+      color: Shimmer.baseColor(context),
       shape: circle ? BoxShape.circle : BoxShape.rectangle,
       borderRadius: circle ? null : BorderRadius.circular(radius),
     ),

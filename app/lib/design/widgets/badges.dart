@@ -32,7 +32,7 @@ class KBadge extends StatelessWidget {
   final KBadgeTone tone;
   final IconData? icon;
 
-  /// Upper-cases the text (English only; Hindi is unaffected).
+  /// Upper-cases the text.
   final bool uppercase;
 
   @override
@@ -46,11 +46,12 @@ class KBadge extends StatelessWidget {
       KBadgeTone.outline => (Colors.transparent, Colors.white, Border.all(color: Colors.white70)),
       KBadgeTone.light => (c.bg, c.ink, Border.all(color: c.border)),
     };
-    // On saffron the light theme uses white text; dark theme on-primary is near-black.
+    // On saffron the light theme uses white text (AA: #B4520C is 5.06:1);
+    // dark theme on-primary is near-black.
     final label = uppercase ? text.toUpperCase() : text;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6), border: border),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(KRadius.xs), border: border),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -69,7 +70,9 @@ class KBadge extends StatelessWidget {
   }
 }
 
-/// Filter pill (Home genre row, trending searches). 36 high.
+/// Filter pill (Home genre row, trending searches). Draws 36 high inside a
+/// 48 dp hit area (shrinks back to 36 when its parent is only 36 high, e.g.
+/// a 36-high horizontal list; give such a row 48 to get the full target).
 /// Selected = ink fill with bg text; otherwise surface fill.
 class KChip extends StatelessWidget {
   const KChip({super.key, required this.label, this.selected = false, this.onTap, this.icon});
@@ -85,35 +88,39 @@ class KChip extends StatelessWidget {
     final fg = selected ? c.bg : c.ink;
     return Pressable(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: KMotion.base,
-        curve: KMotion.easeOut,
-        height: KSize.chipHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: selected ? c.ink : c.surface,
-          borderRadius: BorderRadius.circular(KRadius.full),
-        ),
-        alignment: Alignment.center,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[Icon(icon, size: 16, color: fg), const SizedBox(width: 6)],
-            Text(
-              label,
-              maxLines: 1,
-              style: KText.caption.copyWith(color: fg, fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
-            ),
-          ],
+      scale: 0.95,
+      child: _HitArea(
+        child: AnimatedContainer(
+          duration: KMotion.base,
+          curve: KMotion.easeOut,
+          height: KSize.chipHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: selected ? c.ink : c.surface,
+            borderRadius: BorderRadius.circular(KRadius.full),
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[Icon(icon, size: 16, color: fg), const SizedBox(width: 6)],
+              Text(
+                label,
+                maxLines: 1,
+                style: KText.caption.copyWith(color: fg, fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// Row heading with an optional "See all" link (saffron).
+/// Row heading with an optional "See all" link (saffron). The link has a
+/// 48x48 dp minimum hit area that runs down through [gap].
 class SectionHeader extends StatelessWidget {
-  const SectionHeader({super.key, required this.title, this.actionLabel, this.onAction, this.padding, this.gap = 10});
+  const SectionHeader({super.key, required this.title, this.actionLabel, this.onAction, this.padding, this.gap = 8});
 
   final String title;
   final String? actionLabel;
@@ -121,7 +128,8 @@ class SectionHeader extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   /// Space below the title (part of the header, so the action's tap area can
-  /// use it without pushing the row down: the design has a 10 px gap).
+  /// use it without pushing the row down).
+  /// With an action the header is at least 48 high (the action's hit area).
   final double gap;
 
   @override
@@ -146,13 +154,22 @@ class SectionHeader extends StatelessWidget {
           if (actionLabel != null)
             Pressable(
               onTap: onAction,
-              child: Padding(
-                // Baseline-aligned with the 17 px title; the tap area runs
-                // down through the gap.
-                padding: EdgeInsets.only(left: KSpace.s3, top: 3, bottom: gap),
-                child: Text(
-                  actionLabel!,
-                  style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
+              semanticLabel: actionLabel,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
+                child: Align(
+                  alignment: Alignment.topRight,
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Padding(
+                    // Baseline-aligned with the 17 px title; the tap area runs
+                    // down through the gap.
+                    padding: EdgeInsets.only(left: KSpace.s4, top: 3, bottom: gap),
+                    child: Text(
+                      actionLabel!,
+                      style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -173,26 +190,25 @@ class StreakBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Pressable(
       onTap: onTap,
-      child: Container(
-        height: KSize.chipHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.full)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.local_fire_department_rounded, size: 16, color: c.primary),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: KText.caption.copyWith(
-                fontWeight: FontWeight.w600,
-                color: isDark ? c.primary : const Color(0xFFC2570D),
+      scale: 0.95,
+      child: _HitArea(
+        child: Container(
+          height: KSize.chipHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.full)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.local_fire_department_rounded, size: 16, color: c.primary),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -215,26 +231,43 @@ class PremiumPill extends StatelessWidget {
     return Pressable(
       onTap: onTap,
       semanticLabel: label,
-      child: Container(
-        height: KSize.chipHeight,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
-        decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(KRadius.full)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CrownIcon(size: 16, color: Color(0xFF111113)),
-            if (!compact) ...[
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onGold),
-              ),
+      scale: 0.95,
+      child: _HitArea(
+        child: Container(
+          height: KSize.chipHeight,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+          decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(KRadius.full)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CrownIcon(size: 16, color: Color(0xFF111113)),
+              if (!compact) ...[
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onGold),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// Grows a small pill's hit area to [KSize.tapTarget] without changing what
+/// is drawn: the child is centred in at least 48x48 when the parent allows,
+/// and keeps its own size when the parent is tighter (no overflow).
+class _HitArea extends StatelessWidget {
+  const _HitArea({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
+    child: Align(widthFactor: 1, heightFactor: 1, child: child),
+  );
 }
 
 /// Crown glyph (Premium). Drawn, so it matches the design on every platform.
@@ -279,7 +312,7 @@ class KahaniLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      CustomPaint(size: Size(height * 112 / 128, height), painter: _LogoPainter(color ?? KahaniColors.light.primary));
+      CustomPaint(size: Size(height * 112 / 128, height), painter: _LogoPainter(color ?? KAccent.saffron));
 }
 
 class _LogoPainter extends CustomPainter {

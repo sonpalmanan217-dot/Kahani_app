@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../motion.dart';
@@ -25,7 +27,9 @@ enum KButtonVariant {
   text,
 }
 
-/// 52-high button, 14 radius, 15/22 semibold label.
+/// 52-high button, 14 radius, 15/22 semibold label. [height] is a minimum,
+/// so the label can grow with text scaling. With `expand: false` the button
+/// hugs its label (min 120 wide) instead of stretching.
 class KButton extends StatelessWidget {
   const KButton({
     super.key,
@@ -92,14 +96,15 @@ class KButton extends StatelessWidget {
     return Pressable(
       onTap: (disabled || busy) ? null : onTap,
       semanticLabel: label,
+      scale: expand ? 0.97 : 0.95,
+      strongHaptic: variant == KButtonVariant.primary || variant == KButtonVariant.gold,
       child: AnimatedOpacity(
         duration: KMotion.base,
         opacity: disabled ? 0.45 : 1,
         child: Container(
-          height: height,
+          constraints: BoxConstraints(minWidth: expand ? 0 : 120, minHeight: height),
           padding: const EdgeInsets.symmetric(horizontal: 20),
           decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(KRadius.md)),
-          alignment: Alignment.center,
           child: busy ? _Pulse(child: content) : content,
         ),
       ),
@@ -130,7 +135,9 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
       FadeTransition(opacity: Tween(begin: 0.45, end: 1.0).animate(_c), child: widget.child);
 }
 
-/// Round 44x44 icon button (close, back, search). Pass [onVideo] on black screens.
+/// Round icon button (close, back, search): a [size] circle (44 by default)
+/// inside a hit area of at least [KSize.tapTarget] (48). Pass [onVideo] on
+/// black screens.
 class KIconButton extends StatelessWidget {
   const KIconButton({
     super.key,
@@ -139,7 +146,7 @@ class KIconButton extends StatelessWidget {
     required this.semanticLabel,
     this.onVideo = false,
     this.filled = false,
-    this.size = KSize.tapTarget,
+    this.size = 44,
     this.iconSize = 22,
   });
 
@@ -163,12 +170,20 @@ class KIconButton extends StatelessWidget {
     return Pressable(
       onTap: onTap,
       semanticLabel: semanticLabel,
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-        alignment: Alignment.center,
-        child: Icon(icon, size: iconSize, color: fg),
+      child: ConstrainedBox(
+        constraints: BoxConstraints.tightFor(
+          width: math.max(size, KSize.tapTarget),
+          height: math.max(size, KSize.tapTarget),
+        ),
+        child: Center(
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+            alignment: Alignment.center,
+            child: Icon(icon, size: iconSize, color: fg),
+          ),
+        ),
       ),
     );
   }

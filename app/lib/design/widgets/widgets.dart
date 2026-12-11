@@ -5,6 +5,7 @@ library;
 export '../motion.dart';
 export '../tokens.dart';
 export 'badges.dart';
+export 'empty_state.dart';
 export 'k_button.dart';
 export 'k_image.dart';
 export 'k_sheet.dart';

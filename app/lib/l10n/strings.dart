@@ -449,7 +449,10 @@ class S {
   String streakTitle(int n) => _t('$n-day streak', '$n दिन की स्ट्रीक');
 
   /// "Best: 12 days"
-  String bestStreak(int n) => _t('Best: $n days', 'सबसे अच्छी: $n दिन');
+  String bestStreak(int n) => _t('Best: $n ${n == 1 ? 'day' : 'days'}', 'सबसे अच्छी: $n दिन');
+
+  /// Streak card action when today is not watched yet.
+  String get watchTodaysStory => _t("Watch today's story", 'आज की कहानी देखें');
   String get streakStart => _t('Watch a story today to start a streak', 'स्ट्रीक शुरू करने के लिए आज एक कहानी देखें');
 
   /// Monday..Sunday initials.

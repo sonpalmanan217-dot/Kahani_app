@@ -5,8 +5,8 @@ import '../tokens.dart';
 
 /// Image from content: `asset:assets/art/x.webp`, an https URL, or empty.
 ///
-/// Shows a flat placeholder colour (stable per [seed]) and fades the image
-/// in over 200 ms. Network errors keep the placeholder (no broken icons).
+/// Shows one neutral charcoal placeholder (both themes; keeps white
+/// captions legible while loading) and fades the image in over 200 ms. Network errors keep the placeholder (no broken icons).
 class KImage extends StatelessWidget {
   const KImage(
     this.source, {
@@ -22,12 +22,15 @@ class KImage extends StatelessWidget {
   final BoxFit fit;
   final Alignment alignment;
 
-  /// Picks the placeholder colour (maroon/indigo/teal); defaults to [source].
+  /// Kept for API compatibility; no longer affects the placeholder colour.
   final String? seed;
   final Color? placeholderColor;
 
   /// Decode width in physical pixels (saves memory for small thumbs).
   final int? cacheWidth;
+
+  /// Default placeholder: neutral charcoal, same in both themes.
+  static const defaultPlaceholder = Color(0xFF26262A);
 
   /// Resolves a content image string into an [ImageProvider] (null if empty).
   static ImageProvider? provider(String source, {int? cacheWidth}) {
@@ -45,8 +48,7 @@ class KImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final bg = placeholderColor ?? c.artFor(seed ?? source);
+    final bg = placeholderColor ?? defaultPlaceholder;
     final p = provider(source, cacheWidth: cacheWidth);
     final placeholder = ColoredBox(color: bg, child: const SizedBox.expand());
     if (p == null) return placeholder;

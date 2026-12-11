@@ -5,7 +5,7 @@ import '../motion.dart';
 import '../tokens.dart';
 
 /// Anything tappable: scales to 94% while pressed, springs back in 120 ms,
-/// and gives a light haptic tick. Use instead of InkWell (no ripples).
+/// and gives a selection tick (a light impact with [strongHaptic]). Use instead of InkWell (no ripples).
 class Pressable extends StatefulWidget {
   const Pressable({
     super.key,
@@ -15,6 +15,7 @@ class Pressable extends StatefulWidget {
     this.onDoubleTap,
     this.scale = KMotion.pressScale,
     this.haptic = true,
+    this.strongHaptic = false,
     this.semanticLabel,
     this.button = true,
     this.behavior = HitTestBehavior.opaque,
@@ -26,6 +27,10 @@ class Pressable extends StatefulWidget {
   final VoidCallback? onDoubleTap;
   final double scale;
   final bool haptic;
+
+  /// Light impact instead of the subtle selection click. For primary CTAs
+  /// only; chips, tabs, rows and toggles keep the selection click.
+  final bool strongHaptic;
   final String? semanticLabel;
   final bool button;
   final HitTestBehavior behavior;
@@ -61,7 +66,9 @@ class _PressableState extends State<Pressable> {
       onTap: widget.onTap == null
           ? null
           : () {
-              if (widget.haptic) HapticFeedback.lightImpact();
+              if (widget.haptic) {
+                widget.strongHaptic ? HapticFeedback.lightImpact() : HapticFeedback.selectionClick();
+              }
               widget.onTap!();
             },
       onLongPress: widget.onLongPress == null

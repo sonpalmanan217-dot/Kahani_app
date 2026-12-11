@@ -6,7 +6,7 @@ import 'k_image.dart';
 import 'pressable.dart';
 
 /// The one thumbnail treatment for every genre: 14 px corners, art,
-/// a plain black scrim band at the bottom with white text, optional badges,
+/// a soft bottom gradient scrim ([KScrim.bottom]) with white text, optional badges,
 /// duration chip and progress bar.
 ///
 /// ```dart
@@ -109,8 +109,8 @@ class Thumb extends StatelessWidget {
               right: 0,
               bottom: 0,
               child: Container(
-                color: c.scrim,
-                padding: EdgeInsets.fromLTRB(10, 22, 10, progress != null ? 14 : 10),
+                decoration: const BoxDecoration(gradient: KScrim.bottom),
+                padding: EdgeInsets.fromLTRB(10, 40, 10, progress != null ? 14 : 10),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
