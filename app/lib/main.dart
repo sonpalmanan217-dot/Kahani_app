@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -191,6 +192,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
           return MaterialApp(
             title: AppConfig.appName,
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const KahaniScrollBehavior(),
             navigatorKey: AppNav.navigatorKey,
             theme: KahaniTheme.light(),
             darkTheme: KahaniTheme.dark(),
@@ -221,4 +223,22 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+/// No scrollbars anywhere (Flutter adds them on desktop/web by default), and
+/// mouse / trackpad drags scroll like a finger so the browser preview swipes.
+class KahaniScrollBehavior extends MaterialScrollBehavior {
+  const KahaniScrollBehavior();
+
+  @override
+  Widget buildScrollbar(BuildContext context, Widget child, ScrollableDetails details) => child;
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+  };
 }
