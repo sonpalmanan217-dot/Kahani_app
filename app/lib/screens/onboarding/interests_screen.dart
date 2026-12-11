@@ -34,10 +34,9 @@ const _fallbackGenres = <(String, String)>[
 ];
 
 class _Topic {
-  const _Topic(this.id, this.primary, this.secondary, this.art);
+  const _Topic(this.id, this.primary, this.art);
   final String id;
   final String primary;
-  final String secondary;
   final String art;
 }
 
@@ -68,12 +67,10 @@ class _InterestsScreenState extends State<InterestsScreen> {
 
   List<_Topic> _topics(BuildContext context, S s) {
     final genres = context.select<Catalog, List<Genre>>((c) => c.genres);
-    final other = s.isHindi ? 'en' : 'hi';
     if (genres.isNotEmpty) {
-      return [for (final g in genres) _Topic(g.id, g.titleFor(s.lang), g.titleFor(other), g.art)];
+      return [for (final g in genres) _Topic(g.id, g.titleFor(s.lang), g.art)];
     }
-    final alt = S.forLang(other);
-    return [for (final (id, art) in _fallbackGenres) _Topic(id, s.genreName(id), alt.genreName(id), art)];
+    return [for (final (id, art) in _fallbackGenres) _Topic(id, s.genreName(id), art)];
   }
 
   @override
@@ -94,12 +91,13 @@ class _InterestsScreenState extends State<InterestsScreen> {
       ),
       children: [
         OnboardingTopBar(
-          onBack: () => Navigator.of(context).maybePop(),
+          // First screen of setup now: no back button unless something is underneath.
+          onBack: Navigator.of(context).canPop() ? () => Navigator.of(context).maybePop() : null,
           actionLabel: s.skip,
           onAction: () => AppNav.afterInterests(context),
         ),
         RiseIn(
-          child: StepHeader(step: 2, title: s.interestsTitle, subtitle: s.interestsSub),
+          child: StepHeader(step: 1, total: 2, title: s.interestsTitle, subtitle: s.interestsSub),
         ),
         _Grid(topics: topics, picked: _picked, onToggle: _toggle),
       ],
@@ -163,7 +161,7 @@ class _Tile extends StatelessWidget {
     return Semantics(
       selected: selected,
       button: true,
-      label: '${topic.primary}, ${topic.secondary}',
+      label: topic.primary,
       excludeSemantics: true,
       child: Pressable(
         onTap: onTap,
@@ -202,16 +200,6 @@ class _Tile extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: KText.bodyStrong.copyWith(height: 20 / 15, color: Colors.white),
-                          ),
-                          Text(
-                            topic.secondary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KText.label.copyWith(
-                              fontWeight: FontWeight.w400,
-                              letterSpacing: 0,
-                              color: Colors.white.withValues(alpha: 0.85),
-                            ),
                           ),
                         ],
                       ),

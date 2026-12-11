@@ -85,9 +85,8 @@ class _QaLauncherState extends State<_QaLauncher> {
     final shell = context.read<ShellController>();
     final nav = Navigator.of(context);
     await prefs.setThemeMode(q['theme'] == 'dark' ? ThemeMode.dark : ThemeMode.light);
-    await prefs.setLanguage(q['lang'] == 'hi' ? 'hi' : 'en');
     await catalog.whenReady();
-    final onboarding = {'splash', 'language', 'interests', 'login'}.contains(screen);
+    final onboarding = {'splash', 'interests', 'login'}.contains(screen);
     // The Interests design shows three picks.
     if (screen == 'interests') await prefs.setInterests(['mythology', 'suspense', 'facts']);
     if (!onboarding) {
@@ -121,8 +120,6 @@ class _QaLauncherState extends State<_QaLauncher> {
     switch (screen) {
       case 'splash':
         unawaited(nav.pushReplacementNamed(Routes.splash));
-      case 'language':
-        unawaited(nav.pushReplacementNamed(Routes.language));
       case 'interests':
         unawaited(nav.pushReplacementNamed(Routes.interests));
       case 'login':

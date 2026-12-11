@@ -137,8 +137,7 @@ Wrap video in `RepaintBoundary`; keep screen awake with `WakelockPlus.enable()/d
 ## 2. AppNav (`lib/app/routes.dart`)
 
 ```dart
-AppNav.afterSplash(context)                // Splash → (deep link → Home+FromInsta) | Language | Home
-AppNav.afterLanguage(context)              // → Interests
+AppNav.afterSplash(context)                // Splash → (deep link → Home+FromInsta) | Interests | Home
 AppNav.afterInterests(context)             // → Login (onboarding); also "Skip"
 AppNav.finishOnboarding(context)           // Login done / "Later" → Home (clears stack)
 AppNav.openLogin(context) → Future<bool>   // from Profile
@@ -160,7 +159,9 @@ AppNav.toast(context, message)
 
 Stub files contain `// STUB created by the foundation`. Replace all of it.
 
-### A. Onboarding — `Splash`, `Language`, `Interests`, `Login`
+### A. Onboarding — `Splash`, `Interests`, `Login`
+
+> **English only (Dec 2026):** the Language screen, the player's EN·हिं toggle and the Profile language row were removed. `UserPrefs.language` is always `'en'`. Hindi copy stays in `strings.dart` so it can be turned back on.
 - `lib/screens/onboarding/splash_screen.dart` — `class SplashScreen extends StatefulWidget { const SplashScreen({super.key}); }`
   Design `Splash`. Logo `KahaniLogo(height: …)`, `s.appName`, `s.appNameAlt`, `s.tagline`. After `KMotion.splash` (2 s) call `AppNav.afterSplash(context)` exactly once.
 - `lib/screens/onboarding/language_screen.dart` — `const LanguageScreen({super.key})`. Design `Language`.

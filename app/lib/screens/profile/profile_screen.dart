@@ -90,22 +90,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Future<void> _pickLanguage() async {
-    final prefs = context.read<UserPrefs>();
-    await showKSheet<void>(
-      context,
-      builder: (ctx) {
-        final s = S.of(ctx);
-        return _ChoiceSheet<String>(
-          title: s.language,
-          value: prefs.language,
-          options: [('en', s.languageEnglish, s.languageEnglishNote), ('hi', s.languageHindi, s.languageHindiNote)],
-          onSelected: (v) => prefs.setLanguage(v),
-        );
-      },
-    );
-  }
-
   Future<void> _pickTheme() async {
     final prefs = context.read<UserPrefs>();
     await showKSheet<void>(
@@ -173,12 +157,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           const SizedBox(height: 14),
           _Card(
             children: [
-              _Row(
-                icon: Icons.language_rounded,
-                label: s.language,
-                trailing: Text(s.currentLanguageName, style: KText.body.copyWith(fontSize: 14, color: c.inkMuted)),
-                onTap: _pickLanguage,
-              ),
               _Row(
                 icon: Icons.notifications_none_rounded,
                 label: s.dailyReminder,

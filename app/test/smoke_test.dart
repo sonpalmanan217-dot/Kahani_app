@@ -33,8 +33,9 @@ void main() {
     await tester.pumpWidget(KahaniApp(prefs: prefs, repository: _FileRepo(), platformServices: false));
     await tester.pump(const Duration(seconds: 3));
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text(S.hi.tabHome), findsOneWidget);
-    expect(find.text(S.hi.tabShorts), findsOneWidget);
+    // English only, even if an older install saved Hindi.
+    expect(find.text(S.en.tabHome), findsOneWidget);
+    expect(find.text(S.en.tabShorts), findsOneWidget);
   });
 
   test('every string getter works in both languages', () {

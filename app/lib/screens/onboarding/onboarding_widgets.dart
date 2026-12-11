@@ -80,7 +80,7 @@ class StepHeader extends StatelessWidget {
   const StepHeader({
     super.key,
     this.step,
-    this.total = 3,
+    this.total = 2,
     required this.title,
     required this.subtitle,
     this.titleSize = 26,

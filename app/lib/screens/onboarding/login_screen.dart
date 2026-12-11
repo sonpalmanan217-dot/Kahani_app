@@ -364,7 +364,7 @@ class _PhoneStep extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         RiseIn(
-          child: StepHeader(step: onboarding ? 3 : null, title: s.loginTitle, subtitle: s.loginSub),
+          child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.loginSub),
         ),
         const SizedBox(height: 22),
         Text(
@@ -540,7 +540,7 @@ class _CodeStep extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        StepHeader(step: onboarding ? 3 : null, title: s.enterCode, subtitle: s.codeSentTo(phone)),
+        StepHeader(step: onboarding ? 2 : null, total: 2, title: s.enterCode, subtitle: s.codeSentTo(phone)),
         const SizedBox(height: 22),
         _Shake(
           animation: shake,

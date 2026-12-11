@@ -29,7 +29,6 @@ class UserPrefs extends ChangeNotifier {
   final DateTime Function() _clock;
 
   static const _kOnboarded = 'onboarding_done_v3';
-  static const _kLang = 'language_v3';
   static const _kInterests = 'interests_v3';
   static const _kAutoplay = 'autoplay_v3';
   static const _kReminder = 'reminder_v3';
@@ -44,7 +43,6 @@ class UserPrefs extends ChangeNotifier {
   static const _kDemoPremium = 'demo_premium_v3';
 
   late bool _onboardingDone;
-  late String _language;
   late List<String> _interests;
   late bool _autoplay;
   late bool _reminder;
@@ -59,7 +57,6 @@ class UserPrefs extends ChangeNotifier {
 
   void _load() {
     _onboardingDone = _p.getBool(_kOnboarded) ?? false;
-    _language = _p.getString(_kLang) ?? 'en';
     _interests = _p.getStringList(_kInterests) ?? const [];
     _autoplay = _p.getBool(_kAutoplay) ?? true;
     _reminder = _p.getBool(_kReminder) ?? true;
@@ -98,9 +95,10 @@ class UserPrefs extends ChangeNotifier {
 
   bool get onboardingDone => _onboardingDone;
 
-  /// 'en' or 'hi'.
-  String get language => _language;
-  bool get isHindi => _language == 'hi';
+  /// The app is English only for now. Hindi copy is kept in strings.dart
+  /// so it can be switched back on later.
+  String get language => 'en';
+  bool get isHindi => false;
 
   /// Favourite genre ids, in the order picked.
   List<String> get interests => List.unmodifiable(_interests);
@@ -109,13 +107,6 @@ class UserPrefs extends ChangeNotifier {
   /// Daily story reminder (stored only; push comes later). Fixed at 8:00 PM for now.
   bool get reminder => _reminder;
   ThemeMode get themeMode => _themeMode;
-
-  Future<void> setLanguage(String lang) async {
-    if (lang != 'en' && lang != 'hi') return;
-    _language = lang;
-    notifyListeners();
-    await _p.setString(_kLang, lang);
-  }
 
   Future<void> setInterests(List<String> genreIds) async {
     _interests = List.of(genreIds);

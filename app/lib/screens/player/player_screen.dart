@@ -706,9 +706,7 @@ class _EpisodePageState extends State<_EpisodePage> {
           seriesTitle: series?.titleFor(lang) ?? '',
           episodeLine: s.episodeOf(ep.episodeNumber, widget.total),
           closeLabel: s.closePlayer,
-          langLabel: s.langToggle,
           onClose: widget.onClose,
-          onLang: () => _prefs.setLanguage(_prefs.isHindi ? 'en' : 'hi'),
         ),
       ),
       // Right rail.
@@ -819,17 +817,13 @@ class _TopBar extends StatelessWidget {
     required this.seriesTitle,
     required this.episodeLine,
     required this.closeLabel,
-    required this.langLabel,
     required this.onClose,
-    required this.onLang,
   });
 
   final String seriesTitle;
   final String episodeLine;
   final String closeLabel;
-  final String langLabel;
   final VoidCallback onClose;
-  final VoidCallback onLang;
 
   @override
   Widget build(BuildContext context) {
@@ -863,21 +857,6 @@ class _TopBar extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Pressable(
-          onTap: onLang,
-          semanticLabel: langLabel,
-          child: Container(
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(color: const Color(0x73000000), borderRadius: BorderRadius.circular(KRadius.sm)),
-            alignment: Alignment.center,
-            child: Text(
-              langLabel,
-              style: KText.caption.copyWith(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600),
-            ),
           ),
         ),
       ],

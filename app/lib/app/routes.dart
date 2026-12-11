@@ -16,7 +16,6 @@ import '../screens/insta/from_insta_screen.dart';
 import '../screens/money/premium_screen.dart';
 import '../screens/money/unlock_sheet.dart' as unlock;
 import '../screens/onboarding/interests_screen.dart';
-import '../screens/onboarding/language_screen.dart';
 import '../screens/onboarding/login_screen.dart';
 import '../screens/onboarding/splash_screen.dart';
 import '../screens/player/ad_break_screen.dart';
@@ -34,7 +33,6 @@ import 'shell.dart';
 class Routes {
   Routes._();
   static const splash = '/';
-  static const language = '/onboarding/language';
   static const interests = '/onboarding/interests';
   static const login = '/login';
   static const shell = '/home';
@@ -69,8 +67,6 @@ Route<dynamic>? onGenerateRoute(RouteSettings s) {
   switch (s.name) {
     case Routes.splash:
       return KFadeRoute(settings: s, builder: (_) => const SplashScreen());
-    case Routes.language:
-      return KFadeRoute(settings: s, builder: (_) => const LanguageScreen());
     case Routes.interests:
       return MaterialPageRoute(settings: s, builder: (_) => const InterestsScreen());
     case Routes.login:
@@ -135,7 +131,7 @@ class AppNav {
   ///
   /// * A pending deep link on first open SKIPS setup: onboarding is marked
   ///   done (English, no interests) and FromInsta opens on top of Home.
-  /// * Otherwise: first open → Language; returning viewer → Home.
+  /// * Otherwise: first open → Interests; returning viewer → Home.
   static Future<void> afterSplash(BuildContext context) async {
     final prefs = context.read<UserPrefs>();
     final catalog = context.read<Catalog>();
@@ -161,16 +157,13 @@ class AppNav {
       return;
     }
     if (!prefs.onboardingDone) {
-      unawaited(nav.pushReplacementNamed(Routes.language));
+      unawaited(nav.pushReplacementNamed(Routes.interests));
       return;
     }
     unawaited(nav.pushReplacementNamed(Routes.shell));
   }
 
-  /// Language → Interests (step 1 → 2).
-  static void afterLanguage(BuildContext context) => _nav(context).pushNamed(Routes.interests);
-
-  /// Interests → Login (step 2 → 3). Also used by "Skip".
+  /// Interests → Login (step 1 → 2). Also used by "Skip".
   static void afterInterests(BuildContext context) =>
       _nav(context).pushNamed(Routes.login, arguments: const LoginArgs(onboarding: true));
 

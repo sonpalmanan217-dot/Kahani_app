@@ -143,13 +143,12 @@ void main() {
       await prefs.like('e1');
       await prefs.like('e1');
       expect(prefs.isLiked('e1'), isTrue);
-      await prefs.setLanguage('hi');
       await prefs.setAutoplay(false);
       await prefs.setInterests(['horror', 'facts', 'news']);
       await prefs.completeOnboarding();
 
       final reopened = UserPrefs(prefs.raw);
-      expect(reopened.isHindi, isTrue);
+      expect(reopened.language, 'en');
       expect(reopened.autoplay, isFalse);
       expect(reopened.interests, ['horror', 'facts', 'news']);
       expect(reopened.onboardingDone, isTrue);

@@ -5,7 +5,6 @@ import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/home/home_screen.dart';
 import 'package:kahani/screens/library/my_list_screen.dart';
 import 'package:kahani/screens/onboarding/interests_screen.dart';
-import 'package:kahani/screens/onboarding/language_screen.dart';
 import 'package:kahani/screens/onboarding/login_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
 import 'package:kahani/screens/search/search_screen.dart';
@@ -15,24 +14,13 @@ import 'test_app.dart';
 const s = S.en;
 
 void main() {
-  testWidgets('first open: splash → language → interests → login (Later) → home', (tester) async {
+  testWidgets('first open: splash → interests → login (Later) → home', (tester) async {
     final prefs = await bootApp(tester);
     await passSplash(tester);
-    expect(find.byType(LanguageScreen), findsOneWidget);
-    expect(find.text(s.chooseLanguageTitle), findsOneWidget);
-
-    // Switching language re-renders the screen in Hindi at once, and back.
-    await tester.tap(find.text(s.languageHindi));
-    await advance(tester);
-    expect(prefs.language, 'hi');
-    expect(find.text(S.hi.chooseLanguageTitle), findsOneWidget);
-    await tester.tap(find.text(s.languageEnglish));
-    await advance(tester);
-    expect(prefs.language, 'en');
-
-    await tester.tap(find.text(s.continueLabel));
-    await advance(tester);
+    // English only: no language step, setup starts at Interests (step 1 of 2).
     expect(find.byType(InterestsScreen), findsOneWidget);
+    expect(find.text(s.stepOf(1, 2)), findsOneWidget);
+    expect(find.text(s.chooseLanguageTitle), findsNothing);
 
     // CTA stays disabled until 3 genres are picked.
     expect(find.text(s.pickMore(3)), findsOneWidget);
@@ -65,8 +53,6 @@ void main() {
       },
     );
     await passSplash(tester);
-    await tester.tap(find.text(s.continueLabel));
-    await advance(tester);
     await tester.tap(find.text(s.continueSelected(3)));
     await advance(tester);
     expect(find.byType(LoginScreen), findsOneWidget);
@@ -106,13 +92,13 @@ void main() {
     await shutDown(tester);
   });
 
-  testWidgets('home renders in Hindi and dark mode without layout errors', (tester) async {
+  testWidgets('home stays English (even with an old Hindi setting) in dark mode, large text', (tester) async {
     await bootApp(tester, storage: {...returningViewer, 'language_v3': 'hi', 'theme_mode_v3': 'dark'});
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await passSplash(tester);
-    expect(find.text(S.hi.todaysPick), findsOneWidget);
-    expect(find.text(S.hi.tabHome), findsOneWidget);
+    expect(find.text(s.todaysPick), findsOneWidget);
+    expect(find.text(s.tabHome), findsOneWidget);
     expectNoErrors(tester);
     await shutDown(tester);
   });
@@ -170,7 +156,7 @@ void main() {
     await shutDown(tester);
   });
 
-  testWidgets('profile: toggles and language switch update preferences', (tester) async {
+  testWidgets('profile: toggles update preferences (no language setting)', (tester) async {
     final prefs = await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
     await goToTab(tester, AppTab.profile);
@@ -194,12 +180,8 @@ void main() {
     await advance(tester);
     expect(prefs.themeMode, ThemeMode.light);
 
-    await tester.tap(find.text(s.language));
-    await advance(tester);
-    await tester.tap(find.text('हिंदी').last);
-    await advance(tester);
-    expect(prefs.language, 'hi');
-    expect(find.text(S.hi.tabProfile), findsOneWidget);
+    // English only: no language setting.
+    expect(find.text(s.language), findsNothing);
     expectNoErrors(tester);
     await shutDown(tester);
   });

@@ -3,7 +3,7 @@ import 'package:kahani/app/deep_links.dart';
 import 'package:kahani/data/content_repository.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/screens/insta/from_insta_screen.dart';
-import 'package:kahani/screens/onboarding/language_screen.dart';
+import 'package:kahani/screens/onboarding/interests_screen.dart';
 import 'package:kahani/screens/onboarding/splash_screen.dart';
 import 'package:kahani/screens/series/series_screen.dart';
 import 'package:kahani/state/catalog.dart';
@@ -19,7 +19,7 @@ void main() {
     _links(tester).handle(Uri.parse('kahani://code/K482'));
     await passSplash(tester);
     expect(find.byType(FromInstaScreen), findsOneWidget);
-    expect(find.byType(LanguageScreen), findsNothing);
+    expect(find.byType(InterestsScreen), findsNothing);
     expect(prefs.onboardingDone, isTrue);
     expectNoErrors(tester);
     await shutDown(tester);
