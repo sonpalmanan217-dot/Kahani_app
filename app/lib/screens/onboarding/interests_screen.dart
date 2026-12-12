@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -9,8 +12,9 @@ import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 import 'onboarding_widgets.dart';
 
-/// 03 Interests (design `Interests`), step 2 of 3. A 3-column grid of genre
-/// art tiles; pick at least [_minPicks] to continue, or Skip.
+/// 03 Interests (design `Interests`), step 1 of 2. A 3-column grid of genre
+/// art tiles; pick at least [_minPicks] to continue (→ Login), or Skip
+/// (finishes setup straight to Home).
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key});
 
@@ -18,7 +22,7 @@ class InterestsScreen extends StatefulWidget {
   State<InterestsScreen> createState() => _InterestsScreenState();
 }
 
-const _minPicks = 3;
+const _minPicks = 1;
 
 /// Used only if the catalog has no genres yet (offline first open).
 const _fallbackGenres = <(String, String)>[
@@ -52,7 +56,15 @@ class _InterestsScreenState extends State<InterestsScreen> {
   }
 
   void _toggle(String id) {
+    HapticFeedback.selectionClick();
     setState(() => _picked.contains(id) ? _picked.remove(id) : _picked.add(id));
+  }
+
+  /// Skip finishes setup straight to Home (Login stays reachable from Profile).
+  void _skip() {
+    if (_saving) return;
+    _saving = true;
+    AppNav.finishOnboarding(context);
   }
 
   Future<void> _continue() async {
@@ -79,25 +91,32 @@ class _InterestsScreenState extends State<InterestsScreen> {
     final topics = _topics(context, s);
     final n = _picked.where((id) => topics.any((t) => t.id == id)).length;
     final ready = n >= _minPicks;
+    // First screen of setup: no back button unless something is underneath.
+    final canPop = Navigator.of(context).canPop();
+    final top = MediaQuery.paddingOf(context).top;
 
     return OnboardingPage(
-      designTop: 52,
+      designTop: canPop ? 52 : math.max(24, top + 8),
       designBottom: 36,
       gap: 20,
+      stickyFooter: true,
       footer: OnboardingCta(
         label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
         busy: _saving,
         onTap: ready ? _continue : null,
       ),
       children: [
-        OnboardingTopBar(
-          // First screen of setup now: no back button unless something is underneath.
-          onBack: Navigator.of(context).canPop() ? () => Navigator.of(context).maybePop() : null,
-          actionLabel: s.skip,
-          onAction: () => AppNav.afterInterests(context),
-        ),
+        if (canPop)
+          OnboardingTopBar(onBack: () => Navigator.of(context).maybePop(), actionLabel: s.skip, onAction: _skip),
         RiseIn(
-          child: StepHeader(step: 1, total: 2, title: s.interestsTitle, subtitle: s.interestsSub),
+          child: StepHeader(
+            step: 1,
+            total: 2,
+            title: s.interestsTitle,
+            subtitle: s.interestsSub,
+            // Skip shares the step label's line instead of an empty top-bar row.
+            trailing: canPop ? null : OnboardingTextAction(label: s.skip, onTap: _skip),
+          ),
         ),
         _Grid(topics: topics, picked: _picked, onToggle: _toggle),
       ],
@@ -114,13 +133,14 @@ class _Grid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Tile height grows a little with large text so labels never clip.
+    // 4:5 poster tiles (min 132 high); grows a little with large text so
+    // labels never clip.
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.3);
-    final tileHeight = 132 + (scale - 1) * 40;
     return LayoutBuilder(
       builder: (context, box) {
         const gap = 10.0;
         final w = (box.maxWidth - gap * 2) / 3;
+        final tileHeight = math.max(132.0, w * 1.25) + (scale - 1) * 40;
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -156,76 +176,90 @@ class _Tile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final reduce = context.reduceMotion;
     const radius = KRadius.md;
+    const ring = 3.0;
+    const inner = 2.0;
     return Semantics(
       selected: selected,
       button: true,
       label: topic.primary,
       excludeSemantics: true,
+      // Selected tiles keep their size (labels stay on one baseline);
+      // Pressable's press scale is the touch response.
       child: Pressable(
         onTap: onTap,
-        child: AnimatedScale(
-          scale: selected && !reduce ? 0.95 : 1,
-          duration: KMotion.base,
-          curve: KMotion.overshoot,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
           child: Stack(
-            clipBehavior: Clip.none,
             fit: StackFit.expand,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(radius),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    KImage(topic.art, seed: topic.id, cacheWidth: 360),
-                    // Flat bottom scrim band (60 px, black 55%) behind the labels.
-                    const Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: 60,
-                      child: ColoredBox(color: Color(0x8C000000)),
-                    ),
-                    Positioned(
-                      left: 10,
-                      right: 10,
-                      bottom: 10,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            topic.primary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KText.bodyStrong.copyWith(height: 20 / 15, color: Colors.white),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // 3 px saffron outline, 2 px outside the tile.
-              Positioned(
-                left: -5,
-                top: -5,
-                right: -5,
-                bottom: -5,
-                child: IgnorePointer(
-                  child: AnimatedContainer(
-                    duration: KMotion.base,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(radius + 5),
-                      border: Border.all(color: selected ? c.primary : Colors.transparent, width: 3),
+              KImage(topic.art, seed: topic.id, cacheWidth: 360),
+              // Soft gradient scrim behind the label (cheap, no blur).
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 72,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x00000000), Color(0xA6000000)],
                     ),
                   ),
                 ),
               ),
               Positioned(
-                left: 8,
-                top: 8,
+                left: 10,
+                right: 8,
+                bottom: 10,
+                // Long names ("Motivation") shrink slightly on narrow phones
+                // instead of being cut off.
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    topic.primary,
+                    maxLines: 1,
+                    style: KText.bodyStrong.copyWith(
+                      fontSize: 15,
+                      height: 20 / 15,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+              // Saffron ring drawn inside the tile, with a thin page-colour
+              // gap between ring and art. Never spills onto neighbours.
+              IgnorePointer(
+                child: AnimatedContainer(
+                  duration: KMotion.base,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(radius),
+                    border: Border.all(color: selected ? c.primary : Colors.transparent, width: ring),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                left: ring,
+                top: ring,
+                right: ring,
+                bottom: ring,
+                child: IgnorePointer(
+                  child: AnimatedContainer(
+                    duration: KMotion.base,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(radius - ring),
+                      border: Border.all(color: selected ? c.bg : Colors.transparent, width: inner),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 10,
+                top: 10,
                 child: _CheckBadge(visible: selected, color: c.primary, onColor: c.onPrimary),
               ),
             ],

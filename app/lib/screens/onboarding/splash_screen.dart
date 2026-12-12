@@ -1,15 +1,18 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/qa_screens.dart';
 import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
+import '../../state/user_prefs.dart';
 import 'onboarding_widgets.dart';
 
 /// 01 Splash (design `Splash`): the arch logo pops in (scale .4 → 1.08 → 1,
-/// 700 ms), the wordmark rises in, a thin saffron bar loads, and after
-/// [KMotion.splash] we route on (`AppNav.afterSplash`, exactly once).
+/// 700 ms), the wordmark + tagline rise in, a thin saffron bar loads, and
+/// after [KMotion.splash] (first open) or ~0.9 s (returning viewers) we
+/// route on (`AppNav.afterSplash`, exactly once).
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -37,16 +40,20 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
+    // Returning viewers only want their story: a short brand beat is enough
+    // (the logo pop takes 700 ms).
+    final returning = context.read<UserPrefs>().onboardingDone;
+    if (returning) _load.duration = const Duration(milliseconds: 700);
     if (context.reduceMotion) {
       _logo.value = 1;
       _load.value = 1;
     } else {
       _logo.forward();
-      Future<void>.delayed(const Duration(milliseconds: 400), () {
+      Future<void>.delayed(Duration(milliseconds: returning ? 100 : 400), () {
         if (mounted) _load.forward();
       });
     }
-    Future<void>.delayed(KMotion.splash, _goNext);
+    Future<void>.delayed(returning ? const Duration(milliseconds: 900) : KMotion.splash, _goNext);
   }
 
   void _goNext() {
@@ -123,12 +130,13 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                                   color: c.ink,
                                 ),
                               ),
-                              const SizedBox(height: 2),
+                              const SizedBox(height: 6),
                               Text(
-                                s.appNameAlt,
-                                maxLines: 1,
+                                s.tagline,
+                                maxLines: 2,
                                 textAlign: TextAlign.center,
-                                style: KText.body.copyWith(fontWeight: FontWeight.w500, color: c.inkMuted),
+                                overflow: TextOverflow.ellipsis,
+                                style: KText.body.copyWith(color: c.inkMuted),
                               ),
                             ],
                           ),
@@ -141,35 +149,25 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                   left: 24,
                   right: 24,
                   bottom: 56 + bottom * 0.5,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(KRadius.full),
-                        child: SizedBox(
-                          width: 64,
-                          height: 4,
-                          child: ColoredBox(
-                            color: c.border,
-                            child: AnimatedBuilder(
-                              animation: _loadT,
-                              builder: (_, _) => FractionallySizedBox(
-                                alignment: Alignment.centerLeft,
-                                widthFactor: _loadT.value,
-                                child: ColoredBox(color: c.primary),
-                              ),
+                  child: Center(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(KRadius.full),
+                      child: SizedBox(
+                        width: 64,
+                        height: 4,
+                        child: ColoredBox(
+                          color: c.border,
+                          child: AnimatedBuilder(
+                            animation: _loadT,
+                            builder: (_, _) => FractionallySizedBox(
+                              alignment: Alignment.centerLeft,
+                              widthFactor: _loadT.value,
+                              child: ColoredBox(color: c.primary),
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      Text(
-                        s.tagline,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ],

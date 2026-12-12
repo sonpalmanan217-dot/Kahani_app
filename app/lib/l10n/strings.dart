@@ -75,8 +75,9 @@ class S {
 
   // ---------------------------------------------------------------- 03 interests
   String get interestsTitle => _t('What do you love watching?', 'आपको क्या देखना पसंद है?');
+  // onboarding (ui pass): one pick is enough now (Hindi stays dormant).
   String get interestsSub =>
-      _t("Pick 3 or more. We'll show these first.", '3 या ज़्यादा चुनें। हम इन्हें पहले दिखाएँगे।');
+      _t("Pick what you like. We'll show these first.", 'जो पसंद हो चुनें। हम इन्हें पहले दिखाएँगे।');
 
   /// "Continue · 3 selected"
   String continueSelected(int n) => _t('Continue · $n selected', 'आगे बढ़ें · $n चुने');

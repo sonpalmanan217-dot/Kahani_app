@@ -14,12 +14,12 @@ import '../../l10n/strings.dart';
 import '../../services/auth_service.dart';
 import 'onboarding_widgets.dart';
 
-/// 04 Login (design `Login`): optional phone OTP sign-in (step 3 of 3 during
+/// 04 Login (design `Login`): optional phone OTP sign-in (step 2 of 2 during
 /// onboarding). Phone step → code step; "Later" skips.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.onboarding = false});
 
-  /// True during first-open setup (step 3 of 3): "Later"/success call AppNav.finishOnboarding.
+  /// True during first-open setup (step 2 of 2): "Later"/success call AppNav.finishOnboarding.
   /// False when opened from Profile: pop with true on success.
   final bool onboarding;
 
@@ -28,6 +28,10 @@ class LoginScreen extends StatefulWidget {
 }
 
 enum _Step { phone, code }
+
+/// Google sign-in is not wired yet (`AuthService.signInWithGoogle` only
+/// returns comingSoon), so the button and "or" divider stay hidden.
+const _googleEnabled = false;
 
 const _resendSeconds = 30;
 
@@ -273,19 +277,29 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             onChangeNumber: _toPhoneStep,
           );
 
-    final linkStyle = TextStyle(color: c.ink);
-    final terms = Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(text: s.termsPrefix),
-          TextSpan(text: s.terms, style: linkStyle, recognizer: _termsTap),
-          TextSpan(text: s.and),
-          TextSpan(text: s.privacyPolicy, style: linkStyle, recognizer: _privacyTap),
-          TextSpan(text: s.termsSuffix),
-        ],
+    final linkStyle = TextStyle(
+      color: c.ink,
+      fontWeight: FontWeight.w500,
+      decoration: TextDecoration.underline,
+      decorationColor: c.inkMuted,
+    );
+    // Vertical padding keeps a ~48 dp band around the inline links.
+    final terms = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(text: s.termsPrefix),
+            TextSpan(text: s.terms, style: linkStyle, recognizer: _termsTap),
+            TextSpan(text: s.and),
+            // Non-breaking space keeps the link on one line.
+            TextSpan(text: s.privacyPolicy.replaceAll(' ', ' '), style: linkStyle, recognizer: _privacyTap),
+            TextSpan(text: s.termsSuffix),
+          ],
+        ),
+        textAlign: TextAlign.center,
+        style: KText.caption.copyWith(fontSize: 12, height: 18 / 12, fontWeight: FontWeight.w400, color: c.inkMuted),
       ),
-      textAlign: TextAlign.center,
-      style: KText.caption.copyWith(fontSize: 12, height: 18 / 12, fontWeight: FontWeight.w400, color: c.inkMuted),
     );
 
     return PopScope(
@@ -422,27 +436,37 @@ class _PhoneStep extends StatelessWidget {
         const SizedBox(height: 8),
         _Note(text: error ?? s.otpNote(codeLength), isError: error != null),
         const SizedBox(height: 22),
-        OnboardingCta(label: s.sendCode, busy: busy, onTap: onSend),
-        const SizedBox(height: 22),
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                s.or,
-                style: KText.caption.copyWith(fontWeight: FontWeight.w400, height: 19.5 / 13, color: c.inkMuted),
-              ),
-            ),
-            Expanded(
-              child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
-            ),
-          ],
+        // Enabled only once a full 10-digit number is typed (no punitive shake).
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (_, v, _) => OnboardingCta(
+            label: s.sendCode,
+            busy: busy,
+            onTap: v.text.replaceAll(' ', '').length == 10 ? onSend : null,
+          ),
         ),
-        const SizedBox(height: 22),
-        _GoogleButton(label: s.continueWithGoogle, onTap: onGoogle),
+        if (_googleEnabled) ...[
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  s.or,
+                  style: KText.caption.copyWith(fontWeight: FontWeight.w400, height: 19.5 / 13, color: c.inkMuted),
+                ),
+              ),
+              Expanded(
+                child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 22),
+          _GoogleButton(label: s.continueWithGoogle, onTap: onGoogle),
+        ],
       ],
     );
   }
@@ -566,8 +590,9 @@ class _CodeStep extends StatelessWidget {
           children: [
             Flexible(
               child: resendLeft > 0
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
+                  ? Container(
+                      constraints: const BoxConstraints(minHeight: KSize.tapTarget),
+                      alignment: Alignment.centerLeft,
                       child: Text(
                         s.resendIn(resendLeft),
                         maxLines: 1,
@@ -736,13 +761,18 @@ class _TextLink extends StatelessWidget {
   Widget build(BuildContext context) => Pressable(
     onTap: onTap,
     semanticLabel: label,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: color),
+    // At least a 48 dp target; the label stays centred in it.
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: KSize.tapTarget, minWidth: KSize.tapTarget),
+      child: Align(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: color),
+        ),
       ),
     ),
   );

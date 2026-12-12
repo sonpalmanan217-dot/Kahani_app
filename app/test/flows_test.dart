@@ -22,8 +22,8 @@ void main() {
     expect(find.text(s.stepOf(1, 2)), findsOneWidget);
     expect(find.text(s.chooseLanguageTitle), findsNothing);
 
-    // CTA stays disabled until 3 genres are picked.
-    expect(find.text(s.pickMore(3)), findsOneWidget);
+    // CTA stays disabled until a genre is picked.
+    expect(find.text(s.pickMore(1)), findsOneWidget);
     for (final g in ['Mythology', 'Suspense', 'Horror']) {
       await tester.tap(find.text(g).first);
       await advance(tester, const Duration(milliseconds: 400));
@@ -58,6 +58,7 @@ void main() {
     expect(find.byType(LoginScreen), findsOneWidget);
 
     await tester.enterText(find.byType(EditableText).first, '9876543210');
+    await tester.pump(); // Send code enables once 10 digits are in.
     await tester.tap(find.text(s.sendCode));
     await advance(tester, const Duration(seconds: 2));
     expect(find.text(s.enterCode), findsOneWidget);
