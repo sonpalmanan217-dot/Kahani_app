@@ -1,0 +1,13 @@
+// Google Sign-In for iOS, read by Info.plist (GIDClientID and the URL scheme the
+// Google sheet returns to). PLACEHOLDERS: replace both with the values of your
+// "iOS" OAuth client from Google Cloud › APIs & Services › Credentials
+// (see docs/LAUNCH_CHECKLIST.md, step 1b). Not secret, but keep real values out
+// of shared repos if you prefer: an untracked Google.local.xcconfig can override them.
+//   GOOGLE_IOS_CLIENT_ID      = 1234567890-abcdefg.apps.googleusercontent.com
+//   GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.1234567890-abcdefg
+// Also pass the same iOS client id to the app: --dart-define=GOOGLE_IOS_CLIENT_ID=...
+// (plus GOOGLE_WEB_CLIENT_ID). Note: "//" starts a comment in xcconfig files; these
+// values contain no slashes.
+GOOGLE_IOS_CLIENT_ID = 000000000000-placeholder.apps.googleusercontent.com
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.000000000000-placeholder
+#include? "Google.local.xcconfig"

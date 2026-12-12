@@ -1,0 +1,129 @@
+/// Login screen with Google / Apple (default, PHONE_LOGIN off) in the
+/// offline demo: the sign-in is simulated.
+library;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kahani/app/shell.dart';
+import 'package:kahani/config.dart';
+import 'package:kahani/l10n/strings.dart';
+import 'package:kahani/screens/home/home_screen.dart';
+import 'package:kahani/screens/onboarding/login_screen.dart';
+import 'package:kahani/screens/profile/profile_screen.dart';
+import 'package:kahani/services/auth_service.dart';
+import 'package:provider/provider.dart';
+
+import 'test_app.dart';
+
+const s = S.en;
+
+Future<void> _toLogin(WidgetTester tester) async {
+  await bootApp(
+    tester,
+    storage: {
+      'interests_v3': <String>['facts', 'news', 'romance'],
+    },
+  );
+  await passSplash(tester);
+  await tester.tap(find.text(s.continueSelected(3)));
+  await advance(tester);
+  expect(find.byType(LoginScreen), findsOneWidget);
+}
+
+void main() {
+  test('phone sign-in is off by default', () {
+    expect(AppConfig.phoneLogin, isFalse);
+    expect(LoginScreen.phoneLoginEnabled, isFalse);
+  });
+
+  testWidgets('Android: Google only, no phone UI; demo Google sign-in finishes onboarding', (tester) async {
+    await _toLogin(tester);
+    expect(find.text(s.mobileNumber), findsNothing);
+    expect(find.text(s.sendCode), findsNothing);
+    expect(find.text(s.or), findsNothing);
+    expect(find.text(s.socialLoginSub), findsOneWidget);
+    expect(find.text(s.continueWithApple), findsNothing, reason: 'Apple is iPhone only');
+    expect(find.text(s.continueWithGoogle), findsOneWidget);
+    expect(find.text(s.demoSignInNote), findsOneWidget);
+    expect(find.text(s.later), findsOneWidget);
+
+    await tester.tap(find.text(s.continueWithGoogle));
+    await advance(tester, const Duration(seconds: 2));
+    final auth = tester.element(find.byType(AppShell)).read<AuthService>();
+    expect(auth.isSignedIn, isTrue);
+    expect(auth.provider, SocialProvider.google);
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    // Profile shows the account instead of "Sign in".
+    await goToTab(tester, AppTab.profile);
+    expect(find.byType(ProfileScreen), findsOneWidget);
+    expect(find.text(AuthService.demoName), findsOneWidget);
+    expect(find.text(AuthService.demoEmail), findsOneWidget);
+    expect(find.text(s.signInToSave), findsNothing);
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
+  testWidgets('iPhone: Apple first, then Google; demo Apple sign-in works', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      await _toLogin(tester);
+      final apple = find.text(s.continueWithApple);
+      final google = find.text(s.continueWithGoogle);
+      expect(apple, findsOneWidget);
+      expect(google, findsOneWidget);
+      expect(tester.getTopLeft(apple).dy, lessThan(tester.getTopLeft(google).dy));
+      expect(
+        tester.getSize(find.byKey(const ValueKey('sign-in-apple'))),
+        tester.getSize(find.byKey(const ValueKey('sign-in-google'))),
+        reason: 'Apple at least as prominent as Google',
+      );
+      expect(tester.getSize(find.byKey(const ValueKey('sign-in-apple'))).height, greaterThanOrEqualTo(48));
+
+      await tester.tap(apple);
+      await advance(tester, const Duration(seconds: 2));
+      final auth = tester.element(find.byType(AppShell)).read<AuthService>();
+      expect(auth.provider, SocialProvider.apple);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expectNoErrors(tester);
+      await shutDown(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('PHONE_LOGIN=true: phone field plus the Google button under "or"', (tester) async {
+    LoginScreen.debugPhoneLogin = true;
+    addTearDown(() => LoginScreen.debugPhoneLogin = null);
+    await _toLogin(tester);
+    expect(find.text(s.mobileNumber), findsOneWidget);
+    expect(find.text(s.sendCode), findsOneWidget);
+    expect(find.text(s.or), findsOneWidget);
+    expect(find.text(s.continueWithGoogle), findsOneWidget);
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
+  testWidgets('dark theme renders both brand buttons', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      await bootApp(tester, storage: {...returningViewer, 'theme_mode_v3': 'dark'});
+      await passSplash(tester);
+      await goToTab(tester, AppTab.profile);
+      await tester.tap(find.text(s.signIn));
+      await advance(tester);
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text(s.later), findsOneWidget);
+      expect(find.text(s.continueWithApple), findsOneWidget);
+      // From Profile, "Later" pops back without signing in.
+      await tester.tap(find.text(s.later));
+      await advance(tester);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text(s.signInToSave), findsOneWidget);
+      expectNoErrors(tester);
+      await shutDown(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+}

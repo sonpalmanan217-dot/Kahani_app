@@ -11,7 +11,9 @@ import 'auth_service.dart';
 /// Keeps My List, likes and watch progress in the viewer's account, and
 /// reports views.
 ///
-/// * Only when signed in with a phone number (not anonymous, not demo).
+/// * Only when signed in (Google, Apple or phone; not anonymous, not demo).
+///   A sign-in that switches to an existing account (new user id) pulls that
+///   account and merges it with what is on this phone.
 /// * On sign-in: pulls `user_list`, `user_likes`, `user_progress` and merges
 ///   them into [UserPrefs] (never deletes local data), then uploads whatever
 ///   the server is missing.

@@ -9,14 +9,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import 'platform_extras.dart';
+import 'social_sign_in.dart';
+
+export 'social_sign_in.dart' show SocialProvider;
 
 enum OtpSendResult { sent, invalidPhone, failed }
 
 enum OtpVerifyResult { ok, wrongCode, failed }
 
-enum GoogleSignInResult { comingSoon }
+/// Outcome of "Continue with Google" / "Sign in with Apple".
+enum SocialSignInResult {
+  ok,
 
-/// Supabase Auth session + optional phone sign-in (OTP).
+  /// The viewer closed the sheet: no message.
+  cancelled,
+
+  /// Not set up on this build (client ids missing, Apple on Android).
+  unavailable,
+  failed,
+}
+
+/// Supabase Auth session + optional Google / Apple (and, behind
+/// [AppConfig.phoneLogin], phone OTP) sign-in.
 ///
 /// * With Supabase configured, every install gets a user id at first launch
 ///   through **anonymous sign-in** (`POST /auth/v1/signup` with no
@@ -26,8 +40,18 @@ enum GoogleSignInResult { comingSoon }
 ///   {phone}` + verify `type: phone_change`. If that number already belongs to
 ///   an account, it falls back to a normal SMS sign-in (`/otp` + `type: sms`)
 ///   and the app switches to that account's id.
+/// * Google / Apple: the native sheet returns an OpenID **ID token**, which is
+///   exchanged at `POST /auth/v1/token?grant_type=id_token` `{provider,
+///   id_token, nonce}`. An anonymous viewer is **linked** in place (same
+///   request with the anonymous access token as Bearer and `link_identity:
+///   true`; GoTrue adds the identity to that user and clears is_anonymous, so
+///   the id, unlocks and purchases stay). If that Google/Apple account
+///   already belongs to a Kahani user (HTTP 422 `identity_already_exists` or
+///   400 `email_exists`), it signs in to that account instead and
+///   `UserSyncService` merges this phone's list/progress into it.
 /// * Without a backend: demo mode, the code is always [AppConfig.demoOtpCode]
-///   (1234) and there is no user id.
+///   (1234), Google/Apple sign-in is simulated (see [signInWith]) and there
+///   is no user id.
 ///
 /// Access tokens are refreshed before they expire ([validAccessToken]).
 /// The session lives in `<app support dir>/secure/session.json`, excluded
@@ -40,7 +64,9 @@ class AuthService extends ChangeNotifier {
     Future<Directory> Function()? baseDir,
     DateTime Function()? clock,
     bool? backend,
+    SocialSignIn? social,
   }) : _client = client ?? http.Client(),
+       _social = social ?? NativeSocialSignIn(),
        _baseDir = baseDir ?? getApplicationSupportDirectory,
        _clock = clock ?? DateTime.now,
        _backend = backend ?? AppConfig.hasBackend {
@@ -64,8 +90,13 @@ class AuthService extends ChangeNotifier {
   final Future<Directory> Function() _baseDir;
   final DateTime Function() _clock;
   final bool _backend;
+  final SocialSignIn _social;
   String? _phone;
   String? _name;
+  String? _email;
+
+  /// Set after a Google/Apple sign-in (null for phone and anonymous users).
+  SocialProvider? _provider;
   String? _access;
   String? _refresh;
   String? _userId;
@@ -117,6 +148,8 @@ class AuthService extends ChangeNotifier {
       final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
       _phone = j['phone'] as String?;
       _name = j['name'] as String?;
+      _email = j['email'] as String?;
+      _provider = SocialProvider.values.where((p) => p.id == j['provider']).firstOrNull;
       _access = j['access'] as String?;
       _refresh = j['refresh'] as String?;
       _userId = j['user_id'] as String? ?? (_access == null ? null : jwtSubject(_access!));
@@ -133,6 +166,8 @@ class AuthService extends ChangeNotifier {
     jsonEncode({
       'phone': _phone,
       'name': _name,
+      'email': _email,
+      'provider': _provider?.id,
       'access': _access,
       'refresh': _refresh,
       'user_id': _userId,
@@ -144,8 +179,26 @@ class AuthService extends ChangeNotifier {
 
   bool get isDemo => !_backend;
 
-  /// Signed in with a phone number (anonymous device users are not).
-  bool get isSignedIn => _phone != null;
+  /// Signed in with Google, Apple or a phone number (anonymous device users
+  /// are not).
+  bool get isSignedIn => _phone != null || _provider != null;
+
+  /// Google or Apple, when signed in with one of them.
+  SocialProvider? get provider => _provider;
+
+  /// Account e-mail from Google/Apple. Null when unknown or when it is
+  /// Apple's private relay address (nobody recognises those).
+  String? get email {
+    final e = _email;
+    if (e == null || e.isEmpty || e.toLowerCase().endsWith('@privaterelay.appleid.com')) return null;
+    return e;
+  }
+
+  /// The Google sheet can be shown (always true in the demo, simulated there).
+  bool get googleAvailable => isDemo || _social.googleReady;
+
+  /// Sign in with Apple can be shown (iPhone; always true in the demo).
+  bool get appleAvailable => isDemo || _social.appleReady;
 
   /// E.164, e.g. +919876543210.
   String? get phone => _phone;
@@ -301,6 +354,13 @@ class AuthService extends ChangeNotifier {
     if (phone != null && phone.isNotEmpty && !_anonymous) {
       _phone = phone.startsWith('+') ? phone : '+$phone';
     }
+    if (user is Map && !_anonymous) {
+      final email = user['email'];
+      if (email is String && email.isNotEmpty) _email = email;
+      final meta = user['user_metadata'];
+      final name = meta is Map ? (meta['full_name'] ?? meta['name']) : null;
+      if (name is String && name.trim().isNotEmpty) _name = name.trim();
+    }
   }
 
   // ---------------------------------------------------------------- OTP
@@ -391,7 +451,133 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Future<GoogleSignInResult> signInWithGoogle() async => GoogleSignInResult.comingSoon;
+  // ---------------------------------------------------------------- Google / Apple
+
+  Future<SocialSignInResult> signInWithGoogle() => signInWith(SocialProvider.google);
+
+  Future<SocialSignInResult> signInWithApple() => signInWith(SocialProvider.apple);
+
+  /// Native Google / Apple sheet, then the Supabase id_token exchange.
+  ///
+  /// DEMO MODE (no backend): nothing can be exchanged, so the sign-in is
+  /// simulated: a signed-in "Demo viewer" with an e-mail-like label, so the
+  /// whole flow (login screen, Profile header, sign out) can be tried on a
+  /// simulator. Only Google with its client ids configured
+  /// (GOOGLE_WEB_CLIENT_ID [+ GOOGLE_IOS_CLIENT_ID]) still opens the real
+  /// sheet there and shows the chosen account's name/e-mail. Apple is always
+  /// simulated in the demo (its sheet needs a paid team's provisioning).
+  Future<SocialSignInResult> signInWith(SocialProvider provider) async {
+    try {
+      if (isDemo && !(provider == SocialProvider.google && _social.googleReady)) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        _signedInLocally(provider, name: demoName, email: demoEmail);
+        return SocialSignInResult.ok;
+      }
+      final cred = provider == SocialProvider.google ? await _social.google() : await _social.apple();
+      if (cred == null) return SocialSignInResult.cancelled;
+      if (isDemo) {
+        _signedInLocally(provider, name: cred.name ?? demoName, email: cred.email ?? demoEmail);
+        return SocialSignInResult.ok;
+      }
+      return await _exchangeIdToken(cred);
+    } on SocialSignInUnavailable catch (e) {
+      debugPrint('Sign-in unavailable: ${e.reason}');
+      return SocialSignInResult.unavailable;
+    } catch (e) {
+      debugPrint('${provider.id} sign-in failed: ${e.runtimeType}');
+      return SocialSignInResult.failed;
+    }
+  }
+
+  /// Demo account shown after a simulated sign-in.
+  static const demoName = 'Demo viewer';
+  static const demoEmail = 'demo.viewer@example.com';
+
+  void _signedInLocally(SocialProvider provider, {required String name, required String email}) {
+    _provider = provider;
+    _name = name;
+    _email = email;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<http.Response> _idTokenGrant(Map<String, Object> body, {String? bearer}) => _client
+      .post(
+        _auth('token').replace(queryParameters: {'grant_type': 'id_token'}),
+        headers: _headers(bearer: bearer),
+        body: jsonEncode(body),
+      )
+      .timeout(const Duration(seconds: 20));
+
+  Future<SocialSignInResult> _exchangeIdToken(SocialCredential cred) async {
+    final body = <String, Object>{
+      'provider': cred.provider.id,
+      'id_token': cred.idToken,
+      'nonce': ?cred.rawNonce,
+      'access_token': ?cred.accessToken,
+    };
+    await ensureSession();
+    http.Response? res;
+    // 1. Link to the anonymous user (keeps the id and everything on it).
+    if (_anonymous) {
+      final bearer = await validAccessToken();
+      if (bearer != null) {
+        final linked = await _idTokenGrant({...body, 'link_identity': true}, bearer: bearer);
+        if (linked.statusCode == 200) {
+          res = linked;
+        } else if (linked.statusCode >= 500) {
+          debugPrint('Identity link failed: HTTP ${linked.statusCode}');
+          return SocialSignInResult.failed;
+        } else {
+          // 422 identity_already_exists / 400 email_exists: this Google or
+          // Apple account already has a Kahani user → sign in to that one.
+          debugPrint('Identity link not possible (HTTP ${linked.statusCode}); signing in instead');
+        }
+      }
+    }
+    // 2. Plain sign-in (creates the account or opens the existing one).
+    res ??= await _idTokenGrant(body);
+    if (res.statusCode != 200) {
+      debugPrint('id_token sign-in failed: HTTP ${res.statusCode}');
+      return SocialSignInResult.failed;
+    }
+    final j = jsonDecode(utf8.decode(res.bodyBytes));
+    if (j is! Map<String, dynamic> || j['access_token'] == null) return SocialSignInResult.failed;
+    _name = null;
+    _email = null;
+    _phone = null;
+    _applySession(j);
+    _anonymous = false;
+    _provider = cred.provider;
+    _email ??= cred.email;
+    if (_name == null && cred.name != null) {
+      // Apple shares the name only on the very first sign-in and never puts
+      // it in the id token: keep it on the account for other phones.
+      _name = cred.name;
+      unawaited(_saveName(cred.name!));
+    }
+    notifyListeners();
+    unawaited(_persist());
+    return SocialSignInResult.ok;
+  }
+
+  Future<void> _saveName(String name) async {
+    try {
+      final bearer = _access;
+      if (bearer == null) return;
+      await _client
+          .put(
+            _auth('user'),
+            headers: _headers(bearer: bearer),
+            body: jsonEncode({
+              'data': {'full_name': name},
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (e) {
+      debugPrint('Saving the name failed: ${e.runtimeType}');
+    }
+  }
 
   Future<void> _persist() async {
     if (kIsWeb) return;
@@ -406,6 +592,8 @@ class AuthService extends ChangeNotifier {
   Future<void> _clearSession() async {
     _phone = null;
     _name = null;
+    _email = null;
+    _provider = null;
     _access = null;
     _refresh = null;
     _userId = null;
@@ -424,9 +612,10 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  /// Signs out of the phone account. With a backend the app continues as a
-  /// fresh anonymous user.
+  /// Signs out of the Google / Apple / phone account. With a backend the app
+  /// continues as a fresh anonymous user.
   Future<void> signOut() async {
+    if (_provider == SocialProvider.google) unawaited(_social.signOut());
     final bearer = _access;
     if (!isDemo && bearer != null) {
       unawaited(

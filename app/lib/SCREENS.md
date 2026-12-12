@@ -53,7 +53,7 @@ design; dark theme comes free from tokens. Read the spec `BUILD_SPEC.md` rules.
 | `PremiumService` (ChangeNotifier) | `context.watch<PremiumService>()` | isPremium, plans, buy, restore |
 | `AdService` (ChangeNotifier) | `context.read<AdService>()` | rewarded, interstitial, native ads |
 | `DownloadService` (ChangeNotifier) | `context.watch<DownloadService>()` | offline downloads |
-| `AuthService` (ChangeNotifier) | `context.watch<AuthService>()` | phone OTP sign-in |
+| `AuthService` (ChangeNotifier) | `context.watch<AuthService>()` | Google / Apple sign-in (phone OTP behind `PHONE_LOGIN`) |
 | `ShellController` (ChangeNotifier) | `context.watch<ShellController>()` | current tab, reselect |
 | `ShareService` (plain) | `context.read<ShareService>()` | share to WhatsApp/Instagram/copy |
 | `VideoPool` (plain) | `context.read<VideoPool>()` | video controllers (≤3 alive) |
@@ -111,10 +111,12 @@ Episode list labels: open+free → `s.free`; `adOrPremium` → `s.premiumOrAd`; 
 Messages: `s.downloadLimit(AppConfig.freeDownloadLimit)`, `s.downloadFailed`, `s.downloadNotSupported`, `s.downloadStarted`.
 
 ### AuthService
-`isDemo` (show `s.demoCodeHint(AppConfig.demoOtpCode)`), `isSignedIn`, `phone`, `maskedPhone` ("+91 98••• ••210"), `displayName` (null → `s.guest`),
+`isDemo` (show `s.demoCodeHint(AppConfig.demoOtpCode)` / `s.demoSignInNote`), `isSignedIn` (Google, Apple or phone), `provider` (`SocialProvider.google|apple`, null for phone), `email` (null for Apple's hidden relay → `s.signedInWith('Apple')`), `phone`, `maskedPhone` ("+91 98••• ••210"), `displayName` (null → `s.guest`),
+`googleAvailable`, `appleAvailable` (both true in the demo),
+`signInWith(SocialProvider.google|apple)` / `signInWithGoogle()` / `signInWithApple()` → `SocialSignInResult.ok|cancelled|unavailable|failed` (`s.signInUnavailable` / `s.signInFailed`; cancelled = no message). Demo: simulated "Demo viewer". Backend: native sheet → `POST /auth/v1/token?grant_type=id_token` linking the anonymous user (`link_identity`), or signing in to the existing account.
 `codeLength` (4 demo / 6 Supabase), `AuthService.normalizeIndianPhone(raw)`,
 `sendOtp(raw) → OtpSendResult.sent|invalidPhone|failed`, `verifyOtp(raw, code) → OtpVerifyResult.ok|wrongCode|failed`,
-`signInWithGoogle() → GoogleSignInResult.comingSoon` (show `s.googleComingSoon`), `signOut()`.
+`signOut()` (back to a fresh anonymous user; also forgets the Google account). Phone OTP is shown only when `AppConfig.phoneLogin` (`--dart-define=PHONE_LOGIN=true`).
 
 ### ShareService
 `ShareService.linkFor(ep) → Uri` (https://kahani.app/k482), `ShareService.displayLink(uri)` ("kahani.app/k482"),
@@ -168,7 +170,8 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
   First setup step: `s.skip`, `s.stepOf(1,2)`, `s.interestsTitle`, `s.interestsSub`, 3-column grid of `catalog.genres` (art via `KImage(g.art)`, English name `g.titleFor('en')` only; fallback names `s.genreName(id)` if catalog empty), selected = saffron outline + scale .95.
   CTA `s.continueSelected(n)` (disabled until enough picks; show `s.pickMore(n)`). Save `prefs.setInterests(ids)` then `AppNav.afterInterests` (→ Login, step 2 of 2). Skip → `AppNav.finishOnboarding` (straight to Home; sign-in stays in Profile).
 - `lib/screens/onboarding/login_screen.dart` — `const LoginScreen({super.key, this.onboarding = false})`. Design `Login`.
-  Back, `s.later`, `s.stepOf(2,2)` (only when onboarding), `s.loginTitle`, `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, `s.continueWithGoogle`, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → url_launcher `AppConfig.termsUrl/privacyUrl`).
+  Default (`AppConfig.phoneLogin` false): back, `s.later`, `s.stepOf(2,2)` (only when onboarding), `s.loginTitle`, `s.socialLoginSub`, three benefit rows (`s.loginBenefitList/Premium/Private`), then `SignInButton` (`design/widgets/sign_in_buttons.dart`): **Apple first, iPhone only** (`s.continueWithApple`; App Store 4.8), then Google (`s.continueWithGoogle`), same size; busy = the tapped button dims, all disabled; error note under the buttons; demo note `s.demoSignInNote`; terms footer.
+  `PHONE_LOGIN=true`: `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, the same provider buttons, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → url_launcher `AppConfig.termsUrl/privacyUrl`). Tests can force it with `LoginScreen.debugPhoneLogin`.
   OTP step: `s.enterCode`, `s.codeSentTo(phone)`, `s.verify`, `s.resendCode`/`s.resendIn(sec)`, `s.changeNumber`, errors `s.invalidPhone`, `s.wrongCode`, `s.somethingWrong`; demo hint.
   Success/Later: onboarding ? `AppNav.finishOnboarding(context)` : `Navigator.pop(context, signedIn)`.
 
@@ -223,7 +226,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
   Downloads: header `s.downloadsSummary(count, s.fileSize(totalBytes))`; group by series `s.epsDownloaded(n, size)`; swipe/remove `s.remove`; tap → `openPlayer`.
   History: `prefs.history` → `s.watchedAgo(at, DateTime.now())`, progress; `s.clearHistory`. Empty states `s.emptySaved/emptyDownloads/emptyHistory` + `s.browseStories` (→ `AppNav.switchTab(home)`).
 - `lib/screens/profile/profile_screen.dart` — `const ProfileScreen({super.key})` (tab body). Design `Profile`.
-  Avatar initial (saffron circle), name `auth.displayName ?? s.guest`, `auth.maskedPhone` or `s.signInToSave` + `s.signIn` (→ `AppNav.openLogin`); Premium card (near-black, gold crown) `s.goPremium`, `s.goPremiumSub`, `s.tryFree` → `openPremium` (or `s.premiumActive` / `s.youArePremium`; hide if `!premium.available`).
+  Avatar initial (saffron circle), name `auth.displayName` (?? e-mail name ?? `s.guest`), `auth.email ?? auth.maskedPhone ?? s.signedInWith(provider)` or `s.signInToSave` + `s.signIn` (→ `AppNav.openLogin`); Premium card (near-black, gold crown) `s.goPremium`, `s.goPremiumSub`, `s.tryFree` → `openPremium` (or `s.premiumActive` / `s.youArePremium`; hide if `!premium.available`).
   Streak card: `s.streakTitle(streak.current)` (0 → `s.streakStart`), `s.bestStreak(best)`, 7 dots `s.weekdayInitials` (filled = watched, dashed = today not yet).
   Settings (no language row — English only): `s.dailyReminder`/`s.reminderNote` `KToggle`, `s.autoplayNext`/`s.autoplayNote` `KToggle`, `s.darkMode`/`s.darkModeNote` (toggle dark/light, long-press or sheet for `s.themeSystem/themeLight/themeDark`), `s.inviteFriends`/`s.inviteNote` (system share `s.inviteMessage(AppConfig.shareBaseUrl)`), `s.helpFeedback` (mailto `AppConfig.supportEmail`), `s.privacySettings` (only if `await ads.privacyOptionsRequired()` → `ads.showPrivacyOptions()`), `s.signOut` when signed in, `s.version('1.0.0')`.
 

@@ -16,9 +16,12 @@ keeps `.env` files out of Git; do not remove it.
 | R2 access key id + secret | Cloudflare › R2 › Manage API tokens | Supabase function secrets, packaging server `.env` |
 | `REVENUECAT_WEBHOOK_AUTH` | you generate it (step 7.4) | Supabase function secret **and** RevenueCat webhook settings |
 | Android upload keystore + passwords | you generate it (step 10.3) | your computer only (`app/android/key.properties`) |
+| Google **Web** client **secret** | Google Cloud › Credentials (step 1b.4) | Supabase › Auth › Providers › Google only |
+| Apple Sign in **key** (`.p8`) | Apple Developer › Keys (step 1c.4) | your password manager; only needed for Apple's web flow |
 
 Public values (fine to put in the app and admin panel): Supabase URL, Supabase **anon**
-key, media domain, AdMob ids, RevenueCat **public SDK** keys.
+key, media domain, AdMob ids, RevenueCat **public SDK** keys, Google OAuth **client ids**
+(Web, Android, iOS — ids, not secrets).
 
 To generate a long random secret on a Mac: open Terminal and run `openssl rand -base64 48`.
 
@@ -45,11 +48,65 @@ brew install node supabase/tap/supabase python@3.12 ffmpeg
 4. [ ] Optional, for testing only: paste `backend/supabase/seed.sql` › **Run** (demo stories). Delete demo rows before launch (the commands are at the top of `seed.sql`).
 5. [ ] **Authentication › Sign In / Providers**:
    - [ ] **Allow anonymous sign-ins: ON** (every phone gets a user id for tokens and limits).
-   - [ ] **Phone: ON**, connect an SMS provider (MSG91, Twilio, Vonage…). Indian DLT registration of the sender id and template is required by Indian telecom rules; your SMS provider walks you through it.
+   - [ ] **Allow manual linking: ON** (Google/Apple sign-in upgrades the anonymous user in place, so viewers keep their list, unlocks and Premium).
+   - [ ] **Google: ON** and **Apple: ON** — the values come from steps 1b and 1c below.
+   - [ ] **Phone: leave OFF for launch.** Sign-in is Google (Android + iPhone) and Apple (iPhone). Phone OTP needs Indian DLT registration (slow); the code is kept in the app and switched off. Later: turn Phone ON with an SMS provider (MSG91, Twilio, Vonage…) after DLT approval, add `"PHONE_LOGIN": "true"` to `config/prod.json` and release an update.
    - [ ] **Email: ON** (only the admin panel uses e-mail sign-in).
-6. [ ] **Authentication › Rate Limits**: raise **anonymous sign-ins per hour per IP** to about **2,000** (many Indian mobile users share one IP through Jio/Airtel). Raise **SMS per hour** to what your SMS budget allows.
+6. [ ] **Authentication › Rate Limits**: raise **anonymous sign-ins per hour per IP** to about **2,000** (many Indian mobile users share one IP through Jio/Airtel). Raise **token refreshes / sign-ins** (the "Token refreshes" and "Sign-ups and sign-ins" limits) the same way.
 7. [ ] **Authentication › URL Configuration**: Site URL = your admin panel address (step 5), e.g. `https://admin.yourdomain.com`.
 8. [ ] **Project Settings › API**: copy the **Project URL**, the **anon public** key and the **service_role** key (secret!).
+
+---
+
+## 1b. Google sign-in (Google Cloud, 30 minutes)
+
+The app uses Google's native account sheet and sends the ID token to Supabase. You
+create **three OAuth clients** in one Google Cloud project. Have your final app ids ready
+(Android `applicationId` and iOS bundle id, steps 10.2 and 11.2 — today both are
+`com.kahani.kahani`); if you change them later, update the Android and iOS clients.
+
+1. [ ] https://console.cloud.google.com › create (or pick) a project, e.g. **Kahani**.
+2. [ ] **APIs & Services › OAuth consent screen** (Google Auth Platform › Branding):
+   - User type **External**; app name **Kahani**, support e-mail, logo (optional), **App domain**: home page, privacy policy and terms URLs (the same as `PRIVACY_URL` / `TERMS_URL`), developer contact e-mail.
+   - **Authorized domains**: your website domain **and** `<PROJECT_REF>.supabase.co`.
+   - **Data access / Scopes**: only `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile` (no sensitive scopes, so no Google verification review).
+   - **Audience › Publish app** (move from "Testing" to "In production"), otherwise only listed test users can sign in.
+3. [ ] **Credentials › Create credentials › OAuth client ID › Web application**, name `Kahani Supabase`:
+   - Authorized redirect URI: `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
+   - Copy the **Client ID** (`…apps.googleusercontent.com`) → this is `GOOGLE_WEB_CLIENT_ID`. Copy the **Client secret** (secret!).
+4. [ ] **Create credentials › OAuth client ID › Android**, name `Kahani Android`, package name `com.kahani.kahani`, **SHA-1** fingerprint. Create **one Android client per signing key** (same package name, different SHA-1):
+   - **Debug key** (for `flutter run` on your phone): `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android` → copy the `SHA1:` line.
+   - **Upload key** (step 10.3): `keytool -list -v -keystore ~/kahani-upload.jks -alias upload` → `SHA1:`.
+   - **Play App Signing key** (what users' phones actually run): Play Console › your app › **Test and release › App integrity › App signing** › "App signing key certificate" › **SHA-1**. Without this one, Google sign-in works in your tests but fails for every Play Store user (error `DEVELOPER_ERROR` / "clientConfigurationError").
+   - Nothing from the Android clients goes into the app; Google matches the app by package name + SHA-1.
+5. [ ] **Create credentials › OAuth client ID › iOS**, name `Kahani iOS`, bundle id `com.kahani.kahani` (your final one), App Store ID / Team ID optional. Copy:
+   - **Client ID** → `GOOGLE_IOS_CLIENT_ID`;
+   - **iOS URL scheme** (the client id reversed, `com.googleusercontent.apps.…`) → `GOOGLE_REVERSED_CLIENT_ID`.
+   Put both in `app/ios/Flutter/Google.xcconfig` (replace the `000000000000-placeholder` values; or put them in an untracked `app/ios/Flutter/Google.local.xcconfig`, which overrides it).
+6. [ ] Supabase › **Authentication › Sign In / Providers › Google** › Enable:
+   - **Client IDs**: `<WEB client id>,<iOS client id>` (comma-separated, **Web first**). Android tokens are issued for the Web client (the app passes it as `serverClientId`), so the Android client id is not needed here.
+   - **Client Secret**: the Web client's secret.
+   - **Skip nonce checks: OFF** (the app sends a nonce). Only if iPhone Google sign-in fails with "Passed nonce and nonce in id_token should either both exist or not", turn it ON.
+   - Save.
+7. [ ] `app/config/prod.json`: `"GOOGLE_WEB_CLIENT_ID": "<WEB client id>"`, `"GOOGLE_IOS_CLIENT_ID": "<iOS client id>"`.
+8. [ ] Test on a real Android phone (`flutter run --dart-define-from-file=config/prod.json`), Profile › Sign in › **Continue with Google**: Profile then shows your name and Gmail address, and Supabase › Authentication › Users shows the same user id as before with a Google identity (not a new user).
+
+---
+
+## 1c. Sign in with Apple (Apple Developer, 20 minutes)
+
+Apple requires "Sign in with Apple" on iPhone whenever Google sign-in is offered (App Store
+guideline 4.8). The iOS project already has the capability (`app/ios/Runner/Runner.entitlements`).
+
+1. [ ] https://developer.apple.com/account › **Certificates, IDs & Profiles › Identifiers** › your App ID (`com.kahani.kahani` or your final bundle id) › tick **Sign In with Apple** (Enable as a primary App ID) › Save. (Xcode's automatic signing then refreshes the provisioning profile; a **free** Apple ID cannot use this capability — see `docs/IOS_SETUP.md`.)
+2. [ ] Native iPhone sign-in needs nothing else: Apple's ID token audience is the bundle id.
+3. [ ] Optional (only for a future web/Android Apple button): **Identifiers › + › Services IDs**, e.g. `com.kahani.kahani.signin`, enable Sign In with Apple, primary App ID = yours, domain `<PROJECT_REF>.supabase.co`, return URL `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
+4. [ ] Optional (same reason): **Keys › +**, tick Sign In with Apple, configure with your App ID, download the `.p8` once (keep it in your password manager), note the **Key ID** and your **Team ID**. Supabase's Apple provider page has a generator for the client-secret JWT (valid 6 months — set a reminder to renew it).
+5. [ ] Supabase › **Authentication › Sign In / Providers › Apple** › Enable:
+   - **Client IDs**: `com.kahani.kahani` (your bundle id; add the Services ID after a comma if you made one).
+   - **Secret Key (for OAuth)**: the JWT from step 4, or leave empty for native-only.
+   - Save.
+6. [ ] Test on a real iPhone: Profile › Sign in › **Continue with Apple** (button shown first, above Google). Apple shares the name and e-mail only on the **first** sign-in; the app stores the name on the account. "Hide My Email" users show as "Signed in with Apple".
 
 ---
 
@@ -210,8 +267,13 @@ python3 package_incoming.py --once    # "no queued job" = working
 
 ## 9. Build the app with real settings
 
-1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `SHARE_BASE_URL`, `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. (`prod.json` holds only public values but is git-ignored anyway.)
-2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode.
+1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` and `GOOGLE_IOS_CLIENT_ID` (step 1b), `SHARE_BASE_URL`, `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
+   ```json
+   "GOOGLE_WEB_CLIENT_ID": "1234567890-abc.apps.googleusercontent.com",
+   "GOOGLE_IOS_CLIENT_ID": "1234567890-def.apps.googleusercontent.com",
+   "PHONE_LOGIN": "false",
+   ```
+2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there.
 
 ---
 
@@ -230,7 +292,8 @@ python3 package_incoming.py --once    # "no queued job" = working
    flutter build appbundle --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/app/outputs/bundle/release/app-release.aab`. Keep `build/debug-info` for crash symbols.
-5. [ ] Store listing, screenshots (`screenshots/`), **Data safety** (ads, purchases, device id, optional phone number), **Ads: yes**, content rating, target audience (not for children), privacy policy URL.
+5. [ ] Store listing, screenshots (`screenshots/`), **Data safety** (ads, purchases, device id, optional account sign-in: name + e-mail address from Google), **Ads: yes**, content rating, target audience (not for children), privacy policy URL.
+   Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
 6. [ ] **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
 7. [ ] Optional App Links for `https://yourdomain.com/k482`: host `/.well-known/assetlinks.json` and un-comment the App Link block in `AndroidManifest.xml`.
 
@@ -247,7 +310,7 @@ python3 package_incoming.py --once    # "no queued job" = working
    flutter build ipa --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
-5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional phone), screenshots, review note: "Sign-in is optional; Premium can be tested with the sandbox account …".
+5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Also add an in-app **account deletion** path before review if you have not (guideline 5.1.1(v)): e.g. a "Delete account" mail link to `SUPPORT_EMAIL` handled within 7 days, or a Supabase function.
 6. [ ] TestFlight with a few real users first.
 7. [ ] Optional universal links: Associated Domains `applinks:yourdomain.com` + host `apple-app-site-association`.
 
@@ -258,7 +321,7 @@ python3 package_incoming.py --once    # "no queued job" = working
 - [ ] Supabase is on **Pro**, region Mumbai; Cloudflare **Workers Paid** is on.
 - [ ] `https://media.yourdomain.com/healthz` → `ok`; `/catalog/v1.json` opens and shows your real episodes (no demo rows: `select count(*) from episodes where source = 'demo'` → 0).
 - [ ] The cron ran in the last 15 minutes (step 4.4). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
-- [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). SMS provider has credit for launch-day OTPs.
+- [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
 - [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode (Supabase › Table Editor › `ad_unlocks` gets a row with `source = ssv`).
 - [ ] RevenueCat webhook test event → 200; a sandbox purchase does **not** create an `entitlements` row (expected), a real one does.
 - [ ] Packaging service is running (`systemctl status kahani-packager`); no job stuck in `processing`.
@@ -279,7 +342,7 @@ Monthly, in US dollars, from `docs/SCALING.md` (list prices; check the providers
 | Cloudflare Workers Paid + R2 (no bandwidth fees) | $5 | ~$53 | ~$540 (~$370 optimised) |
 | Cloudflare Pages (admin panel) | $0 | $0 | $0 |
 | Packaging server (VPS with ffmpeg) | $10–20 | $10–20 | $20–40 |
-| SMS for phone sign-in (India, ~₹0.15–0.25 per OTP) | ~$0 | depends on sign-ins | depends on sign-ins |
+| Google / Apple sign-in | $0 | $0 | $0 (SMS ~₹0.15–0.25 per OTP only if `PHONE_LOGIN` is turned on later) |
 | RevenueCat | $0 | $0 up to $2,500 monthly revenue, then 1 % | 1 % of revenue |
 | AdMob | $0 (Google pays you) | — | — |
 | Google Play developer account | $25 once | — | — |
@@ -299,4 +362,7 @@ Store fees on subscriptions: Google and Apple keep 15 % (first $1M a year with t
 | Video does not start, Worker returns 403 `bad_signature` | the two `MEDIA_TOKEN_SECRET` values differ |
 | Rewarded ad never unlocks | `ADMOB_AD_UNIT_IDS`, SSV URL on **both** rewarded units, `admob-ssv` logs (`ignored: ad_unit` = wrong id) |
 | Premium bought but not active | RevenueCat › webhook deliveries; app user id must be the Supabase user id |
+| Google sign-in: "isn't set up yet" | `GOOGLE_WEB_CLIENT_ID` (and on iPhone `GOOGLE_IOS_CLIENT_ID`) missing from `prod.json` |
+| Google sign-in fails only for Play Store installs | the Play App Signing SHA-1 has no Android OAuth client (step 1b.4) |
+| Google/Apple sign-in fails after the sheet closes | Supabase › Logs › Auth: `Unacceptable audience` = client id missing from the provider's **Client IDs**; `nonce` errors = step 1b.6 |
 | Admin upload stuck on "packaging" | `journalctl -u kahani-packager -f` on the server; stuck jobs are re-queued automatically after 1 hour |

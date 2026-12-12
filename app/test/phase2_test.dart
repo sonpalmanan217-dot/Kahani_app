@@ -666,6 +666,9 @@ void main() {
       dir = await Directory.systemTemp.createTemp('kahani_auth_');
     });
     tearDown(() async {
+      // Session files are written unawaited; let them land before deleting
+      // (otherwise "Directory not empty" on a busy machine).
+      await Future<void>.delayed(const Duration(milliseconds: 150));
       if (await dir.exists()) await dir.delete(recursive: true);
     });
 

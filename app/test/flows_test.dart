@@ -45,7 +45,9 @@ void main() {
     await shutDown(tester);
   });
 
-  testWidgets('login with the demo OTP finishes onboarding', (tester) async {
+  testWidgets('login with the demo OTP finishes onboarding (PHONE_LOGIN=true)', (tester) async {
+    LoginScreen.debugPhoneLogin = true;
+    addTearDown(() => LoginScreen.debugPhoneLogin = null);
     final prefs = await bootApp(
       tester,
       storage: {

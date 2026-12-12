@@ -1,8 +1,9 @@
 /// App settings, passed at build time with --dart-define.
 ///
 /// Nothing here is required: with no values the app runs on the bundled
-/// demo stories, Google's test ads, the demo OTP code (1234) and, in debug
-/// builds only, a demo Premium switch.
+/// demo stories, Google's test ads, a simulated Google/Apple sign-in (and the
+/// demo OTP code 1234 when PHONE_LOGIN=true) and, in debug builds only, a demo
+/// Premium switch.
 ///
 /// Example:
 ///   flutter run \
@@ -10,7 +11,8 @@
 ///     --dart-define=SUPABASE_ANON_KEY=eyJ... \
 ///     --dart-define=MEDIA_BASE_URL=https://media.kahani.app \
 ///     --dart-define=REVENUECAT_ANDROID_KEY=goog_... \
-///     --dart-define=ADMOB_INTERSTITIAL_ANDROID=ca-app-pub-xxx/yyy
+///     --dart-define=ADMOB_INTERSTITIAL_ANDROID=ca-app-pub-xxx/yyy \
+///     --dart-define=GOOGLE_WEB_CLIENT_ID=123-abc.apps.googleusercontent.com
 library;
 
 import 'dart:io' show Platform;
@@ -56,6 +58,27 @@ class AppConfig {
   /// The offline demo always uses the 4-digit code [demoOtpCode].
   static const otpLength = int.fromEnvironment('OTP_LENGTH', defaultValue: 6);
   static const demoOtpCode = '1234';
+
+  // ---- Sign-in (optional; the app always works without it). ----
+  /// Phone number + SMS code sign-in. OFF at launch (Indian DLT registration
+  /// for SMS takes weeks); all OTP code stays in place. Turn it back on with
+  /// `--dart-define=PHONE_LOGIN=true` once the SMS provider is approved.
+  static const phoneLogin = bool.fromEnvironment('PHONE_LOGIN', defaultValue: false);
+
+  /// Google OAuth **Web** client id (`….apps.googleusercontent.com`). Used as
+  /// `serverClientId`, so Google's ID token is issued for this audience: it
+  /// must be the same id as in Supabase › Auth › Providers › Google.
+  /// Not a secret (it ships inside every app), but kept out of the repo.
+  static const googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+
+  /// Google OAuth **iOS** client id. Also set `GOOGLE_IOS_CLIENT_ID` and
+  /// `GOOGLE_REVERSED_CLIENT_ID` in ios/Flutter/Google.xcconfig (Info.plist).
+  static const googleIosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
+
+  /// The native Google sheet can run: Android needs the web client id
+  /// (plus the Android OAuth client registered with the app's SHA-1 in Google
+  /// Cloud, nothing in code); iOS also needs the iOS client id.
+  static bool get googleConfigured => googleWebClientId.isNotEmpty && (!_isIos || googleIosClientId.isNotEmpty);
 
   // ---- iPhone ad tracking question (Apple "Allow / Ask App Not to Track"). ----
   /// OFF: Kahani never shows Apple's tracking question or Google's "Our app

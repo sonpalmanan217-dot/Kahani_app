@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,8 +15,13 @@ import '../../l10n/strings.dart';
 import '../../services/auth_service.dart';
 import 'onboarding_widgets.dart';
 
-/// 04 Login (design `Login`): optional phone OTP sign-in (step 2 of 2 during
-/// onboarding). Phone step → code step; "Later" skips.
+/// 04 Login (design `Login`): optional sign-in (step 2 of 2 during
+/// onboarding); "Later" skips.
+///
+/// * Default ([AppConfig.phoneLogin] false): "Continue with Apple" (iPhone
+///   only, placed first: App Store guideline 4.8) and "Continue with Google".
+/// * PHONE_LOGIN=true: the phone → code steps, with the same buttons under
+///   "or".
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.onboarding = false});
 
@@ -23,15 +29,17 @@ class LoginScreen extends StatefulWidget {
   /// False when opened from Profile: pop with true on success.
   final bool onboarding;
 
+  /// Tests only: overrides [AppConfig.phoneLogin].
+  @visibleForTesting
+  static bool? debugPhoneLogin;
+
+  static bool get phoneLoginEnabled => debugPhoneLogin ?? AppConfig.phoneLogin;
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 enum _Step { phone, code }
-
-/// Google sign-in is not wired yet (`AuthService.signInWithGoogle` only
-/// returns comingSoon), so the button and "or" divider stay hidden.
-const _googleEnabled = false;
 
 const _resendSeconds = 30;
 
@@ -50,6 +58,10 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   int _resendLeft = 0;
   Timer? _resendTimer;
   bool _done = false;
+
+  /// Google/Apple sign-in in progress (that button shows busy, all disabled).
+  SocialProvider? _socialBusy;
+  String? _socialError;
 
   @override
   void initState() {
@@ -210,13 +222,29 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     }
   }
 
-  Future<void> _google() async {
+  Future<void> _social(SocialProvider provider) async {
+    if (_socialBusy != null || _busy) return;
     final s = S.of(context);
-    final r = await context.read<AuthService>().signInWithGoogle();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _socialBusy = provider;
+      _socialError = null;
+    });
+    final r = await context.read<AuthService>().signInWith(provider);
     if (!mounted) return;
-    switch (r) {
-      case GoogleSignInResult.comingSoon:
-        AppNav.toast(context, s.googleComingSoon);
+    setState(() {
+      _socialBusy = null;
+      _socialError = switch (r) {
+        SocialSignInResult.ok || SocialSignInResult.cancelled => null,
+        SocialSignInResult.unavailable => s.signInUnavailable,
+        SocialSignInResult.failed => s.signInFailed,
+      };
+    });
+    if (r == SocialSignInResult.ok) {
+      HapticFeedback.mediumImpact();
+      _leave(true);
+    } else if (_socialError != null) {
+      HapticFeedback.heavyImpact();
     }
   }
 
@@ -240,10 +268,28 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     final s = S.of(context);
     final c = context.colors;
     final codeLength = context.select<AuthService, int>((a) => a.codeLength);
-    final isDemo = context.select<AuthService, bool>((a) => a.isDemo);
+    final (isDemo, appleOk) = context.select<AuthService, (bool, bool)>((a) => (a.isDemo, a.appleAvailable));
     final reduce = context.reduceMotion;
+    final phoneLogin = LoginScreen.phoneLoginEnabled;
 
-    final body = _step == _Step.phone
+    // Apple first and only on iPhone; Android shows Google alone.
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    final social = _SocialButtons(
+      apple: ios && appleOk,
+      // Shown even when not configured on a backend build (googleAvailable false):
+      // the tap then explains it is not set up, so a missing client id is
+      // noticed instead of the button silently vanishing.
+      google: true,
+      busy: _socialBusy,
+      locked: _busy,
+      error: _socialError,
+      demoNote: isDemo ? s.demoSignInNote : null,
+      onTap: _social,
+    );
+
+    final body = !phoneLogin
+        ? _SocialStep(key: const ValueKey('social'), onboarding: widget.onboarding, buttons: social)
+        : _step == _Step.phone
         ? _PhoneStep(
             key: const ValueKey(_Step.phone),
             onboarding: widget.onboarding,
@@ -254,7 +300,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             busy: _busy,
             shake: _shake,
             onSend: _sendCode,
-            onGoogle: _google,
+            social: social,
           )
         : _CodeStep(
             key: const ValueKey(_Step.code),
@@ -303,9 +349,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     );
 
     return PopScope(
-      canPop: _step == _Step.phone,
+      canPop: !phoneLogin || _step == _Step.phone,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _step == _Step.code) _toPhoneStep();
+        if (!didPop && phoneLogin && _step == _Step.code) _toPhoneStep();
       },
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
@@ -356,7 +402,7 @@ class _PhoneStep extends StatelessWidget {
     required this.busy,
     required this.shake,
     required this.onSend,
-    required this.onGoogle,
+    required this.social,
   });
 
   final bool onboarding;
@@ -367,7 +413,7 @@ class _PhoneStep extends StatelessWidget {
   final bool busy;
   final Animation<double> shake;
   final VoidCallback onSend;
-  final VoidCallback onGoogle;
+  final Widget social;
 
   @override
   Widget build(BuildContext context) {
@@ -445,78 +491,148 @@ class _PhoneStep extends StatelessWidget {
             onTap: v.text.replaceAll(' ', '').length == 10 ? onSend : null,
           ),
         ),
-        if (_googleEnabled) ...[
-          const SizedBox(height: 22),
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                s.or,
+                style: KText.caption.copyWith(fontWeight: FontWeight.w400, height: 19.5 / 13, color: c.inkMuted),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(
-                  s.or,
-                  style: KText.caption.copyWith(fontWeight: FontWeight.w400, height: 19.5 / 13, color: c.inkMuted),
-                ),
-              ),
-              Expanded(
-                child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          _GoogleButton(label: s.continueWithGoogle, onTap: onGoogle),
-        ],
+            ),
+            Expanded(
+              child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        social,
       ],
     );
   }
 }
 
-class _GoogleButton extends StatelessWidget {
-  const _GoogleButton({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
+// ---------------------------------------------------------------- Google / Apple
+
+/// The default sign-in page: why sign in, then the provider buttons.
+class _SocialStep extends StatelessWidget {
+  const _SocialStep({super.key, required this.onboarding, required this.buttons});
+
+  final bool onboarding;
+  final Widget buttons;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        RiseIn(
+          child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.socialLoginSub),
+        ),
+        const SizedBox(height: 22),
+        _Benefit(icon: Icons.bookmark_rounded, text: s.loginBenefitList),
+        _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
+        _Benefit(icon: Icons.lock_rounded, text: s.loginBenefitPrivate),
+        const SizedBox(height: 26),
+        buttons,
+      ],
+    );
+  }
+}
+
+class _Benefit extends StatelessWidget {
+  const _Benefit({required this.icon, required this.text});
+  final IconData icon;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: Container(
-        // 52 + the 1.5 px border on each side, like the design.
-        height: KSize.buttonHeight + 3,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(KRadius.md),
-          border: Border.all(color: c.border, width: 1.5),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 22,
-              height: 22,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
-              child: Text(
-                'G',
-                textScaler: TextScaler.noScaling,
-                style: KText.caption.copyWith(fontWeight: FontWeight.w700, height: 1, color: c.primary),
-              ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
+            child: Icon(icon, size: 19, color: c.ink),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: KText.body.copyWith(color: c.ink),
             ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: KText.bodyStrong.copyWith(color: c.ink),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+  }
+}
+
+/// Apple (first, iPhone only) and Google buttons + error / demo note.
+class _SocialButtons extends StatelessWidget {
+  const _SocialButtons({
+    required this.apple,
+    required this.google,
+    required this.busy,
+    required this.locked,
+    required this.error,
+    required this.demoNote,
+    required this.onTap,
+  });
+
+  final bool apple;
+  final bool google;
+  final SocialProvider? busy;
+
+  /// Another action (phone code) is running.
+  final bool locked;
+  final String? error;
+  final String? demoNote;
+  final ValueChanged<SocialProvider> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final idle = busy == null && !locked;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (apple) ...[
+          SignInButton(
+            key: const ValueKey('sign-in-apple'),
+            brand: SignInBrand.apple,
+            label: s.continueWithApple,
+            busy: busy == SocialProvider.apple,
+            onTap: idle ? () => onTap(SocialProvider.apple) : null,
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (google)
+          SignInButton(
+            key: const ValueKey('sign-in-google'),
+            brand: SignInBrand.google,
+            label: s.continueWithGoogle,
+            busy: busy == SocialProvider.google,
+            onTap: idle ? () => onTap(SocialProvider.google) : null,
+          ),
+        if (error != null || demoNote != null) ...[
+          const SizedBox(height: 10),
+          Semantics(
+            liveRegion: error != null,
+            child: _Note(text: error ?? demoNote!, isError: error != null),
+          ),
+        ],
+      ],
     );
   }
 }

@@ -13,4 +13,5 @@ export 'k_tab_bar.dart';
 export 'pressable.dart';
 export 'secure_video.dart';
 export 'shimmer.dart';
+export 'sign_in_buttons.dart';
 export 'thumb.dart';

@@ -252,7 +252,18 @@ class _Header extends StatelessWidget {
     final s = S.of(context);
     final c = context.colors;
     final signedIn = auth.isSignedIn;
-    final name = (auth.displayName?.trim().isNotEmpty ?? false) ? auth.displayName!.trim() : s.guest;
+    final email = auth.email;
+    final name = (auth.displayName?.trim().isNotEmpty ?? false)
+        ? auth.displayName!.trim()
+        : (signedIn && email != null ? email.split('@').first : s.guest);
+    // Google / Apple: the account e-mail ("Signed in with Apple" for Apple's
+    // hidden relay address); phone accounts: the masked number.
+    final provider = switch (auth.provider) {
+      SocialProvider.google => 'Google',
+      SocialProvider.apple => 'Apple',
+      null => null,
+    };
+    final account = email ?? auth.maskedPhone ?? (provider == null ? '' : s.signedInWith(provider));
     final initial = signedIn && name.isNotEmpty ? name.characters.first.toUpperCase() : null;
 
     return Row(
@@ -287,7 +298,7 @@ class _Header extends StatelessWidget {
                 style: KText.title.copyWith(fontSize: 18, height: 26 / 18, fontWeight: FontWeight.w700, color: c.ink),
               ),
               Text(
-                signedIn ? (auth.maskedPhone ?? '') : s.signInToSave,
+                signedIn ? account : s.signInToSave,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),

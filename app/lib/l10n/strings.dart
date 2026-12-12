@@ -114,7 +114,31 @@ class S {
   String otpNote(int digits) => _t("We'll text you a $digits-digit code.", 'हम आपको $digits अंकों का कोड SMS करेंगे।');
   String get sendCode => _t('Send code', 'कोड भेजें');
   String get continueWithGoogle => _t('Continue with Google', 'Google से जारी रखें');
-  String get googleComingSoon => _t('Google sign-in is coming soon.', 'Google साइन-इन जल्द आ रहा है।');
+  String get continueWithApple => _t('Continue with Apple', 'Apple से जारी रखें');
+
+  /// Login subtitle when sign-in is Google / Apple only (no phone).
+  String get socialLoginSub => _t(
+    'Sign in to keep your list and watch progress safe, on this phone and the next. Free, and you can skip it.',
+    'साइन इन करें ताकि आपकी लिस्ट और देखी गई कहानियाँ इस फ़ोन और अगले फ़ोन पर सुरक्षित रहें। मुफ़्त है, और आप इसे छोड़ भी सकते हैं।',
+  );
+  String get loginBenefitList => _t('My List and progress on any phone', 'My List और प्रोग्रेस किसी भी फ़ोन पर');
+  String get loginBenefitPremium => _t('Premium stays with your account', 'Premium आपके अकाउंट के साथ रहता है');
+  String get loginBenefitPrivate => _t('We never post anything for you', 'हम आपकी ओर से कभी कुछ पोस्ट नहीं करते');
+  String get signInUnavailable => _t(
+    "This sign-in option isn't set up yet. Please try later.",
+    'यह साइन-इन विकल्प अभी तैयार नहीं है। बाद में कोशिश करें।',
+  );
+  String get signInFailed => _t(
+    "Couldn't sign you in. Check your internet and try again.",
+    'साइन इन नहीं हो सका। इंटरनेट जाँचें और फिर कोशिश करें।',
+  );
+
+  /// Demo builds (no backend): the sign-in is simulated.
+  String get demoSignInNote =>
+      _t('Demo build: sign-in is simulated, no real account is used.', 'डेमो: साइन-इन नकली है, कोई असली अकाउंट नहीं।');
+
+  /// Profile subtitle when no e-mail can be shown ("Signed in with Apple").
+  String signedInWith(String provider) => _t('Signed in with $provider', '$provider से साइन इन');
   String get termsPrefix => _t('By continuing you agree to our ', 'आगे बढ़कर आप हमारी ');
   String get terms => _t('Terms', 'शर्तों');
   String get and => _t(' and ', ' और ');

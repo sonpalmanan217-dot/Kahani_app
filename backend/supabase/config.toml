@@ -15,6 +15,33 @@ sql_paths = ["./seed.sql"]
 [auth]
 # The app signs every device in anonymously so each viewer has a user id.
 enable_anonymous_sign_ins = true
+# Google / Apple sign-in links the provider identity to that anonymous user
+# (POST /auth/v1/token?grant_type=id_token with link_identity=true and the
+# anonymous user's access token), so the viewer keeps the same id, unlocks and
+# purchases. Dashboard: Authentication › Sign In / Providers › "Allow manual linking".
+enable_manual_linking = true
+
+# Native sign-in: the app sends the provider's ID token (id_token grant); no
+# redirect URLs are involved. Values come from backend/supabase/.env (never commit it):
+#   GOOGLE_CLIENT_IDS   = <WEB client id>,<iOS client id>   (Web first; comma-separated)
+#   GOOGLE_CLIENT_SECRET= the WEB client's secret
+#   APPLE_CLIENT_IDS    = com.kahani.kahani[,<Services ID>] (the iOS bundle id is the
+#                         audience of native Apple tokens)
+#   APPLE_SECRET        = the Sign in with Apple client-secret JWT (only needed for the
+#                         web flow; native iOS works without it)
+# Nonces: the app always sends one (raw to Supabase, SHA-256 to Google/Apple), so the
+# nonce check stays ON.
+[auth.external.google]
+enabled = true
+client_id = "env(GOOGLE_CLIENT_IDS)"
+secret = "env(GOOGLE_CLIENT_SECRET)"
+skip_nonce_check = false
+
+[auth.external.apple]
+enabled = true
+client_id = "env(APPLE_CLIENT_IDS)"
+secret = "env(APPLE_SECRET)"
+skip_nonce_check = false
 
 # verify_jwt = false everywhere: each function checks the caller itself
 # (user token via Supabase Auth, the service role key, a webhook secret or Google's

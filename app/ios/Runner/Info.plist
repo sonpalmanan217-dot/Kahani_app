@@ -75,6 +75,9 @@
 	     Set your ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY there before release. -->
 	<key>GADApplicationIdentifier</key>
 	<string>$(ADMOB_APP_ID)</string>
+	<!-- Google Sign-In: values come from ios/Flutter/Google.xcconfig (placeholders until set). -->
+	<key>GIDClientID</key>
+	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -83,6 +86,16 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>kahani</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.kahani.google-sign-in</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
 			</array>
 		</dict>
 	</array>
