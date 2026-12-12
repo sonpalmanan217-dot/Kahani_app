@@ -21,20 +21,33 @@ class ReelCodePrompt extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
+    final light = c.isLight;
     return Semantics(
       button: true,
       label: '${s.cameFromInstagram} ${s.enterReelCode}',
       excludeSemantics: true,
       child: Pressable(
         scale: 0.98,
+        strongHaptic: true,
         onTap: () => openReelCode(context),
         child: Container(
-          constraints: const BoxConstraints(minHeight: KSize.tapTarget + 8),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(KRadius.md)),
+          constraints: const BoxConstraints(minHeight: 56),
+          padding: const EdgeInsets.fromLTRB(10, 8, 12, 8),
+          decoration: BoxDecoration(
+            color: light ? c.surfaceRaised : c.surface,
+            borderRadius: BorderRadius.circular(KRadius.lg),
+            border: light ? null : Border.all(color: c.border),
+            boxShadow: light ? KShadows.soft : null,
+          ),
           child: Row(
             children: [
-              Icon(Icons.qr_code_2_rounded, size: 24, color: c.primary),
+              Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(10)),
+                child: BrandLogo(ShareBrand.instagram, size: 18, color: c.primary),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -45,19 +58,22 @@ class ReelCodePrompt extends StatelessWidget {
                       s.cameFromInstagram,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: KText.bodyStrong.copyWith(color: c.ink),
+                      style: KText.forText(
+                        KText.bodyStrong.copyWith(height: 20 / 15, color: c.ink),
+                        s.cameFromInstagram,
+                      ),
                     ),
                     Text(
                       s.enterReelCode,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: KText.caption.copyWith(color: c.inkMuted),
+                      style: KText.forText(KText.caption.copyWith(color: c.inkMuted), s.enterReelCode),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              Icon(Icons.chevron_right_rounded, size: 22, color: c.primary),
+              const CodeTicket('K482'),
             ],
           ),
         ),
@@ -151,7 +167,7 @@ class _ReelCodeSheetState extends State<_ReelCodeSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(s.enterReelCode, style: KText.title.copyWith(color: c.ink)),
+          Text(s.enterReelCode, style: KText.forText(KText.title.copyWith(color: c.ink), s.enterReelCode)),
           const SizedBox(height: KSpace.s1),
           Text(s.reelCodeSub, style: KText.body.copyWith(color: c.inkMuted)),
           const SizedBox(height: KSpace.s4),
@@ -161,8 +177,8 @@ class _ReelCodeSheetState extends State<_ReelCodeSheet> {
             height: KSize.searchHeight,
             padding: const EdgeInsets.symmetric(horizontal: 14),
             decoration: BoxDecoration(
-              color: focused ? c.bg : c.surface,
-              borderRadius: BorderRadius.circular(KRadius.md),
+              color: focused ? (c.isLight ? c.surfaceRaised : c.bg) : c.surface,
+              borderRadius: BorderRadius.circular(KRadius.lg),
               border: Border.all(color: error != null ? c.danger : (focused ? c.primary : c.surface), width: 1.5),
             ),
             alignment: Alignment.centerLeft,
@@ -208,7 +224,7 @@ class _ReelCodeSheetState extends State<_ReelCodeSheet> {
                   ),
           ),
           const SizedBox(height: KSpace.s5),
-          KButton(label: s.openStory, busy: _busy, onTap: _submit),
+          KButton(label: s.openStory, height: KSize.ctaHeight, busy: _busy, onTap: _submit),
         ],
       ),
     );
