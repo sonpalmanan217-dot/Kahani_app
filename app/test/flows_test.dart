@@ -87,7 +87,7 @@ void main() {
     expect(find.text(s.todaysPick), findsOneWidget);
     expect(find.text(s.forYou), findsOneWidget);
     expect(find.text(s.fromInstagramRow), findsOneWidget);
-    expect(find.text(s.codeLabel('K482')), findsWidgets);
+    expect(find.text('K482'), findsWidgets); // the Part-2 cards' code tickets
 
     await tester.scrollUntilVisible(find.text(s.continueWatching), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text(s.continueWatching), findsOneWidget);

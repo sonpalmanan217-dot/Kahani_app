@@ -12,12 +12,12 @@ import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
 
-/// Strings not in `lib/l10n/strings.dart` yet (en + hi).
-/// Screen 13 · Explore / Search.
+/// Screen 13 · Explore / Search (follows the theme: paper by default).
 ///
-/// Live results (150 ms debounce), an APP CODE MATCH card when the query is
-/// an app code ("K482", "k 482", "482"), trending searches, recent searches
-/// and a Browse genres grid that filters by genre.
+/// Live results (150 ms debounce), an APP CODE MATCH ticket when the query
+/// is an app code ("K482", "k 482", "482": the field's code ticket turns
+/// saffron and the ticket-shaped match card slides up), trending searches,
+/// recent searches and a Browse genres grid that filters by genre.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, this.initialQuery, this.genreId});
 
@@ -43,6 +43,9 @@ class _SearchScreenState extends State<SearchScreen> {
   late String? _genreId = widget.genreId;
   List<String> _recent = const [];
   late final UserPrefs _prefs = context.read<UserPrefs>();
+
+  /// The last code that got the "code accepted" haptic (once per code).
+  String? _hapticCode;
 
   @override
   void initState() {
@@ -142,6 +145,12 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
 
+    final matched = code != null && result.codeMatch != null ? code : null;
+    if (matched != null && matched != _hapticCode) {
+      _hapticCode = matched;
+      WidgetsBinding.instance.addPostFrameCallback((_) => KHaptics.light());
+    }
+
     final String mode;
     final List<Widget> children;
     if (code != null) {
@@ -161,50 +170,59 @@ class _SearchScreenState extends State<SearchScreen> {
     return Scaffold(
       backgroundColor: c.bg,
       resizeToAvoidBottomInset: true,
-      body: SafeArea(
-        bottom: false,
-        // Tablets / foldables: a centred phone-width column.
-        child: KContentWidth(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(KSpace.gutter, 8, KSpace.gutter, 0),
-                child: _SearchBar(
-                  controller: _text,
-                  focus: _focus,
-                  onChanged: _onChanged,
-                  onSubmitted: (v) {
-                    _setQuery(v);
-                    AppNav.openByCode(context, v);
-                  },
-                  onClear: _clear,
-                ),
-              ),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: KMotion.base,
-                  switchInCurve: KMotion.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  layoutBuilder: (current, previous) =>
-                      Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-                  child: ListView(
-                    key: ValueKey(mode),
-                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                    padding: EdgeInsets.fromLTRB(
-                      KSpace.gutter,
-                      18,
-                      KSpace.gutter,
-                      24 + MediaQuery.paddingOf(context).bottom,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: SafeArea(
+              bottom: false,
+              // Tablets / foldables: a centred phone-width column.
+              child: KContentWidth(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(KSpace.gutter, 8, KSpace.gutter, 0),
+                      child: _SearchBar(
+                        controller: _text,
+                        focus: _focus,
+                        matchedCode: matched,
+                        onChanged: _onChanged,
+                        onSubmitted: (v) {
+                          _setQuery(v);
+                          AppNav.openByCode(context, v);
+                        },
+                        onClear: _clear,
+                      ),
                     ),
-                    children: children,
-                  ),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: KMotion.base,
+                        switchInCurve: KMotion.easeOut,
+                        switchOutCurve: Curves.easeIn,
+                        layoutBuilder: (current, previous) =>
+                            Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                        child: ListView(
+                          key: ValueKey(mode),
+                          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                          padding: EdgeInsets.fromLTRB(
+                            KSpace.gutter,
+                            18,
+                            KSpace.gutter,
+                            24 + MediaQuery.paddingOf(context).bottom,
+                          ),
+                          children: children,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
-        ),
+          // Paper grain (skipped on dark).
+          const Positioned.fill(child: KGrain()),
+        ],
       ),
     );
   }
@@ -215,26 +233,31 @@ class _SearchScreenState extends State<SearchScreen> {
     final s = S.of(context);
     final c = context.colors;
     return [
-      // The kicker only claims a match when there is one.
-      if (match != null) ...[_Kicker(s.appCodeMatch), const SizedBox(height: 8)],
       if (match != null)
-        // Someone who typed a code wants to watch now: the whole card plays.
-        _CodeMatchCard(
-          episode: match,
-          onPlay: () {
-            _rememberCurrent();
-            Analytics.I.searchCodeUsed();
-            AppNav.openPlayer(context, match.id);
-          },
+        // Someone who typed a code wants to watch now: the whole ticket plays.
+        // It slides up 16 -> 0 with a fade each time a new code matches.
+        StaggerIn(
+          key: ValueKey('match-$code'),
+          index: 0,
+          duration: const Duration(milliseconds: 240),
+          child: _CodeMatchCard(
+            episode: match,
+            onPlay: () {
+              _rememberCurrent();
+              Analytics.I.searchCodeUsed();
+              AppNav.openPlayer(context, match.id);
+            },
+          ),
         )
       else
-        _Message(icon: Icons.tag_rounded, text: s.codeNotFound(code)),
-      const SizedBox(height: 8),
-      Text(
-        s.codeHelp,
-        style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
-      ),
-      const SizedBox(height: 18),
+        // Not found: the message shakes once per code (no haptic).
+        ShakeX(
+          trigger: code,
+          child: _Message(icon: Icons.confirmation_number_outlined, text: s.codeNotFound(code)),
+        ),
+      const SizedBox(height: 10),
+      Text(s.codeHelp, style: KText.caption.copyWith(color: c.inkMuted)),
+      const SizedBox(height: 20),
       ..._trendingAndGenres(context),
     ];
   }
@@ -251,15 +274,21 @@ class _SearchScreenState extends State<SearchScreen> {
         const SizedBox(height: 12),
       ],
       if (r.isEmpty) ...[
-        _Message(icon: Icons.search_off_rounded, text: s.noResults(_query)),
-        const SizedBox(height: 18),
+        KEmptyState(
+          icon: Icons.search_off_rounded,
+          illustration: const KahaniLogo(height: 48),
+          message: s.noResults(_query),
+          padding: const EdgeInsets.symmetric(vertical: KSpace.s4),
+        ),
+        const SizedBox(height: 8),
         ..._trendingAndGenres(context),
       ] else ...[
         if (r.series.isNotEmpty) ...[
           _SectionTitle(s.seriesHeader),
           const SizedBox(height: 4),
-          for (final x in r.series)
+          for (final (i, x) in r.series.indexed)
             _ResultRow(
+              stagger: _staggerKey(i),
               image: x.poster,
               seed: x.id,
               title: x.titleFor(s.lang),
@@ -279,11 +308,14 @@ class _SearchScreenState extends State<SearchScreen> {
         if (r.episodes.isNotEmpty) ...[
           _SectionTitle(s.episodes),
           const SizedBox(height: 4),
-          for (final e in r.episodes) _episodeRow(context, e),
+          for (final (i, e) in r.episodes.indexed) _episodeRow(context, e, stagger: _staggerKey(r.series.length + i)),
         ],
       ],
     ];
   }
+
+  /// First 8 result rows rise in (30 ms apart), re-keyed per query.
+  Key? _staggerKey(int i) => i < KMotion.staggerMaxItems ? ValueKey('$_query#$i') : null;
 
   List<Widget> _genreContent(BuildContext context, Genre genre) {
     final s = S.of(context);
@@ -296,12 +328,7 @@ class _SearchScreenState extends State<SearchScreen> {
       Row(
         children: [
           Expanded(
-            child: Text(
-              genre.titleFor(s.lang),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: KText.title.copyWith(color: c.ink),
-            ),
+            child: KDisplayText(genre.titleFor(s.lang), maxLines: 1, style: KText.section.copyWith(color: c.ink)),
           ),
           const SizedBox(width: 8),
           _GenreFilterChip(genre: genre, onClear: () => _pickGenre(null)),
@@ -340,26 +367,13 @@ class _SearchScreenState extends State<SearchScreen> {
     final c = context.colors;
     return [
       if (_recent.isNotEmpty) ...[
-        Row(
-          children: [
-            Expanded(child: _SectionTitle(s.recentSearches)),
-            Pressable(
-              onTap: _clearRecent,
-              semanticLabel: s.clear,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: KSize.tapTarget, minWidth: KSize.tapTarget),
-                child: Center(
-                  child: Text(
-                    s.clear,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
-                  ),
-                ),
-              ),
-            ),
-          ],
+        SectionHeader(
+          title: s.recentSearches,
+          actionLabel: s.clear,
+          onAction: _clearRecent,
+          padding: EdgeInsets.zero,
+          gap: 10 - 6,
         ),
-        // KChip pads its 36 high pill to 48 (6 above and below): subtract it.
-        const SizedBox(height: 10 - 6),
         Wrap(
           spacing: 8,
           runSpacing: 0,
@@ -372,11 +386,8 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         const SizedBox(height: 18 - 6),
       ],
-      Text(
-        s.codeHelp,
-        style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
-      ),
-      const SizedBox(height: 18),
+      Text(s.codeHelp, style: KText.caption.copyWith(color: c.inkMuted)),
+      const SizedBox(height: 20),
       ..._trendingAndGenres(context),
     ];
   }
@@ -385,10 +396,9 @@ class _SearchScreenState extends State<SearchScreen> {
     final s = S.of(context);
     final genres = context.read<Catalog>().genres;
     return [
-      _SectionTitle(s.trendingSearches),
       // KChip pads its 36 high pill to 48 (6 above and below): subtract it so
       // both sections keep the same heading-to-content spacing.
-      const SizedBox(height: 10 - 6),
+      _SectionTitle(s.trendingSearches, gap: 10 - 6),
       Wrap(
         spacing: 8,
         // KChip already pads its 36 high pill to a 48 dp hit area (12 visible gap).
@@ -401,42 +411,43 @@ class _SearchScreenState extends State<SearchScreen> {
         ],
       ),
       if (genres.isNotEmpty) ...[
-        const SizedBox(height: 18 - 6),
+        const SizedBox(height: 22 - 6),
         _SectionTitle(s.browseGenres),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         GridView.builder(
           shrinkWrap: true,
           primary: false,
           physics: const NeverScrollableScrollPhysics(),
           padding: EdgeInsets.zero,
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 3,
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
+            crossAxisCount: 2,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
             mainAxisExtent: 120,
           ),
           itemCount: genres.length,
-          itemBuilder: (context, i) => _GenreTile(genre: genres[i], onTap: () => _pickGenre(genres[i].id)),
+          itemBuilder: (context, i) => StaggerIn(
+            index: i,
+            onceKey: 'search-genres',
+            child: _GenreTile(genre: genres[i], onTap: () => _pickGenre(genres[i].id)),
+          ),
         ),
       ],
     ];
   }
 
-  Widget _episodeRow(BuildContext context, Episode e, {bool remember = true}) {
+  Widget _episodeRow(BuildContext context, Episode e, {bool remember = true, Key? stagger}) {
     final s = S.of(context);
     final catalog = context.read<Catalog>();
     final series = catalog.seriesOf(e);
     final part = e.partLabelFor(s.lang);
     return _ResultRow(
+      stagger: stagger,
       image: e.poster,
       seed: e.id,
       title: s.titleWithPart(e.titleFor(s.lang), part),
-      subtitle: s.dotJoin([
-        series?.titleFor(s.lang) ?? '',
-        s.epShort(e.episodeNumber),
-        formatDuration(e.duration),
-        if (e.hasCode) e.appCode,
-      ]),
+      subtitle: s.dotJoin([series?.titleFor(s.lang) ?? '', s.epShort(e.episodeNumber), formatDuration(e.duration)]),
+      code: e.hasCode ? e.appCode : null,
       heroTag: HeroTags.episode(e.id),
       onTap: () {
         if (remember) _rememberCurrent();
@@ -457,6 +468,7 @@ class _SearchBar extends StatelessWidget {
     required this.onChanged,
     required this.onSubmitted,
     required this.onClear,
+    this.matchedCode,
   });
 
   final TextEditingController controller;
@@ -465,12 +477,34 @@ class _SearchBar extends StatelessWidget {
   final ValueChanged<String> onSubmitted;
   final VoidCallback onClear;
 
+  /// The query is a known app code: its ticket turns saffron.
+  final String? matchedCode;
+
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
+    final light = c.isLight;
     final focused = focus.hasFocus;
     final hasText = controller.text.isNotEmpty;
+    final active = focused || hasText;
+    final Widget trailing;
+    if (hasText) {
+      trailing = Row(
+        key: const ValueKey('text'),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (matchedCode != null) CodeTicket(matchedCode!, matched: true),
+          KIconButton(icon: Icons.close_rounded, iconSize: 20, size: 40, semanticLabel: s.clear, onTap: onClear),
+        ],
+      );
+    } else {
+      trailing = const Padding(
+        key: ValueKey('ticket'),
+        padding: EdgeInsets.only(right: 4),
+        child: ExcludeSemantics(child: CodeTicket('K482', size: CodeTicketSize.medium)),
+      );
+    }
     return Row(
       children: [
         KIconButton(
@@ -492,9 +526,13 @@ class _SearchBar extends StatelessWidget {
               height: KSize.searchHeight,
               padding: const EdgeInsets.only(left: 14, right: 4),
               decoration: BoxDecoration(
-                color: focused || hasText ? c.bg : c.surface,
-                borderRadius: BorderRadius.circular(KRadius.md),
-                border: Border.all(color: focused || hasText ? c.primary : c.surface, width: 1.5),
+                color: light ? c.surfaceRaised : (active ? c.bg : c.surface),
+                borderRadius: BorderRadius.circular(KRadius.xl),
+                border: Border.all(
+                  color: active ? c.primary : (light ? c.surfaceRaised : c.border),
+                  width: active ? 1.5 : 1,
+                ),
+                boxShadow: light ? KShadows.soft : null,
               ),
               child: Row(
                 children: [
@@ -521,23 +559,11 @@ class _SearchBar extends StatelessWidget {
                         focusedBorder: InputBorder.none,
                         hintText: s.searchFieldHint,
                         hintMaxLines: 1,
-                        hintStyle: KText.body.copyWith(fontSize: 16, color: c.inkMuted),
+                        hintStyle: KText.body.copyWith(color: c.inkMuted),
                       ),
                     ),
                   ),
-                  AnimatedSwitcher(
-                    duration: KMotion.fast,
-                    child: hasText
-                        ? KIconButton(
-                            key: const ValueKey('clear'),
-                            icon: Icons.close_rounded,
-                            iconSize: 20,
-                            size: 40,
-                            semanticLabel: s.clear,
-                            onTap: onClear,
-                          )
-                        : const SizedBox(key: ValueKey('none'), width: 10),
-                  ),
+                  AnimatedSwitcher(duration: KMotion.fast, child: trailing),
                 ],
               ),
             ),
@@ -548,37 +574,19 @@ class _SearchBar extends StatelessWidget {
   }
 }
 
-/// "APP CODE MATCH" — 12/600 muted, letter-spaced.
-class _Kicker extends StatelessWidget {
-  const _Kicker(this.text);
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Text(
-    text,
-    style: KText.caption.copyWith(
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0.72,
-      color: context.colors.inkMuted,
-    ),
-  );
-}
-
-/// 15/600 section title ("Trending searches", "Browse genres").
+/// Section heading on paper (Rozha, via [SectionHeader]).
 class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.text);
+  const _SectionTitle(this.text, {this.gap = 4});
   final String text;
+  final double gap;
 
   @override
-  Widget build(BuildContext context) => Text(
-    text,
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
-    style: KText.bodyStrong.copyWith(color: context.colors.ink),
-  );
+  Widget build(BuildContext context) => SectionHeader(title: text, padding: EdgeInsets.zero, gap: gap);
 }
 
+/// THE code-accepted ticket: a ticket-shaped card (notched sides, 1.5 dp
+/// saffron rim) with the poster, "APP CODE MATCH", the part title, meta and
+/// the gradient Play pill. The whole card plays.
 class _CodeMatchCard extends StatelessWidget {
   const _CodeMatchCard({required this.episode, required this.onPlay});
 
@@ -589,92 +597,91 @@ class _CodeMatchCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
+    final light = c.isLight;
     final catalog = context.read<Catalog>();
     final series = catalog.seriesOf(episode);
     final part = episode.partLabelFor(s.lang);
     final title = s.titleWithPart(episode.titleFor(s.lang), part);
-    final meta = s.dotJoin([series?.titleFor(s.lang) ?? '', formatDuration(episode.duration)]);
+    final meta = [series?.titleFor(s.lang) ?? '', formatDuration(episode.duration)];
     return Pressable(
       scale: 0.98,
       onTap: onPlay,
-      semanticLabel: s.dotJoin([s.play, title, meta]),
+      strongHaptic: true,
+      semanticLabel: s.dotJoin([s.appCodeMatch, s.play, title, ...meta]),
       // The label already carries title and meta; don't read them twice.
       child: ExcludeSemantics(
         child: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: c.primary, width: 1.5),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: ShapeDecoration(
+            color: light ? c.surfaceRaised : c.surface,
+            shape: TicketBorder(radius: 16, notch: 7, side: BorderSide(color: c.primary, width: 1.5)),
+            shadows: light ? KShadows.soft : null,
           ),
           child: Row(
             children: [
               SizedBox(
-                width: 76,
-                height: 112,
+                width: 72,
+                height: 128,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Hero(
-                        tag: HeroTags.episode(episode.id),
-                        transitionOnUserGestures: true,
-                        child: KImage(episode.poster, seed: episode.id, cacheWidth: 240),
-                      ),
-                      if (part.isNotEmpty)
-                        Positioned(
-                          left: 6,
-                          top: 6,
-                          right: 6,
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            child: KBadge(part, tone: KBadgeTone.primary, uppercase: true),
-                          ),
-                        ),
-                    ],
+                  child: Hero(
+                    tag: HeroTags.episode(episode.id),
+                    transitionOnUserGestures: true,
+                    child: KImage(episode.poster, seed: episode.id, cacheWidth: KImage.cacheWidthFor(context, 72)),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
+                      s.appCodeMatch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.kickerSmall.copyWith(color: c.primary),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
                       title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: KText.bodyStrong.copyWith(fontSize: 16, color: c.ink),
+                      style: KText.forText(KText.heading.copyWith(color: c.ink), title),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      meta,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                    ),
+                    KStarLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
                     if (series?.appOnly ?? false) ...[
                       const SizedBox(height: 6),
                       KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
                     ],
                     const SizedBox(height: 10),
-                    // Visual affordance only: the whole card (a 132 dp target) plays.
-                    Container(
-                      height: 40,
-                      padding: const EdgeInsets.only(left: 10, right: 16),
-                      decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(KRadius.sm)),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.play_arrow_rounded, size: 20, color: c.onPrimary),
-                          const SizedBox(width: 6),
-                          Text(
-                            s.play,
-                            style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onPrimary),
-                          ),
-                        ],
+                    // Visual affordance: the whole card (a 150 dp target) plays.
+                    IgnorePointer(
+                      child: Container(
+                        height: 44,
+                        padding: const EdgeInsets.only(left: 12, right: 18),
+                        decoration: BoxDecoration(
+                          gradient: KGradients.play,
+                          borderRadius: BorderRadius.circular(KRadius.full),
+                          boxShadow: light ? KShadows.play : null,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.play_arrow_rounded, size: 22, color: KAccent.onPlay),
+                            const SizedBox(width: 6),
+                            Text(
+                              s.play,
+                              style: KText.caption.copyWith(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: KAccent.onPlay,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -688,6 +695,7 @@ class _CodeMatchCard extends StatelessWidget {
   }
 }
 
+/// 2-column genre tile: art under a bottom scrim, the name in white.
 class _GenreTile extends StatelessWidget {
   const _GenreTile({required this.genre, required this.onTap});
 
@@ -698,30 +706,35 @@ class _GenreTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final title = genre.titleFor(s.lang);
-    final cacheW = (140 * MediaQuery.devicePixelRatioOf(context)).round();
+    final width = (MediaQuery.sizeOf(context).width.clamp(0.0, KContentWidth.maxWidth) - 2 * KSpace.gutter - 12) / 2;
     return Pressable(
-      scale: 0.96,
+      scale: KMotion.cardPressScale,
       onTap: onTap,
       semanticLabel: title,
       child: RepaintBoundary(
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(KRadius.md),
+          borderRadius: BorderRadius.circular(KRadius.poster),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              KImage(genre.art, seed: genre.id, alignment: const Alignment(0, 0.4), cacheWidth: cacheW),
+              KImage(
+                genre.art,
+                seed: genre.id,
+                alignment: const Alignment(0, 0.4),
+                cacheWidth: KImage.cacheWidthFor(context, width),
+              ),
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
                 child: Container(
                   decoration: const BoxDecoration(gradient: KScrim.bottom),
-                  padding: const EdgeInsets.fromLTRB(8, 28, 8, 6),
+                  padding: const EdgeInsets.fromLTRB(12, 32, 12, 10),
                   child: Text(
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: Colors.white),
+                    style: KText.forText(KText.heading.copyWith(color: Colors.white), title),
                   ),
                 ),
               ),
@@ -750,7 +763,7 @@ class _GenreFilterChip extends StatelessWidget {
         // 36 high pill in a 48 dp hit area.
         margin: const EdgeInsets.symmetric(vertical: (KSize.tapTarget - KSize.chipHeight) / 2),
         height: KSize.chipHeight,
-        padding: const EdgeInsets.only(left: 14, right: 10),
+        padding: const EdgeInsets.only(left: 16, right: 12),
         decoration: BoxDecoration(color: c.ink, borderRadius: BorderRadius.circular(KRadius.full)),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -760,7 +773,7 @@ class _GenreFilterChip extends StatelessWidget {
                 genre.titleFor(s.lang),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.bg),
+                style: KText.caption.copyWith(fontSize: 14, fontWeight: FontWeight.w600, color: c.bg),
               ),
             ),
             const SizedBox(width: 6),
@@ -772,6 +785,9 @@ class _GenreFilterChip extends StatelessWidget {
   }
 }
 
+/// Result row: 56x80 poster, title, "Series ✦ Ep 3 ✦ 1:48" and, for a part
+/// with a reel code, its code ticket. [stagger] (first 8 rows) makes it
+/// rise in, re-keyed per query.
 class _ResultRow extends StatelessWidget {
   const _ResultRow({
     required this.image,
@@ -780,34 +796,41 @@ class _ResultRow extends StatelessWidget {
     required this.subtitle,
     required this.onTap,
     this.heroTag,
+    this.code,
+    this.stagger,
   });
 
   final String image;
   final String seed;
   final String title;
+
+  /// Parts joined by " · " (shown with ✦).
   final String subtitle;
   final VoidCallback onTap;
   final Object? heroTag;
+  final String? code;
+  final Key? stagger;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    Widget art = KImage(image, seed: seed, cacheWidth: 160);
+    Widget art = KImage(image, seed: seed, cacheWidth: KImage.cacheWidthFor(context, 56));
     if (heroTag != null) art = Hero(tag: heroTag!, transitionOnUserGestures: true, child: art);
-    return Pressable(
+    final parts = subtitle.split(' · ');
+    Widget row = Pressable(
       scale: 0.98,
       onTap: onTap,
-      semanticLabel: title,
+      semanticLabel: [title, subtitle, ?code].join(', '),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
             SizedBox(
-              width: 52,
-              height: 72,
-              child: ClipRRect(borderRadius: BorderRadius.circular(10), child: art),
+              width: 56,
+              height: 80,
+              child: ClipRRect(borderRadius: BorderRadius.circular(12), child: art),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -817,21 +840,29 @@ class _ResultRow extends StatelessWidget {
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(color: c.ink),
+                    style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
                   ),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                  ),
+                  const SizedBox(height: 2),
+                  KStarLine(parts, style: KText.caption.copyWith(color: c.inkMuted)),
                 ],
               ),
             ),
+            if (code != null) ...[const SizedBox(width: 10), CodeTicket(code!)],
           ],
         ),
       ),
     );
+    if (stagger != null) {
+      final i = (stagger as ValueKey<String>).value.split('#').last;
+      row = StaggerIn(
+        key: stagger,
+        index: int.tryParse(i) ?? 0,
+        rise: 12,
+        step: const Duration(milliseconds: 30),
+        child: row,
+      );
+    }
+    return row;
   }
 }
 
@@ -845,14 +876,18 @@ class _Message extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(16)),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: c.isLight ? c.surfaceRaised : c.surface,
+        borderRadius: BorderRadius.circular(KRadius.lg),
+        border: Border.all(color: c.border),
+      ),
       child: Row(
         children: [
           Icon(icon, size: 22, color: c.inkMuted),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(text, style: KText.body.copyWith(color: c.ink)),
+            child: Text(text, style: KText.forText(KText.body.copyWith(color: c.ink), text)),
           ),
         ],
       ),
