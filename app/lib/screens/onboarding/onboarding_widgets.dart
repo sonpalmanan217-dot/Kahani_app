@@ -1,5 +1,5 @@
-// Private building blocks shared by the four onboarding screens
-// (Splash, Language, Interests, Login). Only used inside lib/screens/onboarding.
+// Private building blocks shared by the onboarding screens
+// (Splash, Interests, Login). Only used inside lib/screens/onboarding.
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -17,6 +17,7 @@ class OnboardingPage extends StatelessWidget {
     super.key,
     required this.children,
     this.footer,
+    this.stickyFooter = false,
     this.designTop = 52,
     this.designBottom = 36,
     this.gap = 20,
@@ -25,9 +26,13 @@ class OnboardingPage extends StatelessWidget {
   /// Top content, stacked with [gap] between items.
   final List<Widget> children;
 
-  /// Pinned to the bottom of the viewport (scrolls with content when the
-  /// keyboard is up or text is large).
+  /// Pushed to the bottom of the viewport. Scrolls with the content (so the
+  /// keyboard can push it) unless [stickyFooter] is true.
   final Widget? footer;
+
+  /// Pins [footer] below the scroll view so it is always visible (small
+  /// phones, large text). A hairline fades in while content runs under it.
+  final bool stickyFooter;
 
   /// Top padding in the 390x844 design, measured from the screen top.
   final double designTop;
@@ -41,33 +46,105 @@ class OnboardingPage extends StatelessWidget {
     final top = math.max(designTop, pad.top + 8);
     final bottom = math.max(designBottom, pad.bottom + 16);
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final list = SliverList.list(
+      children: [
+        for (var i = 0; i < children.length; i++) ...[if (i > 0) SizedBox(height: gap), children[i]],
+      ],
+    );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
         statusBarColor: Colors.transparent,
         systemNavigationBarColor: c.bg,
       ),
-      child: Scaffold(
-        backgroundColor: c.bg,
-        body: CustomScrollView(
-          physics: const ClampingScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: [
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0),
-              sliver: SliverList.list(
-                children: [
-                  for (var i = 0; i < children.length; i++) ...[if (i > 0) SizedBox(height: gap), children[i]],
+      child: stickyFooter && footer != null
+          ? _StickyFooterPage(top: top, bottom: math.max(24, pad.bottom + 12), gap: gap, list: list, footer: footer!)
+          : Scaffold(
+              backgroundColor: c.bg,
+              body: CustomScrollView(
+                physics: const ClampingScrollPhysics(),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverPadding(padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0), sliver: list),
+                  if (footer != null)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
+                        child: Align(alignment: Alignment.bottomCenter, child: footer),
+                      ),
+                    ),
                 ],
               ),
             ),
-            if (footer != null)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
-                  child: Align(alignment: Alignment.bottomCenter, child: footer),
-                ),
+    );
+  }
+}
+
+/// Scroll body with the footer pinned in the Scaffold's bottom slot.
+class _StickyFooterPage extends StatefulWidget {
+  const _StickyFooterPage({
+    required this.top,
+    required this.bottom,
+    required this.gap,
+    required this.list,
+    required this.footer,
+  });
+
+  final double top;
+  final double bottom;
+  final double gap;
+  final Widget list;
+  final Widget footer;
+
+  @override
+  State<_StickyFooterPage> createState() => _StickyFooterPageState();
+}
+
+class _StickyFooterPageState extends State<_StickyFooterPage> {
+  /// True while content runs under the footer (more below the viewport).
+  final _under = ValueNotifier<bool>(false);
+
+  bool _onMetrics(ScrollMetrics m) {
+    _under.value = m.extentAfter > 0.5;
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _under.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Scaffold(
+      backgroundColor: c.bg,
+      body: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
+          child: CustomScrollView(
+            physics: const ClampingScrollPhysics(),
+            slivers: [SliverPadding(padding: EdgeInsets.fromLTRB(20, widget.top, 20, widget.gap), sliver: widget.list)],
+          ),
+        ),
+      ),
+      bottomNavigationBar: ColoredBox(
+        color: c.bg,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: _under,
+              builder: (_, under, _) => AnimatedOpacity(
+                duration: KMotion.fast,
+                opacity: under ? 1 : 0,
+                child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
               ),
+            ),
+            Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, widget.bottom), child: widget.footer),
           ],
         ),
       ),
@@ -75,7 +152,8 @@ class OnboardingPage extends StatelessWidget {
   }
 }
 
-/// "STEP 1 OF 3" + title + subtitle.
+/// "STEP 1 OF 2" + title + subtitle. An optional [trailing] widget (e.g.
+/// Skip) sits on the step label's line, right-aligned.
 class StepHeader extends StatelessWidget {
   const StepHeader({
     super.key,
@@ -85,6 +163,7 @@ class StepHeader extends StatelessWidget {
     required this.subtitle,
     this.titleSize = 26,
     this.titleHeight = 36,
+    this.trailing,
   });
 
   /// Null hides the step label (Login opened from Profile).
@@ -94,16 +173,15 @@ class StepHeader extends StatelessWidget {
   final String subtitle;
   final double titleSize;
   final double titleHeight;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = S.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (step != null) ...[
-          Semantics(
+    final label = step == null
+        ? null
+        : Semantics(
             label: s.stepOf(step!, total),
             child: ExcludeSemantics(
               child: Text(
@@ -113,7 +191,20 @@ class StepHeader extends StatelessWidget {
                 style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary, letterSpacing: 0.78),
               ),
             ),
-          ),
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (trailing != null)
+          Row(
+            children: [
+              Expanded(child: label ?? const SizedBox.shrink()),
+              const SizedBox(width: 12),
+              trailing!,
+            ],
+          )
+        else if (label != null) ...[
+          label,
           const SizedBox(height: 6),
         ],
         Semantics(
@@ -130,6 +221,42 @@ class StepHeader extends StatelessWidget {
   }
 }
 
+/// Muted text action ("Skip", "Later") with at least a 48x48 hit area. The
+/// label stays flush with the right page gutter; the extra target extends
+/// left and above/below it.
+class OnboardingTextAction extends StatelessWidget {
+  const OnboardingTextAction({super.key, required this.label, this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Pressable(
+      onTap: onTap,
+      semanticLabel: label,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
+        child: Padding(
+          padding: const EdgeInsets.only(left: 16),
+          child: Align(
+            alignment: Alignment.centerRight,
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: KText.bodyStrong.copyWith(color: c.inkMuted),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Back circle (44, surface) on the left and a muted text action on the right.
 class OnboardingTopBar extends StatelessWidget {
   const OnboardingTopBar({super.key, this.onBack, this.actionLabel, this.onAction});
@@ -140,10 +267,9 @@ class OnboardingTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
     final s = S.of(context);
-    return SizedBox(
-      height: KSize.tapTarget,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: KSize.tapTarget),
       child: Row(
         children: [
           if (onBack != null)
@@ -159,19 +285,7 @@ class OnboardingTopBar extends StatelessWidget {
             Expanded(
               child: Align(
                 alignment: Alignment.centerRight,
-                child: Pressable(
-                  onTap: onAction,
-                  semanticLabel: actionLabel,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-                    child: Text(
-                      actionLabel!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.bodyStrong.copyWith(color: c.inkMuted),
-                    ),
-                  ),
-                ),
+                child: OnboardingTextAction(label: actionLabel!, onTap: onAction),
               ),
             ),
         ],
@@ -181,7 +295,8 @@ class OnboardingTopBar extends StatelessWidget {
 }
 
 /// 52-high saffron CTA with a 16/600 label (onboarding design size) that
-/// cross-fades when the label changes. Disabled = 45% opacity, no taps.
+/// cross-fades when the label changes. Disabled = neutral surface with a
+/// muted label (clearly "not yet", still legible), no taps; busy = 70%.
 class OnboardingCta extends StatelessWidget {
   const OnboardingCta({super.key, required this.label, this.onTap, this.busy = false});
 
@@ -192,7 +307,8 @@ class OnboardingCta extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final enabled = onTap != null && !busy;
+    final active = onTap != null;
+    final enabled = active && !busy;
     return Semantics(
       button: true,
       enabled: enabled,
@@ -202,22 +318,30 @@ class OnboardingCta extends StatelessWidget {
         onTap: enabled ? onTap : null,
         child: AnimatedOpacity(
           duration: KMotion.base,
-          opacity: onTap == null ? 0.45 : (busy ? 0.7 : 1),
-          child: Container(
-            height: KSize.buttonHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(KRadius.md)),
+          opacity: busy ? 0.7 : 1,
+          child: AnimatedContainer(
+            duration: KMotion.base,
+            curve: KMotion.easeOut,
+            constraints: const BoxConstraints(minHeight: KSize.buttonHeight),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            decoration: BoxDecoration(
+              color: active ? c.primary : c.surface,
+              borderRadius: BorderRadius.circular(KRadius.md),
+            ),
             alignment: Alignment.center,
-            child: AnimatedSwitcher(
+            child: AnimatedDefaultTextStyle(
               duration: KMotion.base,
-              switchInCurve: KMotion.easeOut,
-              child: Text(
-                label,
-                key: ValueKey(label),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: KText.bodyStrong.copyWith(fontSize: 16, height: 22 / 16, color: c.onPrimary),
+              style: KText.bodyStrong.copyWith(fontSize: 16, height: 22 / 16, color: active ? c.onPrimary : c.inkMuted),
+              child: AnimatedSwitcher(
+                duration: KMotion.base,
+                switchInCurve: KMotion.easeOut,
+                child: Text(
+                  label,
+                  key: ValueKey(label),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
               ),
             ),
           ),
