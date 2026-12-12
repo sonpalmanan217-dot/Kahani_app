@@ -718,6 +718,28 @@ class S {
   /// Unlock sheet thread: the single stop shown for Premium-only parts.
   String get premiumParts => _t('Premium parts', 'प्रीमियम भाग');
 
+  // ---------------------------------------------------------------- account (jump cut)
+  /// Yearly plan note when no free trial is confirmed by the store.
+  String get billedYearly => _t('Billed once a year', 'साल में एक बार भुगतान');
+
+  /// Note under the Premium CTA when there is no trial: price + how to cancel.
+  String renewsAt(String price) => _ios
+      ? _t(
+          'Renews at $price. Cancel anytime in App Store settings.',
+          '$price पर रिन्यू होता है। App Store सेटिंग्स में कभी भी रद्द करें।',
+        )
+      : _t(
+          'Renews at $price. Cancel anytime in Google Play.',
+          '$price पर रिन्यू होता है। Google Play में कभी भी रद्द करें।',
+        );
+
+  /// Under the downloads storage bar: "3 of 5 free downloads left".
+  String freeDownloadsLeft(int left, int total) =>
+      _t('$left of $total free downloads left', '$total में से $left फ़्री डाउनलोड बाकी');
+
+  /// Profile streak card aside when the streak is lit today.
+  String get streakLitToday => _t('lit for today', 'आज की लौ जल गई');
+
   // ---------------------------------------------------------------- formatting
   /// 2100000 -> "21L" / "21 लाख"; 12000 -> "12K" / "12 हज़ार"; 950 -> "950".
   String compactCount(int n) {
