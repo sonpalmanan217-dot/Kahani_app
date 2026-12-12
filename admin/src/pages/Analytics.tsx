@@ -42,6 +42,7 @@ export default function Analytics() {
   const d7 = data ? retentionRate(data, 'd7') : { kept: 0, of: 0 };
   const trial = data ? total(data, 'premium_purchase:trial') : 0;
   const paid = data ? total(data, 'premium_purchase:paid') : 0;
+  const converted = data ? total(data, 'premium_conversion') : 0; // trial -> paid (store renewal)
   const premiumTotal = days.reduce((a, d) => a + premiumOf(d), 0);
 
   return (
@@ -96,7 +97,9 @@ export default function Analytics() {
               <span className="label">Premium purchases</span>
               <span className="value">{compactIndian(premiumTotal)}</span>
               <span className="hint">
-                {trial || paid ? `${compactIndian(trial)} trials · ${compactIndian(paid)} paid` : 'from the app (store webhook not seen yet)'}
+                {trial || paid || converted
+                  ? `${compactIndian(trial)} trials · ${compactIndian(paid)} paid · ${compactIndian(converted)} trials converted`
+                  : 'from the app (store webhook not seen yet)'}
               </span>
             </div>
           </div>

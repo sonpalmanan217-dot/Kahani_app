@@ -40,7 +40,7 @@ class VideoPool {
     this.downloads,
     this.tokens,
     int maxAlive = 3,
-    this.initTimeout = const Duration(seconds: 20),
+    this.initTimeout = const Duration(seconds: 45),
     TargetPlatform? platform,
   }) : _maxAlive = maxAlive, // ignore: prefer_initializing_formals
        _platform = platform; // ignore: prefer_initializing_formals
@@ -48,7 +48,9 @@ class VideoPool {
   final DownloadService? downloads;
   final VideoTokenService? tokens;
 
-  /// A stream that is not ready by then fails (and can be retried).
+  /// A stream that is not ready by then fails (and can be retried), unless
+  /// it is still downloading: then it gets up to [initTimeout] × 2. (Android
+  /// reports download progress only after the start, so mostly iPhone.)
   final Duration initTimeout;
   final TargetPlatform? _platform;
 
@@ -190,9 +192,14 @@ class VideoPool {
   /// Pauses everything (tab switch, app paused).
   Future<void> pauseAll() async {
     for (final s in _slots.values.toList()) {
+      s.holdLoop();
       if (s.controller.value.isPlaying) await s.controller.pause();
     }
   }
+
+  /// The screen paused (or left) a Shorts clip: a loop restart under way
+  /// must not play it again. During the restart `isPlaying` is already false.
+  void holdLoop(String key) => _slots[key]?.holdLoop();
 
   void release(String key) {
     _gen[key] = _genOf(key) + 1;
@@ -296,13 +303,16 @@ class VideoPool {
     void onTick() {
       if (!c.value.isCompleted || slot.looping) return;
       slot.looping = true;
+      slot.loopHeld = false;
       // After "completed" the plugin pauses and seeks to the end itself;
-      // queue behind that, then restart.
+      // queue behind that, then restart (unless paused meanwhile).
       unawaited(
         c
             .pause()
             .then((_) => c.seekTo(Duration.zero))
-            .then((_) => c.play())
+            .then((_) async {
+              if (!slot.loopHeld) await c.play();
+            })
             .catchError((Object _) {})
             .whenComplete(() => slot.looping = false),
       );
@@ -330,6 +340,24 @@ class VideoPool {
     if ((c.value.position - startAt).abs() < const Duration(milliseconds: 1500)) return;
     // Resume unless almost finished.
     if (dur == Duration.zero || startAt < dur - const Duration(seconds: 3)) await c.seekTo(startAt);
+  }
+
+  /// How far past the position the video is already downloaded.
+  static Duration bufferedAhead(VideoPlayerValue v) {
+    for (final r in v.buffered) {
+      if (r.start <= v.position + const Duration(milliseconds: 500) && r.end > v.position) {
+        return r.end - v.position;
+      }
+    }
+    return Duration.zero;
+  }
+
+  /// The current video has [ahead] downloaded past the position (or all of
+  /// the rest), so loading the next one will not starve it on weak 4G.
+  static bool hasBufferedAhead(VideoPlayerValue v, Duration ahead) {
+    final a = bufferedAhead(v);
+    if (a >= ahead) return true;
+    return v.duration > Duration.zero && v.position + a >= v.duration - const Duration(seconds: 1);
   }
 
   /// Adds `start=<seconds>` to a signed master playlist URL so the media
@@ -411,14 +439,22 @@ class _Slot {
   bool failed = false;
   Object? error;
   bool looping = false;
+  bool loopHeld = false;
   VoidCallback? loopListener;
 
+  void holdLoop() {
+    if (looping) loopHeld = true;
+  }
+
+  Timer? _watchdog;
+
   void start(Duration timeout, {Future<void> Function()? onReady}) {
+    _watch(timeout, 1, Duration.zero);
     controller
         .initialize()
-        .timeout(timeout)
         .then(
           (_) async {
+            _watchdog?.cancel();
             if (_ready.isCompleted) return;
             try {
               if (onReady != null) await onReady();
@@ -428,6 +464,7 @@ class _Slot {
             if (!_ready.isCompleted) _ready.complete();
           },
           onError: (Object e, StackTrace st) {
+            _watchdog?.cancel();
             error ??= e;
             if (!_ready.isCompleted) _ready.completeError(e, st);
           },
@@ -435,8 +472,31 @@ class _Slot {
         .catchError((Object _) {});
   }
 
+  /// Fails a load not ready after [timeout]. A slow but moving download
+  /// (buffered grew since the last check) gets one more period, so weak 4G
+  /// does not throw away what it already fetched.
+  void _watch(Duration timeout, int round, Duration lastBuffered) {
+    _watchdog = Timer(timeout, () {
+      if (_ready.isCompleted) return;
+      final b = bufferedEnd(controller.value);
+      if (round < 2 && b > lastBuffered) return _watch(timeout, round + 1, b);
+      final e = TimeoutException('video not ready', timeout * round);
+      error ??= e;
+      _ready.completeError(e);
+    });
+  }
+
+  static Duration bufferedEnd(VideoPlayerValue v) {
+    var end = Duration.zero;
+    for (final r in v.buffered) {
+      if (r.end > end) end = r.end;
+    }
+    return end;
+  }
+
   /// Released before it was ready: waiters fail fast with [VideoReleased].
   void abort() {
+    _watchdog?.cancel();
     if (!_ready.isCompleted) _ready.completeError(const VideoReleased());
   }
 

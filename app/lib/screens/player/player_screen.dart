@@ -645,13 +645,16 @@ class _EpisodePageState extends State<_EpisodePage> {
   }
 
   /// Loads the next part only once this one plays smoothly, so both never
-  /// split a slow connection: after ~5 s of playback, or in the last 25 s
-  /// (low-RAM phones: only the last 25 s).
+  /// split a slow connection: after ~5 s of playback with 20 s downloaded
+  /// ahead, or in the last 25 s (low-RAM phones: only the last 25 s).
   void _maybePreloadNext(VideoPlayerValue v) {
     if (_preloadAsked || !widget.current || widget.next == null) return;
     final remaining = v.duration - v.position;
     final nearEnd = v.duration > Duration.zero && remaining <= const Duration(seconds: 25);
-    final warm = !_pool.lowMemory && v.position >= const Duration(seconds: 5);
+    final warm =
+        !_pool.lowMemory &&
+        v.position >= const Duration(seconds: 5) &&
+        VideoPool.hasBufferedAhead(v, const Duration(seconds: 20));
     if (!nearEnd && !warm) return;
     _preloadAsked = true;
     widget.onReadyForPreload();

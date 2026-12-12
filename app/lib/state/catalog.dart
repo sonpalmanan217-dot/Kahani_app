@@ -57,6 +57,8 @@ class Catalog extends ChangeNotifier {
   Map<String, String>? _episodeHay;
   (int, String, SearchResult)? _lastSearch;
   int _version = 0;
+  // Earliest publish_at of an episode hidden as not out yet (by this phone's clock).
+  DateTime? _nextReveal;
 
   /// Bumped each time new catalog data is applied (not for loading/offline
   /// flags). Select this to rebuild only when the content changed.
@@ -84,7 +86,7 @@ class Catalog extends ChangeNotifier {
 
   /// Refreshes when [isStale]; used on app resume so links to episodes
   /// published since the last session resolve.
-  Future<void> refreshIfStale({Duration maxAge = const Duration(minutes: 15)}) async {
+  Future<void> refreshIfStale({Duration maxAge = const Duration(minutes: 3)}) async {
     if (isStale(maxAge)) await refresh();
   }
 
@@ -121,7 +123,10 @@ class Catalog extends ChangeNotifier {
     try {
       final data = await repository.fetch();
       final unchanged = identical(data, _data); // CDN said 304 for what we show
-      if (!unchanged) _set(data);
+      // A 304 re-applies too once a hidden part is due (slow phone clock),
+      // so it shows without waiting for a content change.
+      final due = _nextReveal != null && !_nextReveal!.isAfter(now);
+      if (!unchanged || due) _set(data);
       _lastFetch = _clock();
       _offline = false;
       _error = null;
@@ -150,7 +155,16 @@ class Catalog extends ChangeNotifier {
     _loadedOnce = true;
     if (!_firstLoad.isCompleted) _firstLoad.complete();
     final at = now;
-    final visible = data.episodes.where((e) => !isScheduled(e, at)).toList();
+    final visible = <Episode>[];
+    DateTime? nextReveal;
+    for (final e in data.episodes) {
+      if (!isScheduled(e, at)) {
+        visible.add(e);
+      } else if (nextReveal == null || e.publishAt.isBefore(nextReveal)) {
+        nextReveal = e.publishAt;
+      }
+    }
+    _nextReveal = nextReveal;
     _genres = List.unmodifiable(List.of(data.genres)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _series = List.unmodifiable(List.of(data.series)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _seriesById = {for (final s in data.series) s.id: s};

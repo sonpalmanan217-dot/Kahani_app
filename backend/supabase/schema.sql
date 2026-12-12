@@ -772,6 +772,12 @@ begin
   select (c->>'day')::date, left(c->>'metric', 40), left(coalesce(c->>'dim', ''), 100), sum((c->>'n')::bigint)
     from jsonb_array_elements(coalesce(p_counts, '[]'::jsonb)) c
    where (c->>'day')::date between v_today - 8 and v_today + 1 and (c->>'n')::bigint > 0
+     -- Per-part counts only for real episodes: made-up ids must not add rows.
+     and (c->>'metric' not in ('episode_start', 'episode_complete')
+          or exists (select 1 from public.episodes e
+                      where e.series_id = split_part(c->>'dim', '#', 1)
+                        and e.episode_number::text = split_part(c->>'dim', '#', 2)
+                        and e.status = 'published'))
    group by 1, 2, 3
   on conflict (day, metric, dim) do update set count = public.analytics_daily.count + excluded.count;
 
@@ -885,18 +891,22 @@ insert into public.genres (id, title, title_en, sort_order) values
   ('devotional', 'भक्ति',          'Devotional', 9)
 on conflict (id) do nothing;
 
--- ================================================================ REQUIRED at launch: re-publish the catalog every 15 min
+-- ================================================================ REQUIRED at launch: re-publish the catalog every minute
 -- The public catalog only lists episodes and shorts already released when it was
 -- built (no early window). Scheduled content therefore
 -- reaches the app only when the catalog is rebuilt. The admin panel re-publishes
 -- after every save, and this cron covers everything scheduled ahead of time.
+-- Every minute, so a part scheduled for 19:05 is in the app by about 19:07 (cron +
+-- 60 s CDN cache). Idle runs are cheap: no upload while nothing changed. Each run
+-- also trims publish-log rows older than 30 days.
 -- Step-by-step (docs/LAUNCH_CHECKLIST.md, step 4):
 --   1. Database > Extensions: enable pg_cron and pg_net.
 --   2. Store the service role key in Vault ONCE (SQL editor; replace the value):
 --        select vault.create_secret('<SERVICE_ROLE_KEY>', 'kahani_service_role_key');
 --   3. Run (replace <PROJECT_REF>):
 --
--- select cron.schedule('kahani-publish-catalog', '*/15 * * * *', $cron$
+-- select cron.schedule('kahani-publish-catalog', '* * * * *', $cron$
+--   delete from public.catalog_publish_log where created_at < now() - interval '30 days';
 --   select net.http_post(
 --     url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/publish-catalog',
 --     headers := jsonb_build_object(

@@ -157,7 +157,12 @@ class Analytics {
   void log(String name, [Map<String, Object?> props = const {}]) {
     if (!enabled) return;
     _queue.add({'n': name, 't': _clock().millisecondsSinceEpoch, if (props.isNotEmpty) 'p': props});
-    if (_queue.length > maxQueue) _queue.removeRange(0, _queue.length - maxQueue);
+    if (_queue.length > maxQueue) {
+      // A sent-but-unconfirmed batch at the front stays intact (it is removed
+      // by position and its id is reused): drop the oldest events after it.
+      final keep = _pendingId != null ? math.min(_pendingCount, maxQueue) : 0;
+      _queue.removeRange(keep, keep + _queue.length - maxQueue);
+    }
     _saveSoon();
     if (_queue.length >= maxBatch) unawaited(flush());
   }

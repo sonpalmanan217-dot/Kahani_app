@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -146,6 +147,43 @@ void main() {
       a.paywallView();
     }
     expect(a.queued, hasLength(4));
+  });
+
+  test('trimming a full queue never touches the batch being sent', () async {
+    final gate = Completer<void>();
+    final sent = <List<String>>[];
+    final ids = <String>[];
+    final slow = Analytics(
+      await _prefs(),
+      accessToken: ({bool forceRefresh = false}) async => 'jwt',
+      enabled: true,
+      client: MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        sent.add((body['events'] as List).map((e) => '${((e as Map)['p'] as Map?)?['target']}').toList());
+        ids.add(body['batch'] as String);
+        await gate.future;
+        return http.Response('{}', 200);
+      }),
+      endpoint: 'https://x.supabase.co/functions/v1/track',
+      maxBatch: 2,
+      maxQueue: 4,
+      clock: () => now,
+    );
+    slow.share('a');
+    slow.share('b'); // full batch: sending a, b (waits on the gate)
+    await Future<void>.delayed(Duration.zero);
+    for (final t in ['c', 'd', 'e', 'f']) {
+      slow.share(t); // over the cap while a, b are in flight
+    }
+    expect(slow.queued.map((e) => (e['p'] as Map)['target']), ['a', 'b', 'e', 'f']);
+    gate.complete();
+    await slow.flush();
+    await Future<void>.delayed(Duration.zero);
+    await slow.flush();
+    expect(sent.first, ['a', 'b']);
+    expect(sent.last, ['e', 'f'], reason: 'unsent events are not deleted as "sent"');
+    expect(ids.toSet(), hasLength(ids.length));
+    expect(slow.queued, isEmpty);
   });
 
   test('queue survives an app restart', () async {

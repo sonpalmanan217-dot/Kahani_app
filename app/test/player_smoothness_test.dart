@@ -34,6 +34,14 @@ class _FakeVideo extends VideoPlayerPlatform {
 
   int get created => _next;
 
+  /// Downloaded up to [seconds] (what ExoPlayer reports every second).
+  void buffered(int id, int seconds) => streams[id]!.add(
+    VideoEvent(
+      eventType: VideoEventType.bufferingUpdate,
+      buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
+    ),
+  );
+
   void fail(int id) => streams[id]!.addError(PlatformException(code: 'VideoError', message: 'Source error'));
 
   @override
@@ -132,8 +140,14 @@ void main() {
     expect(fake.playing, {0});
     expect(PlaybackWakelock.isOn, isTrue);
 
-    // 6 s in: now the next part may load.
+    // 6 s in but little downloaded ahead (weak 4G): the next part waits.
     fake.positions[0] = const Duration(seconds: 6);
+    fake.buffered(0, 12);
+    await advance(tester, const Duration(seconds: 1));
+    expect(fake.created, 1, reason: 'never splits a slow connection');
+
+    // 20 s+ downloaded ahead: now the next part may load.
+    fake.buffered(0, 30);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 2);
     expect(fake.playing, {0}, reason: 'preload stays paused');
@@ -195,8 +209,12 @@ void main() {
     final firstTitle = catalog.shorts.first.titleFor('en');
     expect(find.text(firstTitle), findsOneWidget);
 
-    // Plays 3 s → the next clip loads.
+    // Plays 3 s with 10 s+ downloaded ahead → the next clip loads.
     fake.positions[0] = const Duration(seconds: 3);
+    fake.buffered(0, 5);
+    await advance(tester, const Duration(seconds: 1));
+    expect(fake.created, 1, reason: 'too little downloaded ahead');
+    fake.buffered(0, 20);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 2);
 

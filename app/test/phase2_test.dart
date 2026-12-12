@@ -405,6 +405,29 @@ void main() {
       expect(catalog.episodeById('e1'), isNotNull);
     });
 
+    test('slow phone clock + CDN 304: a hidden part shows once the clock passes publish_at', () async {
+      var now = DateTime.utc(2026, 1, 1, 19, 58); // 2 min slow
+      final same = CatalogData.fromJson({
+        'series': [
+          {'id': 's1', 'title': 'S'},
+        ],
+        'episodes': [
+          {'id': 'p2', 'series_id': 's1', 'title': 'E', 'publish_at': '2026-01-01T20:00:00Z'},
+        ],
+      });
+      final catalog = Catalog(repository: _FakeRepo('cdn', <String>[], data: same), clock: () => now);
+      await catalog.refresh();
+      expect(catalog.episodeById('p2'), isNull);
+      final v = catalog.version;
+      now = now.add(const Duration(minutes: 3));
+      await catalog.refresh(); // same object = a 304
+      expect(catalog.episodeById('p2'), isNotNull);
+      expect(catalog.version, greaterThan(v));
+      final v2 = catalog.version;
+      await catalog.refresh(); // nothing hidden now: a 304 changes nothing
+      expect(catalog.version, v2);
+    });
+
     test('poster paths from R2 become media URLs; full URLs and assets stay', () {
       final out = resolveMediaPaths({
         'series': [

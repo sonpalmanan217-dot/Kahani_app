@@ -118,3 +118,36 @@ Deno.test("revenuecat: SANDBOX events are ignored unless REVENUECAT_ALLOW_SANDBO
   const prod = planFromEvent({ type: "INITIAL_PURCHASE", ...base, environment: "PRODUCTION" }, null, NOW);
   assertEquals(prod.action, "upsert");
 });
+
+Deno.test("revenuecat: trial conversion counted; a redelivered event is counted once", async () => {
+  const at = new Date(base.event_timestamp_ms).toISOString();
+  let saved: string | null = null;
+  const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/entitlements" && c.method === "GET") {
+      return saved ? [{ premium_until: new Date(EXP).toISOString(), source: "revenuecat", last_event_at: saved }] : [];
+    }
+    if (c.path === "/rest/v1/entitlements" && c.method === "POST") {
+      saved = (c.body as { last_event_at: string }).last_event_at;
+    }
+    return [];
+  });
+  const h = createRevenueCatHandler({ rest, env: envOf({ REVENUECAT_WEBHOOK_AUTH: "whsec" }), now: () => NOW });
+  const post = (event: unknown) =>
+    h(
+      new Request("https://fn/", {
+        method: "POST",
+        headers: { authorization: "whsec" },
+        body: JSON.stringify({ event }),
+      }),
+    );
+  const counted = () =>
+    calls.filter((c) => c.path === "/rest/v1/rpc/analytics_ingest")
+      .map((c) => (c.body as { p_counts: { metric: string }[] }).p_counts[0].metric);
+
+  assertEquals((await post({ type: "RENEWAL", ...base, is_trial_conversion: true })).status, 200);
+  assertEquals(saved, at);
+  assertEquals(counted(), ["premium_conversion"]);
+  // RevenueCat retries the same event after a timeout: applied again, not counted again.
+  assertEquals((await post({ type: "RENEWAL", ...base, is_trial_conversion: true })).status, 200);
+  assertEquals(counted(), ["premium_conversion"]);
+});

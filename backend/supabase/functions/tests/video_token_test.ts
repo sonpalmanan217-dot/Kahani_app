@@ -548,3 +548,40 @@ Deno.test("video-token: rate limited wins even when a lookup fails", async () =>
     500,
   );
 });
+
+Deno.test("video-token: once limited, repeats cost no database query until the hour ends", async () => {
+  let clock = NOW;
+  const d = fakeDb({ limit: 0 });
+  const calls: string[] = [];
+  const db: VideoTokenDb = {
+    ...d.db,
+    rateLimit: (...a) => (calls.push("rateLimit"), d.db.rateLimit(...a)),
+    getRow: (...a) => (calls.push("getRow"), d.db.getRow(...a)),
+    isAdmin: (...a) => (calls.push("isAdmin"), d.db.isAdmin(...a)),
+    premiumUntil: (...a) => (calls.push("premiumUntil"), d.db.premiumUntil(...a)),
+    hasAdUnlock: (...a) => (calls.push("hasAdUnlock"), d.db.hasAdUnlock(...a)),
+  };
+  const h = createVideoTokenHandler({ db, env: ENV, now: () => clock });
+  const req = (kind = "episode") =>
+    h(
+      new Request("https://fn/video-token", {
+        method: "POST",
+        headers: { authorization: "Bearer good", "content-type": "application/json" },
+        body: JSON.stringify({ kind, id: kind === "short" ? "sh" : "free" }),
+      }),
+    );
+  assertEquals((await req()).status, 429);
+  const first = calls.length;
+  const again = await req();
+  assertEquals(again.status, 429);
+  assert(Number(again.headers.get("retry-after")) >= 1);
+  assertEquals(calls.length, first, "no query for a known-limited user");
+  // another bucket is checked normally
+  await req("short");
+  assert(calls.length > first);
+  // the hour window ended: asked again
+  const n = calls.length;
+  clock = new Date(NOW.getTime() + 3600_000);
+  await req();
+  assert(calls.slice(n).includes("rateLimit"));
+});

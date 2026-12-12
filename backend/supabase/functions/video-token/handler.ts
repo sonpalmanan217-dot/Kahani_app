@@ -11,7 +11,8 @@
 // 503 { error: "auth_unavailable" } (+ Retry-After): Supabase Auth is struggling; retry, do not lock.
 //
 // Rate limits (per user, fixed hour): episodes VIDEO_TOKEN_PER_HOUR (300), shorts
-// SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds.
+// SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds. Once limited,
+// repeats on the same instance get 429 with no database query until the hour ends.
 // Client ad claims (no SSV callback): off unless ADMOB_SSV_REQUIRED=false; then limited to
 // AD_CLAIMS_PER_DAY per user; optionally refused for accounts younger than
 // AD_CLAIM_MIN_ACCOUNT_AGE_SEC (default 0 = no wait).
@@ -59,6 +60,11 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
   const { db, env } = deps;
   const now = deps.now ?? (() => new Date());
   const origins = env("ALLOWED_ORIGINS");
+  // Users this instance already answered 429 (until their hour window ends):
+  // a flood then costs no database work at all.
+  const limitedUntil = new Map<string, number>();
+  const rateLimited = (retrySec: number) =>
+    json({ error: "rate_limited" }, 429, { "retry-after": String(Math.max(retrySec, 1)) });
 
   async function handle(req: Request): Promise<Response> {
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -98,6 +104,13 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     // on high-latency 4G waits for this). The rate limit is still decided first:
     // when it says no, the other results are dropped. The ad-unlock lookup runs for
     // every episode (cheap primary-key read) and is used only for 'ad' parts.
+    const limitKey = `${user.id}|${limit.bucket}`;
+    const until = limitedUntil.get(limitKey);
+    if (until !== undefined) {
+      const left = Math.ceil((until - now().getTime()) / 1000);
+      if (left > 0) return rateLimited(left);
+      limitedUntil.delete(limitKey);
+    }
     const allowed = db.rateLimit(user.id, limit.bucket, 3600, limit.max);
     const facts = Promise.all([
       db.getRow(kind, id),
@@ -108,7 +121,9 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     facts.catch(() => {}); // may be dropped unread (rate limited); errors surface on await below
     if (!await allowed) {
       const retry = 3600 - (Math.floor(now().getTime() / 1000) % 3600);
-      return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.max(retry, 1)) });
+      if (limitedUntil.size >= 10_000) limitedUntil.clear(); // bounded memory
+      limitedUntil.set(limitKey, now().getTime() + retry * 1000);
+      return rateLimited(retry);
     }
 
     const [row, admin, premiumUntil, unlocked] = await facts;

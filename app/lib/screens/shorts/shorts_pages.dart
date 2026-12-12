@@ -165,7 +165,13 @@ class _ClipPageState extends State<_ClipPage> {
       }
       return;
     }
-    if (!_healthy && widget.active && v.isPlaying && v.position >= const Duration(seconds: 2)) {
+    // Healthy = 2 s played and 10 s (or the rest) downloaded ahead, so the
+    // next clip's preload does not starve this one on weak 4G.
+    if (!_healthy &&
+        widget.active &&
+        v.isPlaying &&
+        v.position >= const Duration(seconds: 2) &&
+        VideoPool.hasBufferedAhead(v, const Duration(seconds: 10))) {
       _healthy = true;
       _autoRetries = 0;
       widget.onHealthy?.call();
@@ -186,8 +192,9 @@ class _ClipPageState extends State<_ClipPage> {
     PlaybackWakelock.set(this, play);
     if (play) {
       if (!c.value.isPlaying) unawaited(c.play());
-    } else if (c.value.isPlaying) {
-      unawaited(c.pause());
+    } else {
+      _pool.holdLoop(_key); // a loop restart under way must not play it again
+      if (c.value.isPlaying) unawaited(c.pause());
     }
   }
 

@@ -27,6 +27,15 @@ class _FakePlatform extends VideoPlayerPlatform {
     VideoEvent(eventType: VideoEventType.initialized, duration: const Duration(seconds: 90), size: const Size(9, 16)),
   );
 
+  void buffered(int id, int seconds) => streams[id]!.add(
+    VideoEvent(
+      eventType: VideoEventType.bufferingUpdate,
+      buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
+    ),
+  );
+
+  void complete(int id) => streams[id]!.add(VideoEvent(eventType: VideoEventType.completed));
+
   void fail(int id, String message) => streams[id]!.addError(PlatformException(code: 'VideoError', message: message));
 
   @override
@@ -62,10 +71,12 @@ class _FakePlatform extends VideoPlayerPlatform {
 
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
+  final plays = <int>[];
   @override
-  Future<void> play(int playerId) async {}
+  Future<void> play(int playerId) async => plays.add(playerId);
+  Completer<void>? pauseGate;
   @override
-  Future<void> pause(int playerId) async {}
+  Future<void> pause(int playerId) async => pauseGate?.future;
   @override
   Future<void> setVolume(int playerId, double volume) async {}
   @override
@@ -176,6 +187,47 @@ void main() {
     expect(pool.aliveCount, 0);
     fake.autoInit = true;
     expect(await pool.episode(_ep('a')), isNotNull);
+    pool.dispose();
+  });
+
+  test('a slow load that keeps downloading gets more time; a stuck one fails', () async {
+    final pool = VideoPool(initTimeout: const Duration(milliseconds: 80));
+    final f = pool.episode(_ep('a'));
+    await _settle();
+    fake.buffered(0, 1);
+    await Future<void>.delayed(const Duration(milliseconds: 120)); // past the 1st check: moved
+    fake.ready(0);
+    expect(await f, isNotNull, reason: 'still downloading: not thrown away');
+
+    final g = pool.episode(_ep('b'));
+    await _settle();
+    fake.buffered(1, 1);
+    await expectLater(g, throwsA(isA<TimeoutException>()), reason: 'one extension at most');
+    expect(pool.peek('b'), isNull);
+    pool.dispose();
+  });
+
+  test('Android Shorts loop: a pause during the restart is not undone by its play()', () async {
+    fake.autoInit = true;
+    const s = Short(id: 'x', seriesId: 's', title: 'x', videoUrl: 'https://cdn.example/x.mp4');
+    final pool = VideoPool(platform: TargetPlatform.android);
+    final c = await pool.short(s);
+    await c.play();
+    fake.plays.clear();
+    fake.complete(0);
+    await _settle();
+    expect(fake.plays, [0], reason: 'loops on its own');
+
+    await c.play();
+    fake.plays.clear();
+    fake.pauseGate = Completer<void>(); // the restart waits on the platform
+    fake.complete(0);
+    await _settle();
+    pool.holdLoop(VideoPool.shortKey('x')); // page left / paused in that moment
+    fake.pauseGate!.complete();
+    await _settle();
+    expect(fake.plays, isEmpty);
+    expect(c.value.isPlaying, isFalse);
     pool.dispose();
   });
 

@@ -98,10 +98,14 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
         }
         return json({ ok: true, transferred: first.to.length });
       }
-      const plan = planFromEvent(ev, await existingFor(first.row.user_id), t, entitlementId, allowSandbox);
+      const existing = await existingFor(first.row.user_id);
+      const plan = planFromEvent(ev, existing, t, entitlementId, allowSandbox);
       if (plan.action !== "upsert") return json({ ok: true, ignored: plan.action === "ignore" ? plan.reason : "n/a" });
       const saved = await upsert(plan.row as unknown as Record<string, unknown>);
-      if (saved) await countPurchase(ev, t);
+      // A redelivered event (same time as the last one applied) is not counted twice.
+      const redelivered = !!existing?.last_event_at &&
+        Date.parse(existing.last_event_at) === Date.parse(plan.row.last_event_at);
+      if (saved && !redelivered) await countPurchase(ev, t);
       return json({ ok: true, user_id: plan.row.user_id, premium_until: plan.row.premium_until, saved });
     } catch (e) {
       console.error("revenuecat-webhook error", e instanceof Error ? e.message : e);

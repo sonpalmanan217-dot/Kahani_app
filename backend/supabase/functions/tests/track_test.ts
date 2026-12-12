@@ -139,5 +139,10 @@ Deno.test("revenuecat: store purchases counted for analytics", () => {
   ]);
   assertEquals(purchaseCounts({ type: "INITIAL_PURCHASE", ...base, period_type: "NORMAL" }, NOW)[0].dim, "paid");
   assertEquals(purchaseCounts({ type: "RENEWAL", ...base }, NOW)[0].metric, "premium_renewal");
+  assertEquals(
+    purchaseCounts({ type: "RENEWAL", ...base, is_trial_conversion: true }, NOW)[0].metric,
+    "premium_conversion",
+    "trial -> paid",
+  );
   assertEquals(purchaseCounts({ type: "CANCELLATION", ...base }, NOW), []);
 });

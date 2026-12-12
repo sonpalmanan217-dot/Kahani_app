@@ -146,7 +146,7 @@ sent to the `track` function every 60 s / on pause / at 50 events; off without a
 `pool.preloadEpisode(next)` / `preloadShort(s)` (video, only once the current one plays well); `pool.keepOnly({ids...})`
 (keys: episode id, or `VideoPool.shortKey(short.id)`); `pool.peek(key)`, `pool.whenReady(key)`, `pool.pin(key)` (on screen:
 never evicted), `pool.release(key)`, `pool.pauseAll()`. Max 3 alive (LRU), 2 when `pool.lowMemory`. A release before
-ready throws `VideoReleased` (ask again if still on screen; never show it). Init times out after 20 s.
+ready throws `VideoReleased` (ask again if still on screen; never show it). Init times out after 45 s (one more 45 s while it is still downloading).
 Do NOT dispose pool controllers yourself; call `keepOnly`/`release` in dispose.
 Wrap video in `RepaintBoundary`; screen awake only while playing: `PlaybackWakelock.set(this, playing)` (`player/video_chrome.dart`).
 
@@ -218,7 +218,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
   `KButton(label: resume? s.continueEpisode(n) : s.playEpisode(1))` → `openPlayer(catalog.resumeEpisode(id, prefs))`, actions `s.myList` (toggle, toast `s.addedToMyList/removedFromMyList`), `s.download` (downloads the series' unlocked mp4s / `s.downloaded`), `s.share` → `AppNav.showShareSheet(first/resume ep)`.
   `s.episodes` list: thumb + `s.numberedTitle(n, title)` + `s.dotJoin([duration, state])` where state = `s.watched` / `s.timeLeft(...)` / `s.free` / `s.premiumOrAd` / `s.premiumOnlyLabel`; tap → `AppNav.openPlayer` (it handles locks).
 - `lib/screens/player/player_screen.dart` — `const PlayerScreen({super.key, required this.episodeId})`. Design `Player` (pure black).
-  Vertical `PageView` over `catalog.episodesOf(ep.seriesId)` starting at the episode; swipe up = next (page switch on scroll end, never mid-drag; next token at once, next video after ~5 s of playback or in the last 25 s; prev/current/next kept, current/next on low-RAM); locked page → `AppNav.showUnlockSheet` (swipe back if refused).
+  Vertical `PageView` over `catalog.episodesOf(ep.seriesId)` starting at the episode; swipe up = next (page switch on scroll end, never mid-drag; next token at once, next video after ~5 s of playback with 20 s downloaded ahead, or in the last 25 s; prev/current/next kept, current/next on low-RAM); locked page → `AppNav.showUnlockSheet` (swipe back if refused).
   Top: close `s.closePlayer`, series title + `s.episodeOf(n, catalog.episodeCount(series))` (tap → series page). No language toggle (English only). Center tap = play/pause (`s.pause`/`s.play`); double-tap = `prefs.like(ep.id)` + heart pop 135 % / 300 ms. Right rail: likes `s.compactCount(ep.likes + (liked?1:0))`, `s.save` (My List), `s.share`, `s.episodes` (sheet with list). Bottom: `s.appOnlyBadge`, title, summary with `s.more`/`s.less`, progress bar (saffron) `s.positionOf(pos, dur)`, hint `s.swipeUpFor(n+1)`.
   Progress: `prefs.saveProgress(ep.id, pos)` ~1/s. At end: `prefs.markCompleted(id)`, `ads.onEpisodeCompleted()`, show `NextUpOverlay`. On play-next: `if (context.read<AdService>().breakDue) await AppNav.openAdBreak(context, next.id);` then go to next page. Errors: `s.videoError` + `s.retry`. Wakelock on while playing.
 - `lib/screens/player/next_up_overlay.dart` — `const NextUpOverlay({super.key, required this.finished, required this.next, required this.autoplay, required this.onPlayNext, required this.onClose, this.onShare})`. Design `NextUp`.
@@ -239,7 +239,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 ### E. Shorts
 - `lib/screens/shorts/shorts_screen.dart` — `const ShortsScreen({super.key})` (tab body, pure black; the shell's tab bar turns black). Design `Shorts`.
   Vertical `PageView` of `catalog.shorts` with a native ad page at `isShortsAdSlot(i, AppConfig.shortsNativeAdEvery)` (map with `shortsClipIndex`; skip ad slots when `!ads.enabled`). Header `s.shortsTitle` + search icon (`s.search` → `AppNav.openSearch`). Rail: likes (`prefs.toggleLike(short.id)`, double-tap like), `s.save` (My List of `short.seriesId`), `s.share` (→ `AppNav.showShareSheet(short.episodeId or first ep)`). Bottom: `s.seriesEpisodeOf(series.titleFor(l), 1, catalog.episodeCount(series))`, title, caption, `KButton(label: s.watchFullStory(count))` → `AppNav.openShortsFullStory(context, short.seriesId)`.
-  Play only when `shell.tab == AppTab.shorts` AND the route is on top (`routeObserver`/`RouteAware`); `pool.short(s)`; page switch on scroll end; next clip loads after ~2 s of the current one; hidden → only the current clip stays (none in the background).
+  Play only when `shell.tab == AppTab.shorts` AND the route is on top (`routeObserver`/`RouteAware`); `pool.short(s)`; page switch on scroll end; next clip loads after ~2 s of the current one with 10 s (or the rest) downloaded ahead; a pause during the Android loop restart sticks (`pool.holdLoop`); hidden → only the current clip stays (none in the background).
 
 ### F. My List + Profile
 - `lib/screens/library/my_list_screen.dart` — `const MyListScreen({super.key})` (tab body). Design `MyList`.

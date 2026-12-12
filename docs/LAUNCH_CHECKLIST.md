@@ -222,7 +222,10 @@ open -e supabase/functions/.env                  # fill it in (see below), save
    - `REVENUECAT_WEBHOOK_AUTH` = `Bearer ` + a new random secret (`openssl rand -base64 32`)
    - `ADMOB_AD_UNIT_IDS` = your **rewarded** ad unit numbers (step 6.3); leave for now and come back
    - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=false`
-   - `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0` (instant ad unlocks; the daily cap `AD_CLAIMS_PER_DAY` stays)
+   - `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0` (instant ad unlocks; the daily cap `AD_CLAIMS_PER_DAY` stays).
+     It only matters while `ADMOB_SSV_REQUIRED=false`: then a script with fresh anonymous accounts
+     can claim ad parts without watching ads (the cap is per account). Keep SSV on; use `false`
+     only as a short fallback.
    - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID`, `APPLE_PRIVATE_KEY` from step 1c.4 (account deletion)
 2. [ ] Upload the secrets and deploy all eight functions:
    ```sh
@@ -239,8 +242,11 @@ open -e supabase/functions/.env                  # fill it in (see below), save
 
 Scheduled episodes and shorts stay hidden from everyone (Premium included, there is no
 early access) and only reach the app when the catalog is rebuilt after `publish_at`. The admin
-panel rebuilds it after every save; this cron rebuilds it every 15 minutes for everything
-you schedule ahead (including "NEW EP DAILY" series).
+panel rebuilds it after every save; this cron rebuilds it every minute for everything
+you schedule ahead (including "NEW EP DAILY" series). A part scheduled for 19:05 is in the
+app by about 19:07 (cron + 60 s CDN cache): post the Instagram reel that points to it a few
+minutes after its `publish_at`, never before. Runs where nothing changed upload nothing.
+(Already set up with `*/15`? Run step 3 again: the same job name replaces the schedule.)
 
 1. [ ] Supabase › **Database › Extensions**: enable **pg_cron** and **pg_net**.
 2. [ ] **SQL Editor**, run once (paste your service role key between the quotes):
@@ -249,7 +255,8 @@ you schedule ahead (including "NEW EP DAILY" series).
    ```
 3. [ ] Run (replace `<PROJECT_REF>`):
    ```sql
-   select cron.schedule('kahani-publish-catalog', '*/15 * * * *', $cron$
+   select cron.schedule('kahani-publish-catalog', '* * * * *', $cron$
+     delete from public.catalog_publish_log where created_at < now() - interval '30 days';
      select net.http_post(
        url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/publish-catalog',
        headers := jsonb_build_object(
@@ -259,7 +266,7 @@ you schedule ahead (including "NEW EP DAILY" series).
        body    := '{"trigger":"cron"}'::jsonb)
    $cron$);
    ```
-4. [ ] After 15 minutes: `select status, return_message from cron.job_run_details order by start_time desc limit 3;` shows `succeeded`, and `https://media.yourdomain.com/catalog/v1.json` opens.
+4. [ ] After 2 minutes: `select status, return_message from cron.job_run_details order by start_time desc limit 3;` shows `succeeded`, and `https://media.yourdomain.com/catalog/v1.json` opens.
 
 ---
 
@@ -413,7 +420,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 
 - [ ] Supabase is on **Pro**, region Mumbai; Cloudflare **Workers Paid** is on.
 - [ ] `https://media.yourdomain.com/healthz` → `ok`; `/catalog/v1.json` opens and shows your real episodes (no demo rows: `select count(*) from episodes where source = 'demo'` → 0).
-- [ ] The cron ran in the last 15 minutes (step 4.4). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
+- [ ] The cron ran in the last 2 minutes (step 4.4). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
 - [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
 - [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
 - [ ] RevenueCat webhook test event → 200; a sandbox purchase does **not** create an `entitlements` row (expected), a real one does.

@@ -170,8 +170,9 @@ Supabase REST, then to its bundled copy.
   `"hls"` = protected stream.
 - Scheduled episodes appear once the catalog is rebuilt after their
   `publish_at`. The admin panel re-publishes 15 s after every save, and the
-  **required** 15-minute cron (schema.sql, end; `docs/LAUNCH_CHECKLIST.md` step 4)
-  rebuilds it for everything scheduled ahead of time.
+  **required** every-minute cron (schema.sql, end; `docs/LAUNCH_CHECKLIST.md` step 4)
+  rebuilds it for everything scheduled ahead of time (idle runs upload nothing).
+  Post the Instagram reel for a part a few minutes after its `publish_at`.
 - The builder pages through every table (PostgREST returns at most 1000 rows
   per request), so large libraries are never cut off.
 - Public REST reads (`/rest/v1/episodes`) never return episodes of hidden

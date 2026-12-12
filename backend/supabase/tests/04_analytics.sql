@@ -74,8 +74,12 @@ select public.analytics_ingest('00000000-0000-0000-0000-000000000004', 'c1',
   jsonb_build_array(
     jsonb_build_object('day', (select today from v), 'metric', 'episode_start', 'dim', 'last-train#1', 'n', 10),
     jsonb_build_object('day', (select today from v), 'metric', 'episode_start', 'dim', 'last-train#2', 'n', 6),
-    jsonb_build_object('day', (select today from v), 'metric', 'episode_complete', 'dim', 'last-train#1', 'n', 8)),
+    jsonb_build_object('day', (select today from v), 'metric', 'episode_complete', 'dim', 'last-train#1', 'n', 8),
+    jsonb_build_object('day', (select today from v), 'metric', 'episode_start', 'dim', 'x9fake#77', 'n', 1),
+    jsonb_build_object('day', (select today from v), 'metric', 'episode_complete', 'dim', 'last-train#999', 'n', 1)),
   array[(select today from v)]);
+select t.ok(not exists (select 1 from public.analytics_daily where dim in ('x9fake#77', 'last-train#999')),
+            'made-up episode ids add no rows');
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', true);
 select t.ok((public.admin_analytics(7)->'series'->0->>'id') = 'last-train'
