@@ -26,11 +26,11 @@ import '../series/episode_row.dart';
 import 'next_up_overlay.dart';
 import 'video_chrome.dart';
 
-/// Share button green (Player.dc.html #25a35a) and liked-heart red.
+/// Share disc green and liked-heart red.
 const _shareGreen = KAccent.shareGreen;
 const _heartRed = KAccent.heartRed;
 
-/// Screen 07 — full-screen vertical player. Swipe up/down moves through the
+/// Screen 07 — full-screen vertical player (a dark stage: [KStage]). Swipe up/down moves through the
 /// series; the next episode is preloaded through [VideoPool].
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key, required this.episodeId});
@@ -201,12 +201,14 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     await AppNav.openAdBreak(context, next.id);
   }
 
-  Future<void> _animateTo(int i) async {
+  /// [jump]: NextUp's "turn the page" already filled the screen with the
+  /// next poster, so the page switches without a slide.
+  Future<void> _animateTo(int i, {bool jump = false}) async {
     final pager = _pager;
     if (pager == null || !pager.hasClients) return;
     _programmatic = true;
     try {
-      if (context.reduceMotion || (i - _index).abs() > 1) {
+      if (jump || context.reduceMotion || (i - _index).abs() > 1) {
         pager.jumpToPage(i);
       } else {
         await pager.animateToPage(i, duration: KMotion.slow, curve: KMotion.easeOut);
@@ -216,8 +218,9 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     }
   }
 
-  /// "Play now", the autoplay countdown, or an episode picked in the sheet.
-  Future<void> _goTo(int i) async {
+  /// "Play now", the autoplay countdown, the 85 % teaser, or an episode
+  /// picked in the sheet.
+  Future<void> _goTo(int i, {bool jump = false}) async {
     final ep = _at(i);
     if (ep == null || i == _index || _navBusy) return;
     _navBusy = true;
@@ -232,7 +235,7 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
       // Never two full-screen ads back to back (same as the swipe path).
       if (i == _index + 1 && !unlocked) await _maybeAdBreak(ep);
       if (!mounted) return;
-      await _animateTo(i);
+      await _animateTo(i, jump: jump);
     } finally {
       _navBusy = false;
     }
@@ -300,12 +303,16 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
               next: next,
               total: total,
               locked: access.gate(ep) != Gate.open,
+              premiumLock: access.gate(ep) == Gate.premiumOnly,
+              nextGate: next == null ? null : access.gate(next),
+              nextBatch: next == null || access.gate(next) != Gate.adOrPremium ? 0 : access.adBatch(next).length,
               current: i == _index,
               active: i == _index && !_covered && !_backgrounded,
               heroTag: ep.id == widget.episodeId ? HeroTags.episode(ep.id) : null,
               onClose: _close,
               onSeries: () => _openSeries(ep.seriesId),
-              onPlayNext: () => _goTo(i + 1),
+              onPlayNext: () => _goTo(i + 1, jump: true),
+              onSwipeNext: () => _goTo(i + 1),
               onEpisodes: _showEpisodes,
               onUnlock: () async {
                 await _unlock(ep);
@@ -322,10 +329,9 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
       child: Scaffold(
         backgroundColor: Colors.black,
         resizeToAvoidBottomInset: false,
-        // The player is always black: token-driven widgets (badges, buttons)
-        // use the video palette whatever the app theme is.
-        body: Theme(
-          data: Theme.of(context).copyWith(extensions: const [KahaniColors.video]),
+        // A dark stage whatever the app theme: token-driven widgets (badges,
+        // buttons, sheets opened from here) use the warm-dark palette.
+        body: KStage(
           child: DefaultTextStyle.merge(
             style: const TextStyle(color: Colors.white),
             child: body,
@@ -346,12 +352,16 @@ class _EpisodePage extends StatefulWidget {
     required this.next,
     required this.total,
     required this.locked,
+    required this.premiumLock,
+    required this.nextGate,
+    required this.nextBatch,
     required this.current,
     required this.active,
     required this.heroTag,
     required this.onClose,
     required this.onSeries,
     required this.onPlayNext,
+    required this.onSwipeNext,
     required this.onEpisodes,
     required this.onUnlock,
     required this.onReadyForPreload,
@@ -363,6 +373,14 @@ class _EpisodePage extends StatefulWidget {
   final int total;
   final bool locked;
 
+  /// Locked for Premium only (gold lock).
+  final bool premiumLock;
+
+  /// The next part's gate (null = last part) and, when one ad unlocks it,
+  /// how many parts that ad opens (85 % teaser copy).
+  final Gate? nextGate;
+  final int nextBatch;
+
   /// On screen, route on top, app in the foreground.
   final bool active;
 
@@ -371,7 +389,12 @@ class _EpisodePage extends StatefulWidget {
   final Object? heroTag;
   final VoidCallback onClose;
   final VoidCallback onSeries;
+
+  /// NextUp: countdown / Play now (after the poster expanded: no slide).
   final VoidCallback onPlayNext;
+
+  /// The 85 % teaser: same as a swipe up.
+  final VoidCallback onSwipeNext;
   final VoidCallback onEpisodes;
   final VoidCallback onUnlock;
 
@@ -410,8 +433,24 @@ class _EpisodePageState extends State<_EpisodePage> {
   /// Last seen buffering / initialized state, to rebuild only on changes.
   bool _buffering = false;
   bool _initialized = false;
-  final List<_Burst> _bursts = [];
-  int _burstId = 0;
+
+  /// The video has drawn a frame (position > 0): it may fade in over the
+  /// poster (never a black frame).
+  bool _hasFrame = false;
+
+  /// Double-tap love: pops the rail heart even when it was already liked.
+  int _likePop = 0;
+
+  /// Locked page settled: the lock shakes.
+  int _shake = 0;
+
+  /// The 85 % "PART N · READY" teaser is showing (once per visit).
+  bool _teaser = false;
+
+  /// Today was not a streak day when this part started; NextUp then shows
+  /// the streak pill if finishing it lit the day ([_streakDay]).
+  bool _todayWasLit = true;
+  int? _streakDay;
 
   /// Automatic retries after a network error (1 s, then 3 s) before the
   /// Retry button shows.
@@ -437,6 +476,15 @@ class _EpisodePageState extends State<_EpisodePage> {
       _instant = true;
     }
     if (widget.active && !widget.locked) unawaited(_acquire());
+    if (widget.current) _onBecameCurrent();
+  }
+
+  /// Notes the streak day and (design QA only) shows the 85 % teaser on the
+  /// still poster.
+  void _onBecameCurrent() {
+    final st = _prefs.streak;
+    _todayWasLit = st.week[st.todayIndex];
+    _teaser = QaScreens.posterOnly && widget.next != null;
   }
 
   @override
@@ -444,7 +492,15 @@ class _EpisodePageState extends State<_EpisodePage> {
     super.didUpdateWidget(old);
     // Swiped away from a finished episode: next visit starts it again.
     if (old.current && !widget.current && _ended) _restartFromEnd();
-    if (widget.current && !old.current) _preloadAsked = false;
+    if (widget.current && !old.current) {
+      _preloadAsked = false;
+      _onBecameCurrent();
+      // A locked part settled: the lock shakes as the Unlock sheet rises.
+      if (widget.locked) {
+        _shake++;
+        KHaptics.medium();
+      }
+    }
     if (widget.active != old.active || widget.locked != old.locked) {
       if (widget.active && !widget.locked) {
         unawaited(_acquire());
@@ -472,6 +528,8 @@ class _EpisodePageState extends State<_EpisodePage> {
     if (identical(c, _c)) return;
     _c?.removeListener(_onValue);
     _c = c..addListener(_onValue);
+    // A new player has drawn nothing yet: the poster shows until it does.
+    _hasFrame = c.value.isInitialized && c.value.position > Duration.zero;
   }
 
   /// Retry button: a fresh round of automatic retries.
@@ -626,10 +684,22 @@ class _EpisodePageState extends State<_EpisodePage> {
       return;
     }
     if (v.isPlaying && !v.isBuffering) _maybePreloadNext(v);
-    if (v.isBuffering != _buffering || v.isInitialized != _initialized) {
+    final frame = _hasFrame || (v.isInitialized && v.position > Duration.zero);
+    // 85 %: "PART N · READY" slides in (once per visit).
+    final teaser =
+        _teaser ||
+        (widget.current && widget.next != null && v.duration > Duration.zero && v.position >= v.duration * 0.85);
+    if (teaser && !_teaser) {
+      // NextUp's soft background is decoded before the part ends.
+      final soft = KImage.provider(ep.poster, cacheWidth: nextUpBlurWidth);
+      if (soft != null) unawaited(precacheImage(soft, context, onError: (_, _) {}));
+    }
+    if (v.isBuffering != _buffering || v.isInitialized != _initialized || frame != _hasFrame || teaser != _teaser) {
       setState(() {
         _buffering = v.isBuffering;
         _initialized = v.isInitialized;
+        _hasFrame = frame;
+        _teaser = teaser;
       });
     }
     if (!v.isInitialized) return;
@@ -667,6 +737,10 @@ class _EpisodePageState extends State<_EpisodePage> {
     _tick = null;
     _lastPos = Duration.zero;
     unawaited(_prefs.markCompleted(ep.id));
+    // Finishing this part lit today's streak day: NextUp celebrates it.
+    final st = _prefs.streak;
+    _streakDay = !_todayWasLit && st.week[st.todayIndex] && st.current > 0 ? st.current : null;
+    _todayWasLit = true;
     Analytics.I.episodeComplete(ep);
     context.read<AdService>().onEpisodeCompleted();
     setState(() {
@@ -678,6 +752,8 @@ class _EpisodePageState extends State<_EpisodePage> {
 
   void _restartFromEnd() {
     _ended = false;
+    _teaser = false;
+    _streakDay = null;
     _armed = false;
     _userPaused = false;
     _lastPos = Duration.zero;
@@ -706,17 +782,19 @@ class _EpisodePageState extends State<_EpisodePage> {
     _sync();
   }
 
+  /// Double-tap love: like, a burst of hearts at the finger, the rail heart
+  /// pops.
   void _onDoubleTapDown(TapDownDetails d) {
     if (widget.locked) return;
-    HapticFeedback.lightImpact();
+    KHaptics.light();
     unawaited(_prefs.like(ep.id));
-    setState(() => _bursts.add(_Burst(_burstId++, d.localPosition)));
+    KBurst.show(context, globalPosition: d.globalPosition, kind: BurstKind.hearts);
+    setState(() => _likePop++);
   }
 
   void _onLongPressStart(LongPressStartDetails _) {
     final c = _c;
     if (c == null || !_ours || !c.value.isPlaying) return;
-    HapticFeedback.selectionClick();
     unawaited(c.setPlaybackSpeed(2));
     setState(() => _fast = true);
   }
@@ -747,17 +825,20 @@ class _EpisodePageState extends State<_EpisodePage> {
     final s = S.of(context);
     final lang = s.lang;
     final media = MediaQuery.of(context);
-    // The design's bottom chrome sits 48 / 96 / 200 px up (a 34 px home
-    // indicator); keep that spacing on phones with a smaller inset too.
+    // The design's bottom chrome sits above a 34 px home indicator; keep
+    // that spacing on phones with a smaller inset too.
     final bottom = math.max(media.padding.bottom, 34.0);
     final c = _ours ? _c : null;
     final ready = c != null && c.value.isInitialized;
     final series = widget.series;
-    // Loading or buffering: an indeterminate sweep on the scrub bar (and a
-    // soft pulse in the middle if it lasts), so slow phones never look frozen.
-    final waiting = widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
+    final next = widget.next;
+    // Loading or buffering: an ember sweep along the progress bar (no
+    // spinner over the story).
+    final waiting =
+        !QaScreens.posterOnly && widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
+    final paused = _userPaused && !_ended && !widget.locked && !_error;
 
-    // Tablets / unfolded foldables: the whole video over a blurred poster.
+    // Tablets / unfolded foldables: the whole video over a soft poster.
     final whole = showWholeVideo(media.size);
     Widget poster = KImage(
       ep.poster,
@@ -769,68 +850,75 @@ class _EpisodePageState extends State<_EpisodePage> {
     // The flight shows the list thumbnail (already decoded), not a black box.
     if (widget.heroTag != null) poster = Hero(tag: widget.heroTag!, flightShuttleBuilder: _thumbShuttle, child: poster);
 
-    Widget? video;
+    Widget video = const SizedBox.expand();
     if (ready) {
-      video = RepaintBoundary(
-        child: _FittedVideo(controller: c, whole: whole),
-      );
       // Poster → first frame without a hard cut (instant when preloaded).
-      video = TweenAnimationBuilder<double>(
+      video = _VideoFade(
         key: ObjectKey(c),
-        tween: Tween(begin: _instant || context.reduceMotion ? 1 : 0, end: 1),
-        duration: KMotion.imageFade,
-        builder: (context, o, child) => o >= 1 ? child! : Opacity(opacity: o, child: child),
-        child: video,
+        show: _instant || _hasFrame,
+        instant: _instant,
+        child: RepaintBoundary(
+          child: _FittedVideo(controller: c, whole: whole),
+        ),
       );
     }
 
+    final title = ep.titleFor(lang);
+    final summary = ep.summaryFor(lang);
     final layers = <Widget>[
-      if (whole)
-        Positioned.fill(
-          child: VideoBackdrop(
-            child: KImage(ep.poster, seed: ep.id, placeholderColor: Colors.black, cacheWidth: 360),
+      if (whole) Positioned.fill(child: VideoBackdrop(source: ep.poster)),
+      // Poster under the video, both under the veil of a locked part (the
+      // veil wipes away when it unlocks).
+      Positioned.fill(
+        child: VeilReveal(
+          locked: widget.locked,
+          lockSize: 56,
+          shakeTick: _shake,
+          premium: widget.premiumLock,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              poster,
+              // Video + anti-piracy: FLAG_SECURE (Android) while this is the
+              // current page, blur while the iOS screen is recorded, moving
+              // viewer watermark when the server asked for it.
+              SecureVideoGuard(
+                active: widget.current && !widget.locked,
+                watermark: ready && _pool.watermarkOf(ep.id),
+                userId: context.select<AuthService?, String?>((a) => a?.userId),
+                child: video,
+              ),
+            ],
           ),
         ),
-      Positioned.fill(child: poster),
-      // Video + anti-piracy: FLAG_SECURE (Android) while this is the current
-      // page, blur while the iOS screen is recorded, moving viewer watermark
-      // when the server asked for it.
-      Positioned.fill(
-        child: SecureVideoGuard(
-          active: widget.current && !widget.locked,
-          watermark: ready && _pool.watermarkOf(ep.id),
-          userId: context.select<AuthService?, String?>((a) => a?.userId),
-          child: video ?? const SizedBox.expand(),
-        ),
       ),
-      if (widget.locked) const Positioned.fill(child: ColoredBox(color: Color(0x99000000))),
       // Soft gradient scrims (no hard edge across the video).
-      // Tall enough (status bar + 120) that the header reads over bright art.
       Positioned(
         left: 0,
         right: 0,
         top: 0,
-        height: media.padding.top + 120,
+        height: media.padding.top + 124,
         child: const IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x8C000000), Color(0x4D000000), Color(0x00000000)],
-                stops: [0, 0.55, 1],
-              ),
-            ),
-          ),
+          child: DecoratedBox(decoration: BoxDecoration(gradient: videoTopScrim)),
         ),
       ),
-      const Positioned(
+      Positioned(
         left: 0,
         right: 0,
         bottom: 0,
-        height: 340,
-        child: IgnorePointer(
+        height: videoBottomScrimHeight(media.size.height),
+        child: const IgnorePointer(
           child: DecoratedBox(decoration: BoxDecoration(gradient: videoBottomScrim)),
+        ),
+      ),
+      // Paused: the frame dims a little (colour alpha, no layer).
+      Positioned.fill(
+        child: IgnorePointer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: paused ? 1 : 0),
+            duration: KMotion.micro,
+            builder: (context, v, _) => ColoredBox(color: Color.fromRGBO(0, 0, 0, 0.2 * v)),
+          ),
         ),
       ),
       // Gesture surface: tap = play/pause, double tap = like, hold = 2x.
@@ -845,38 +933,43 @@ class _EpisodePageState extends State<_EpisodePage> {
           onLongPressCancel: _onLongPressEnd,
         ),
       ),
-      // Center state: play / pause flash / lock / error.
-      Positioned.fill(
-        child: IgnorePointer(
-          ignoring: !(widget.locked || _error),
+      // Centre: play/pause glyph, or the error card.
+      if (_error)
+        Positioned.fill(
           child: Align(
             alignment: const Alignment(0, -0.12),
-            child: _CenterState(
-              locked: widget.locked,
-              error: _error,
-              paused: _userPaused && !_ended,
-              flash: _flash,
-              unlockLabel: s.unlockShort,
-              errorText: _denied ? s.videoLocked : s.videoError,
+            child: _ErrorCard(
+              text: _denied ? s.videoLocked : s.videoError,
+              denied: _denied,
               retryLabel: s.retry,
-              onUnlock: widget.onUnlock,
               onRetry: _manualRetry,
-              pauseLabel: s.pause,
-              playLabel: s.play,
+            ),
+          ),
+        )
+      else if (!widget.locked)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Center(
+              child: _PlayPauseFlash(paused: paused, flash: _flash, label: paused ? s.play : s.pause),
             ),
           ),
         ),
-      ),
-      Positioned.fill(
-        child: IgnorePointer(
-          child: Align(
-            alignment: const Alignment(0, -0.12),
-            child: _LoadingPulse(waiting: waiting && !_userPaused),
+      // Locked: the veil's lock sits in the centre; Unlock just below it.
+      if (widget.locked && !_error)
+        Positioned.fill(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 140),
+              child: KButton(
+                label: s.unlockShort,
+                onTap: widget.onUnlock,
+                expand: false,
+                variant: KButtonVariant.light,
+                icon: Icons.lock_open_rounded,
+              ),
+            ),
           ),
         ),
-      ),
-      for (final b in _bursts)
-        _HeartBurst(key: ValueKey(b.id), at: b.at, onDone: () => setState(() => _bursts.remove(b))),
       if (_fast)
         Positioned(
           top: media.padding.top + 72,
@@ -891,8 +984,8 @@ class _EpisodePageState extends State<_EpisodePage> {
       // Top bar.
       Positioned(
         top: media.padding.top + 4,
-        left: 12,
-        right: 12,
+        left: 4,
+        right: KSpace.gutter,
         child: _TopBar(
           seriesTitle: series?.titleFor(lang) ?? '',
           episodeLine: s.episodeOf(ep.episodeNumber, widget.total),
@@ -901,52 +994,69 @@ class _EpisodePageState extends State<_EpisodePage> {
           onSeries: widget.onSeries,
         ),
       ),
-      // Right rail: between the top bar and the captions, whatever the
-      // phone height and text size.
+      // Right rail: below the top bar, down to the captions' baseline (the
+      // captions stop 88 dp short of the edge), whatever the phone height
+      // and text size.
       Positioned(
-        right: 12,
+        right: 0,
         top: media.padding.top + 60,
-        bottom: bottom + 166,
-        child: _Rail(episode: ep, onEpisodes: widget.onEpisodes),
+        bottom: bottom + 104,
+        child: _Rail(episode: ep, onEpisodes: widget.onEpisodes, popTick: _likePop),
       ),
       // Title + description.
       Positioned(
         left: KSpace.gutter,
-        right: 80,
-        bottom: bottom + 62,
+        right: 88,
+        bottom: bottom + 98,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             if (series?.appOnly ?? false) ...[
               KBadge(s.appOnlyBadge, tone: KBadgeTone.primary),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
             ],
             Text(
-              ep.titleFor(lang),
+              title,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: KText.title.copyWith(fontWeight: FontWeight.w700, color: Colors.white),
+              style: KText.forText(KText.title.copyWith(color: Colors.white, shadows: railLabelShadows), title),
             ),
-            if (ep.summaryFor(lang).isNotEmpty) ...[
-              const SizedBox(height: 6),
-              _Summary(text: ep.summaryFor(lang), more: s.more, less: s.less),
-            ],
+            if (summary.isNotEmpty) ...[const SizedBox(height: 6), _Summary(text: summary, more: s.more, less: s.less)],
           ],
         ),
       ),
-      // Scrub bar + time + swipe hint.
+      // 85 %: the next part slides in, already "ready".
+      if (_teaser && next != null && widget.current && !_ended && !widget.locked)
+        Positioned(
+          right: 12,
+          bottom: bottom + 30,
+          child: _NextTeaser(
+            next: next,
+            kicker: switch (widget.nextGate) {
+              Gate.adOrPremium => s.oneAdUnlocks(math.max(1, widget.nextBatch)).toUpperCase(),
+              Gate.premiumOnly => s.premiumOnlyLabel.toUpperCase(),
+              _ => s.nextPartReady(partNumberOf(next)),
+            },
+            locked: widget.nextGate == Gate.adOrPremium || widget.nextGate == Gate.premiumOnly,
+            premium: widget.nextGate == Gate.premiumOnly,
+            swipe: s.swipeUpShort,
+            onTap: widget.onSwipeNext,
+          ),
+        ),
+      // Ember progress (+ the swipe hint for the first seconds).
       Positioned(
         left: KSpace.gutter,
         right: KSpace.gutter,
-        bottom: bottom + 14,
+        bottom: bottom + 2,
         child: _ScrubBar(
           controller: ready ? c : null,
           fallbackDuration: ep.duration,
           onSeek: _seek,
           loading: waiting,
+          previewFraction: QaScreens.posterOnly && widget.current && next != null ? 0.85 : null,
           positionText: (pos, dur) => s.positionOf(formatDuration(pos), formatDuration(dur)),
-          hint: widget.next == null ? '' : s.swipeUpFor(widget.next!.episodeNumber),
+          hint: next == null || _teaser ? '' : s.swipeUpFor(next.episodeNumber),
         ),
       ),
       if (_ended && widget.current)
@@ -956,11 +1066,12 @@ class _EpisodePageState extends State<_EpisodePage> {
               selector: (_, p) => p.autoplay,
               builder: (context, autoplay, _) => NextUpOverlay(
                 finished: ep,
-                next: widget.next,
-                autoplay: autoplay && widget.next != null && widget.active,
+                next: next,
+                autoplay: autoplay && next != null && widget.active,
                 onPlayNext: widget.onPlayNext,
                 onClose: widget.onClose,
                 onShare: () => AppNav.showShareSheet(context, ep.id),
+                streakDay: _streakDay,
               ),
             ),
           ),
@@ -974,16 +1085,11 @@ class _EpisodePageState extends State<_EpisodePage> {
   }
 }
 
-class _Burst {
-  _Burst(this.id, this.at);
-  final int id;
-  final Offset at;
-}
-
 // ==================================================================== video
 
-/// Poster decode width shared by the page and the next-part precache.
-const _posterCacheWidth = 720;
+/// Poster decode width shared by the page, the next-part precache and
+/// NextUp's "turn the page" poster (one cache entry, never a black frame).
+const _posterCacheWidth = nextPosterCacheWidth;
 
 /// Hero flight: the thumbnail the viewer tapped (already in memory).
 Widget _thumbShuttle(
@@ -997,9 +1103,59 @@ Widget _thumbShuttle(
   return hero.child;
 }
 
+/// Fades the video in over the poster (180 ms) once it has a frame. A
+/// FadeTransition, so no layer is left once it is opaque.
+class _VideoFade extends StatefulWidget {
+  const _VideoFade({super.key, required this.show, required this.instant, required this.child});
+  final bool show;
+  final bool instant;
+  final Widget child;
+
+  @override
+  State<_VideoFade> createState() => _VideoFadeState();
+}
+
+class _VideoFadeState extends State<_VideoFade> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(
+    vsync: this,
+    duration: KMotion.videoFade,
+    value: widget.instant && widget.show ? 1 : 0,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_VideoFade old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync() {
+    if (!widget.show) return;
+    if (context.reduceMotion) {
+      _a.value = 1;
+    } else if (_a.value < 1 && !_a.isAnimating) {
+      unawaited(_a.forward());
+    }
+  }
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
+}
+
 /// Fills the screen with a vertical video on phones; on tablets ([whole])
-/// it shows whole over the blurred poster. Wide (16:9) videos are
-/// letterboxed instead of cropped.
+/// it shows whole over the soft poster. Wide (16:9) videos are letterboxed
+/// instead of cropped.
 class _FittedVideo extends StatelessWidget {
   const _FittedVideo({required this.controller, this.whole = false});
   final VideoPlayerController controller;
@@ -1024,6 +1180,8 @@ class _FittedVideo extends StatelessWidget {
 
 // ==================================================================== chrome
 
+/// Close chevron + series title and "Episode 2 of 32" (rolls on page
+/// change). The title opens the series.
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.seriesTitle,
@@ -1043,91 +1201,69 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final titleStyle = KText.bodyStrong.copyWith(height: 20 / 15, color: Colors.white, shadows: railLabelShadows);
+    final lineStyle = KText.caption.copyWith(color: const Color(0xCCFFFFFF), shadows: railLabelShadows);
+    // Over video, the header grows to 1.3x text at most so it never runs
+    // into the rail below it on small phones.
+    return MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: _row(titleStyle, lineStyle));
+  }
+
+  Widget _row(TextStyle titleStyle, TextStyle lineStyle) {
     return Row(
       children: [
         Pressable(
           onTap: onClose,
           semanticLabel: closeLabel,
-          child: Container(
-            width: 48,
-            height: 48,
-            decoration: railCircle,
-            alignment: Alignment.center,
-            child: const Icon(Icons.keyboard_arrow_down_rounded, size: 30, color: Colors.white),
+          child: const SizedBox(
+            width: KSize.tapTarget,
+            height: KSize.tapTarget,
+            child: Icon(Icons.keyboard_arrow_down_rounded, size: 30, color: Colors.white, shadows: railLabelShadows),
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 2),
         Flexible(
           child: Pressable(
             onTap: onSeries,
             scale: .98,
-            semanticLabel: seriesTitle,
+            semanticLabel: '$seriesTitle, $episodeLine',
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: KSize.tapTarget),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          seriesTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: KText.caption.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                            shadows: railLabelShadows,
-                          ),
-                        ),
-                        Text(
-                          episodeLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: KText.caption.copyWith(
-                            fontSize: 12,
-                            color: const Color(0xD9FFFFFF),
-                            fontWeight: FontWeight.w400,
-                            shadows: railLabelShadows,
-                          ),
-                        ),
-                      ],
-                    ),
+                  Text(
+                    seriesTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: KText.forText(titleStyle, seriesTitle, minHeight: 1.4),
                   ),
-                  const SizedBox(width: 2),
-                  const Icon(
-                    Icons.chevron_right_rounded,
-                    size: 18,
-                    color: Color(0xE6FFFFFF),
-                    shadows: railLabelShadows,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OdometerText(episodeLine, style: KText.forText(lineStyle, episodeLine, minHeight: 1.4)),
                   ),
                 ],
               ),
             ),
           ),
         ),
-        // Keeps the tappable title off the right edge (room for the rail).
-        const SizedBox(width: KSpace.s8),
       ],
     );
   }
 }
 
 class _RoundIcon extends StatelessWidget {
-  const _RoundIcon({required this.icon, this.size = 48, this.iconSize = 24, this.bg});
+  const _RoundIcon({required this.icon, this.iconSize = 24});
   final IconData icon;
-  final double size;
   final double iconSize;
-  final Color? bg;
 
   @override
   Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(color: bg ?? const Color(0x73000000), shape: BoxShape.circle),
+    width: 48,
+    height: 48,
+    decoration: railCircle,
     alignment: Alignment.center,
     child: Icon(icon, size: iconSize, color: Colors.white),
   );
@@ -1158,9 +1294,12 @@ class _Pill extends StatelessWidget {
 
 /// Like / Save / Share / Episodes.
 class _Rail extends StatelessWidget {
-  const _Rail({required this.episode, required this.onEpisodes});
+  const _Rail({required this.episode, required this.onEpisodes, required this.popTick});
   final Episode episode;
   final VoidCallback onEpisodes;
+
+  /// Bumped by a double-tap: the heart pops.
+  final int popTick;
 
   @override
   Widget build(BuildContext context) {
@@ -1168,196 +1307,92 @@ class _Rail extends StatelessWidget {
     final liked = context.select<UserPrefs, bool>((p) => p.isLiked(episode.id));
     final saved = context.select<UserPrefs, bool>((p) => p.inMyList(episode.seriesId));
     final prefs = context.read<UserPrefs>();
+    final count = s.compactCount(episode.likes + (liked ? 1 : 0));
     return VideoRail(
       children: [
-        _RailButton(
-          label: s.compactCount(episode.likes + (liked ? 1 : 0)),
+        VideoRailButton(
+          label: count,
           semanticLabel: s.like,
           onTap: () => prefs.toggleLike(episode.id),
-          child: _PopIcon(
+          labelWidget: OdometerText(
+            count,
+            style: KText.rail.copyWith(color: Colors.white, shadows: railLabelShadows),
+          ),
+          child: RailPopIcon(
             on: liked,
+            popTick: popTick,
             icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
             color: liked ? _heartRed : Colors.white,
           ),
         ),
-        _RailButton(
+        VideoRailButton(
           label: saved ? s.saved : s.save,
           onTap: () async {
             final added = await prefs.toggleMyList(episode.seriesId);
             if (context.mounted) AppNav.toast(context, added ? s.addedToMyList : s.removedFromMyList);
           },
-          child: _PopIcon(
-            on: saved,
-            icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-            color: Colors.white,
-          ),
+          child: RailPopIcon(on: saved, icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
         ),
-        _RailButton(
+        VideoRailButton(
           label: s.share,
-          bg: _shareGreen,
+          background: _shareGreen,
           onTap: () => AppNav.showShareSheet(context, episode.id),
-          child: const Icon(Icons.ios_share_rounded, size: 24, color: Colors.white),
+          child: const Icon(Icons.share_rounded, size: 24, color: Colors.white),
         ),
-        _RailButton(
+        VideoRailButton(
           label: s.episodes,
           onTap: onEpisodes,
-          child: const Icon(Icons.menu_rounded, size: 26, color: Colors.white),
+          child: const Icon(Icons.playlist_play_rounded, size: 28, color: Colors.white),
         ),
       ],
     );
   }
 }
 
-class _RailButton extends StatelessWidget {
-  const _RailButton({required this.label, required this.child, required this.onTap, this.bg, this.semanticLabel});
-  final String label;
-  final Widget child;
-  final VoidCallback onTap;
-  final Color? bg;
-  final String? semanticLabel;
+/// Inline error over the poster: a warm-dark card with the reason and Retry.
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard({required this.text, required this.denied, required this.retryLabel, required this.onRetry});
+  final String text;
+  final bool denied;
+  final String retryLabel;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: semanticLabel ?? label,
-      // Grows with the label ("Episodes" at 1.3x text) up to what the
-      // 80dp caption gutter leaves; ellipsis only beyond that.
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 64, maxWidth: 84),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: bg == null ? railCircle : BoxDecoration(color: bg, shape: BoxShape.circle),
-              alignment: Alignment.center,
-              child: child,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: KText.caption.copyWith(
-                fontSize: 12,
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-                shadows: railLabelShadows,
-              ),
-            ),
-          ],
-        ),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: KSpace.s8),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+      decoration: BoxDecoration(
+        color: const Color(0xE6171513),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0x1FFFFFFF)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(denied ? Icons.lock_outline_rounded : Icons.wifi_off_rounded, size: 28, color: const Color(0xCCFFFFFF)),
+          const SizedBox(height: KSpace.s2),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: KText.forText(KText.body.copyWith(color: Colors.white), text),
+          ),
+          const SizedBox(height: KSpace.s3),
+          KButton(
+            label: retryLabel,
+            onTap: onRetry,
+            expand: false,
+            variant: KButtonVariant.video,
+            icon: Icons.refresh_rounded,
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Icon that pops to 135% when it turns on.
-class _PopIcon extends StatefulWidget {
-  const _PopIcon({required this.on, required this.icon, required this.color});
-  final bool on;
-  final IconData icon;
-  final Color color;
-
-  @override
-  State<_PopIcon> createState() => _PopIconState();
-}
-
-class _PopIconState extends State<_PopIcon> with SingleTickerProviderStateMixin {
-  late final AnimationController _a = AnimationController(vsync: this, duration: KMotion.like);
-
-  @override
-  void didUpdateWidget(_PopIcon old) {
-    super.didUpdateWidget(old);
-    if (widget.on && !old.on && !context.reduceMotion) _a.forward(from: 0);
-  }
-
-  @override
-  void dispose() {
-    _a.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _a,
-      builder: (context, child) {
-        final t = _a.value;
-        final scale = t == 0 ? 1.0 : 1 + (KMotion.likeScale - 1) * math.sin(t * math.pi);
-        return Transform.scale(scale: scale, child: child);
-      },
-      child: Icon(widget.icon, size: 26, color: widget.color),
-    );
-  }
-}
-
-/// Center: lock + Unlock, error + Retry, or the play/pause circle.
-class _CenterState extends StatelessWidget {
-  const _CenterState({
-    required this.locked,
-    required this.error,
-    required this.paused,
-    required this.flash,
-    required this.unlockLabel,
-    required this.errorText,
-    required this.retryLabel,
-    required this.onUnlock,
-    required this.onRetry,
-    required this.pauseLabel,
-    required this.playLabel,
-  });
-
-  final bool locked;
-  final bool error;
-  final bool paused;
-  final int flash;
-  final String unlockLabel;
-  final String errorText;
-  final String retryLabel;
-  final VoidCallback onUnlock;
-  final VoidCallback onRetry;
-  final String pauseLabel;
-  final String playLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    if (locked) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const _RoundIcon(icon: Icons.lock_rounded, size: 72, iconSize: 32),
-          const SizedBox(height: KSpace.s4),
-          KButton(label: unlockLabel, onTap: onUnlock, expand: false, variant: KButtonVariant.light),
-        ],
-      );
-    }
-    if (error) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: KSpace.s8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              errorText,
-              textAlign: TextAlign.center,
-              style: KText.body.copyWith(color: Colors.white),
-            ),
-            const SizedBox(height: KSpace.s3),
-            KButton(label: retryLabel, onTap: onRetry, expand: false, variant: KButtonVariant.light),
-          ],
-        ),
-      );
-    }
-    return _PlayPauseFlash(paused: paused, flash: flash, label: paused ? playLabel : pauseLabel);
-  }
-}
-
-/// Shows the play icon while paused; flashes the pause icon briefly after
-/// resuming.
+/// Shows the play glyph while paused (scales 0.8 → 1 and fades in, 150 ms);
+/// flashes the pause glyph briefly after resuming.
 class _PlayPauseFlash extends StatefulWidget {
   const _PlayPauseFlash({required this.paused, required this.flash, required this.label});
   final bool paused;
@@ -1369,6 +1404,7 @@ class _PlayPauseFlash extends StatefulWidget {
 }
 
 class _PlayPauseFlashState extends State<_PlayPauseFlash> {
+  static const _d = Duration(milliseconds: 150);
   bool _visible = false;
   Timer? _hide;
 
@@ -1379,7 +1415,7 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
       _visible = true;
       _hide?.cancel();
       if (!widget.paused) {
-        _hide = Timer(const Duration(milliseconds: 700), () {
+        _hide = Timer(const Duration(milliseconds: 600), () {
           if (mounted) setState(() => _visible = false);
         });
       }
@@ -1399,16 +1435,17 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
       label: widget.label,
       child: AnimatedOpacity(
         opacity: show ? 1 : 0,
-        duration: KMotion.base,
+        duration: _d,
         child: AnimatedScale(
-          scale: show || context.reduceMotion ? 1 : 0.85,
-          duration: KMotion.base,
-          curve: KMotion.easeOut,
-          child: _RoundIcon(
-            icon: widget.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-            size: 72,
-            iconSize: 40,
-            bg: const Color(0x66000000),
+          scale: show || context.reduceMotion ? 1 : 0.8,
+          duration: _d,
+          curve: KMotion.emphasized,
+          child: Container(
+            width: 72,
+            height: 72,
+            decoration: const BoxDecoration(color: Color(0x66000000), shape: BoxShape.circle),
+            alignment: Alignment.center,
+            child: Icon(widget.paused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 42, color: Colors.white),
           ),
         ),
       ),
@@ -1416,116 +1453,123 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
   }
 }
 
-/// A small rotating ring (deliberately not the play glyph, so it never reads
-/// as "paused, tap to play") while a slow load or buffer lasts more than
-/// 600 ms (a Timer, so fast loads never flash it).
-class _LoadingPulse extends StatefulWidget {
-  const _LoadingPulse({required this.waiting});
-  final bool waiting;
+/// 85 % teaser: a pill sliding in from the right with the next part's
+/// thumb, "PART 3 · READY" (or how it unlocks) and "Swipe up ↑". Tap = the
+/// same as a swipe up. One-shot slide, nothing loops over the video.
+class _NextTeaser extends StatefulWidget {
+  const _NextTeaser({
+    required this.next,
+    required this.kicker,
+    required this.swipe,
+    required this.locked,
+    required this.premium,
+    required this.onTap,
+  });
+
+  final Episode next;
+  final String kicker;
+  final String swipe;
+  final bool locked;
+  final bool premium;
+  final VoidCallback onTap;
 
   @override
-  State<_LoadingPulse> createState() => _LoadingPulseState();
+  State<_NextTeaser> createState() => _NextTeaserState();
 }
 
-class _LoadingPulseState extends State<_LoadingPulse> with SingleTickerProviderStateMixin {
-  static const _delay = Duration(milliseconds: 600);
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
-  Timer? _timer;
-  bool _show = false;
+class _NextTeaserState extends State<_NextTeaser> with SingleTickerProviderStateMixin {
+  late final AnimationController _in = AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
 
   @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(_LoadingPulse old) {
-    super.didUpdateWidget(old);
-    if (old.waiting != widget.waiting) _sync();
-  }
-
-  void _sync() {
-    _timer?.cancel();
-    if (widget.waiting) {
-      _timer = Timer(_delay, () {
-        if (!mounted) return;
-        setState(() => _show = true);
-        if (!context.reduceMotion) _pulse.repeat();
-      });
-    } else {
-      _pulse.stop();
-      if (_show) setState(() => _show = false);
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_in.value == 0 && !_in.isAnimating) {
+      if (context.reduceMotion) _in.duration = KMotion.micro;
+      unawaited(_in.forward());
     }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _pulse.dispose();
+    _in.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    const ring = SizedBox(
-      width: 44,
-      height: 44,
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: Color(0x4D000000), shape: BoxShape.circle),
-        child: Padding(
-          padding: EdgeInsets.all(10),
-          child: CustomPaint(painter: _ArcPainter()),
+    final reduce = context.reduceMotion;
+    final kicker = KText.forText(KText.kickerSmall.copyWith(color: Colors.white), widget.kicker, minHeight: 1.45);
+    final swipe = KText.forText(KText.caption.copyWith(color: const Color(0xCCFFFFFF)), widget.swipe, minHeight: 1.45);
+    Widget pill = Pressable(
+      onTap: widget.onTap,
+      semanticLabel: '${widget.kicker}. ${widget.swipe}',
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56, maxWidth: 220),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xB3000000),
+            borderRadius: BorderRadius.circular(KRadius.full),
+            border: Border.all(color: const Color(0x26FFFFFF)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 18, 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: 28,
+                    height: 46,
+                    child: VeilReveal(
+                      locked: widget.locked,
+                      premium: widget.premium,
+                      lockSize: 12,
+                      child: KImage(widget.next.poster, cacheWidth: KImage.cacheWidthFor(context, 28)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.kicker, maxLines: 1, overflow: TextOverflow.ellipsis, style: kicker),
+                      Text('${widget.swipe} ↑', maxLines: 1, overflow: TextOverflow.ellipsis, style: swipe),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
-    return AnimatedOpacity(
-      opacity: _show ? 1 : 0,
-      duration: KMotion.base,
-      child: context.reduceMotion ? ring : RotationTransition(turns: _pulse, child: ring),
+    pill = MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: pill);
+    if (reduce) return FadeTransition(opacity: _in, child: pill);
+    return SlideTransition(
+      position: Tween(
+        begin: const Offset(1.15, 0),
+        end: Offset.zero,
+      ).animate(CurvedAnimation(parent: _in, curve: KMotion.emphasized)),
+      child: pill,
     );
   }
 }
 
-/// A 270 degree white arc on a faint full track (the loading ring).
-class _ArcPainter extends CustomPainter {
-  const _ArcPainter();
+/// NextUp fades in over 300 ms (a FadeTransition: no layer once opaque).
+class _FadeIn extends StatefulWidget {
+  const _FadeIn({required this.child});
+  final Widget child;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5
-      ..color = const Color(0x33FFFFFF);
-    final arc = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round
-      ..color = const Color(0xE6FFFFFF);
-    canvas.drawArc(rect, 0, 2 * math.pi, false, track);
-    canvas.drawArc(rect, -math.pi / 2, math.pi * 1.5, false, arc);
-  }
-
-  @override
-  bool shouldRepaint(_ArcPainter old) => false;
+  State<_FadeIn> createState() => _FadeInState();
 }
 
-/// Double-tap heart: pops to 135% with a ring burst, then fades.
-class _HeartBurst extends StatefulWidget {
-  const _HeartBurst({super.key, required this.at, required this.onDone});
-  final Offset at;
-  final VoidCallback onDone;
-
-  @override
-  State<_HeartBurst> createState() => _HeartBurstState();
-}
-
-class _HeartBurstState extends State<_HeartBurst> with SingleTickerProviderStateMixin {
-  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 750))
-    ..forward().whenComplete(() {
-      if (mounted) widget.onDone();
-    });
+class _FadeInState extends State<_FadeIn> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 300))
+    ..forward();
 
   @override
   void dispose() {
@@ -1534,75 +1578,9 @@ class _HeartBurstState extends State<_HeartBurst> with SingleTickerProviderState
   }
 
   @override
-  Widget build(BuildContext context) {
-    const size = 96.0;
-    final reduce = context.reduceMotion;
-    return Positioned(
-      left: widget.at.dx - size / 2,
-      top: widget.at.dy - size / 2,
-      width: size,
-      height: size,
-      child: IgnorePointer(
-        child: AnimatedBuilder(
-          animation: _a,
-          builder: (context, _) {
-            // 0..0.4 = 300 ms pop (0 → 135% → 100%), then fade out.
-            final t = _a.value;
-            final pop = (t / 0.4).clamp(0.0, 1.0);
-            final scale = reduce
-                ? 1.0
-                : pop < 0.6
-                ? Curves.easeOut.transform(pop / 0.6) * KMotion.likeScale
-                : KMotion.likeScale - (KMotion.likeScale - 1) * Curves.easeInOut.transform((pop - 0.6) / 0.4);
-            final fade = t < 0.6 ? 1.0 : 1 - (t - 0.6) / 0.4;
-            final ring = Curves.easeOut.transform(pop);
-            return Opacity(
-              opacity: fade.clamp(0.0, 1.0),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (!reduce)
-                    Transform.scale(
-                      scale: 0.6 + ring * 0.9,
-                      child: Container(
-                        width: size,
-                        height: size,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: _heartRed.withValues(alpha: (1 - ring) * 0.8), width: 3),
-                        ),
-                      ),
-                    ),
-                  Transform.scale(
-                    scale: scale,
-                    child: const Icon(
-                      Icons.favorite_rounded,
-                      size: 72,
-                      color: _heartRed,
-                      shadows: [Shadow(color: Color(0x66000000), blurRadius: 12)],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _FadeIn extends StatelessWidget {
-  const _FadeIn({required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: 1),
-    duration: KMotion.base,
-    curve: KMotion.easeOut,
-    builder: (context, v, child) => Opacity(opacity: v, child: child),
-    child: child,
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: CurvedAnimation(parent: _a, curve: KMotion.easeOut),
+    child: widget.child,
   );
 }
 
@@ -1620,7 +1598,7 @@ class _Summary extends StatefulWidget {
 }
 
 class _SummaryState extends State<_Summary> {
-  static const _maxLines = 3;
+  static const _maxLines = 2;
   bool _expanded = false;
 
   // Cache: truncation for (text, width, scale).
@@ -1665,8 +1643,11 @@ class _SummaryState extends State<_Summary> {
 
   @override
   Widget build(BuildContext context) {
-    final style = KText.caption.copyWith(color: const Color(0xE6FFFFFF), fontWeight: FontWeight.w400, height: 19 / 13);
-    final moreStyle = style.copyWith(color: Colors.white, fontWeight: FontWeight.w700);
+    final style = KText.forText(
+      KText.body.copyWith(fontSize: 14, height: 20 / 14, color: const Color(0xCCFFFFFF), shadows: railLabelShadows),
+      widget.text,
+    );
+    final moreStyle = style.copyWith(color: Colors.white, fontWeight: FontWeight.w600);
     return LayoutBuilder(
       builder: (context, box) {
         final scaler = MediaQuery.textScalerOf(context);
@@ -1700,9 +1681,11 @@ class _SummaryState extends State<_Summary> {
 
 // ==================================================================== scrub bar
 
-/// 4 px saffron progress with a white thumb. Drag or tap to seek. The fill
-/// is interpolated every frame between the plugin's position updates so it
-/// moves smoothly; only this bar repaints.
+/// The ember progress: 3 dp saffron fill with a static ember head. On touch
+/// it grows to 6 dp with a 16 dp saffron thumb and a time bubble above the
+/// finger. Drag or tap to seek (no haptics). The fill is interpolated every
+/// frame between the plugin's position updates; only the bar repaints.
+/// Above it, the swipe hint shows for the first 5 s of each part.
 class _ScrubBar extends StatefulWidget {
   const _ScrubBar({
     required this.controller,
@@ -1711,16 +1694,20 @@ class _ScrubBar extends StatefulWidget {
     required this.positionText,
     required this.hint,
     this.loading = false,
+    this.previewFraction,
   });
 
   final VideoPlayerController? controller;
 
-  /// Loading / buffering: indeterminate sweep, no thumb.
+  /// Loading / buffering: an ember sweep along the track.
   final bool loading;
   final Duration fallbackDuration;
   final Future<void> Function(double fraction) onSeek;
   final String Function(Duration pos, Duration dur) positionText;
   final String hint;
+
+  /// Design QA (still poster): a fixed fill.
+  final double? previewFraction;
 
   @override
   State<_ScrubBar> createState() => _ScrubBarState();
@@ -1729,10 +1716,6 @@ class _ScrubBar extends StatefulWidget {
 class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_onTick);
   final _fraction = ValueNotifier<double>(0);
-
-  /// Indeterminate sweep phase 0..1 (one pass every 1.2 s) while loading.
-  final _sweep = ValueNotifier<double>(0);
-  static const _sweepPeriod = 1200;
   double? _drag;
 
   // Last plugin update, for interpolation.
@@ -1740,7 +1723,7 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
   Duration _baseAt = Duration.zero;
   Duration _now = Duration.zero;
 
-  /// Whole seconds shown in the label (rebuilds only when it changes).
+  /// Whole seconds (the time bubble and the hint rebuild only on change).
   final _second = ValueNotifier<int>(0);
 
   @override
@@ -1752,29 +1735,16 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
   @override
   void didUpdateWidget(_ScrubBar old) {
     super.didUpdateWidget(old);
-    if (!identical(old.controller, widget.controller)) _bind(old.controller, widget.controller);
-    if (old.loading != widget.loading) _syncTicker();
-  }
-
-  /// Reduce motion, cached in didChangeDependencies (initState can't read it).
-  bool _reduce = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final reduce = context.reduceMotion;
-    if (reduce != _reduce) {
-      _reduce = reduce;
-      _syncTicker();
+    if (!identical(old.controller, widget.controller)) {
+      _bind(old.controller, widget.controller);
+    } else if (old.previewFraction != widget.previewFraction) {
+      _onValue();
     }
   }
 
-  bool get _sweeping => widget.loading && !_reduce;
-
-  /// Runs the ticker while playing (smooth fill) or loading (sweep).
+  /// Runs the ticker while playing (smooth fill).
   void _syncTicker() {
-    final playing = widget.controller?.value.isPlaying ?? false;
-    final run = playing || _sweeping;
+    final run = widget.controller?.value.isPlaying ?? false;
     if (run && !_ticker.isActive) {
       _ticker.start();
       _now = Duration.zero;
@@ -1793,8 +1763,8 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
   void _onValue() {
     final c = widget.controller;
     if (c == null) {
-      _fraction.value = 0;
-      _second.value = 0;
+      _fraction.value = widget.previewFraction ?? 0;
+      _second.value = widget.previewFraction == null ? 0 : 99;
       _syncTicker();
       return;
     }
@@ -1807,10 +1777,6 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
 
   void _onTick(Duration elapsed) {
     _now = elapsed;
-    if (widget.loading) {
-      _sweep.value = (elapsed.inMilliseconds % _sweepPeriod) / _sweepPeriod;
-      return;
-    }
     final c = widget.controller;
     if (c == null) return;
     final v = c.value;
@@ -1836,7 +1802,6 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
     widget.controller?.removeListener(_onValue);
     _ticker.dispose();
     _fraction.dispose();
-    _sweep.dispose();
     _second.dispose();
     super.dispose();
   }
@@ -1865,10 +1830,31 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
     final saffron = KahaniColors.video.primary;
     final enabled = widget.controller != null;
     final dragging = _drag != null;
+    final hintStyle = KText.forText(
+      KText.caption.copyWith(color: const Color(0xCCFFFFFF), shadows: railLabelShadows),
+      widget.hint,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (widget.hint.isNotEmpty)
+          IgnorePointer(
+            child: ValueListenableBuilder<int>(
+              valueListenable: _second,
+              builder: (context, sec, _) => AnimatedOpacity(
+                opacity: sec < 5 && !dragging ? 1 : 0,
+                duration: KMotion.base,
+                child: Text(
+                  widget.hint,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: hintStyle,
+                ),
+              ),
+            ),
+          ),
         LayoutBuilder(
           builder: (context, box) => GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -1882,120 +1868,81 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
                   }
                 : null,
             child: SizedBox(
-              height: 24,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _BarPainter(
-                    fraction: _fraction,
-                    sweep: _sweep,
-                    color: saffron,
-                    thumb: enabled && !widget.loading,
-                    thumbRadius: dragging ? 9 : 7,
-                    loading: widget.loading,
-                    reduceMotion: context.reduceMotion,
+              height: 28,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned.fill(
+                    child: Center(
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(end: dragging ? 6 : 3),
+                        duration: KMotion.fast,
+                        builder: (context, h, _) => EmberProgress(
+                          listenable: _fraction,
+                          height: h,
+                          radius: h / 2,
+                          onVideo: true,
+                          head: !dragging,
+                          buffering: widget.loading,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (dragging)
+                    Positioned.fill(
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _fraction,
+                        builder: (context, f, _) {
+                          final x = box.maxWidth * f;
+                          final label = widget.positionText(Duration(seconds: _second.value), _duration);
+                          return Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                left: x - 8,
+                                top: 6,
+                                child: Container(
+                                  width: 16,
+                                  height: 16,
+                                  decoration: BoxDecoration(color: saffron, shape: BoxShape.circle),
+                                ),
+                              ),
+                              Positioned(
+                                left: (x - 60).clamp(0.0, math.max(0.0, box.maxWidth - 120)),
+                                width: 120,
+                                bottom: 32,
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xE6171513),
+                                      borderRadius: BorderRadius.circular(KRadius.full),
+                                    ),
+                                    child: Text(
+                                      label,
+                                      maxLines: 1,
+                                      style: KText.caption.copyWith(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
-        Row(
-          children: [
-            ValueListenableBuilder<int>(
-              valueListenable: _second,
-              builder: (context, sec, _) => Text(
-                widget.positionText(Duration(seconds: sec), _duration),
-                style: KText.caption.copyWith(
-                  fontSize: 12,
-                  color: const Color(0xD9FFFFFF),
-                  fontWeight: FontWeight.w400,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-            const SizedBox(width: KSpace.s3),
-            Expanded(
-              child: Text(
-                widget.hint,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-                style: KText.caption.copyWith(
-                  fontSize: 12,
-                  color: const Color(0xD9FFFFFF),
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-            ),
-          ],
-        ),
       ],
     );
   }
-}
-
-class _BarPainter extends CustomPainter {
-  _BarPainter({
-    required this.fraction,
-    required this.sweep,
-    required this.color,
-    required this.thumb,
-    required this.thumbRadius,
-    required this.loading,
-    required this.reduceMotion,
-  }) : super(repaint: Listenable.merge([fraction, sweep]));
-
-  final ValueNotifier<double> fraction;
-  final ValueNotifier<double> sweep;
-  final Color color;
-  final bool thumb;
-  final double thumbRadius;
-  final bool loading;
-  final bool reduceMotion;
-
-  static const _sweepWidth = 80.0;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final y = size.height / 2;
-    final track = RRect.fromRectAndRadius(Rect.fromLTWH(0, y - 2, size.width, 4), const Radius.circular(2));
-    canvas.drawRRect(track, Paint()..color = const Color(0x4DFFFFFF));
-    final x = size.width * fraction.value;
-    if (x > 0) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(Rect.fromLTWH(0, y - 2, x, 4), const Radius.circular(2)),
-        Paint()..color = color,
-      );
-    }
-    if (loading) {
-      final paint = Paint()..color = color.withValues(alpha: .8);
-      if (reduceMotion) {
-        // Static hint instead of motion.
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromLTWH(0, y - 2, size.width * 0.4, 4), const Radius.circular(2)),
-          paint,
-        );
-      } else {
-        final left = -_sweepWidth + (size.width + _sweepWidth) * sweep.value;
-        final l = math.max(0.0, left);
-        final r = math.min(size.width, left + _sweepWidth);
-        if (r > l) {
-          canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(l, y - 2, r, y + 2), const Radius.circular(2)), paint);
-        }
-      }
-    }
-    if (thumb) canvas.drawCircle(Offset(x, y), thumbRadius, Paint()..color = Colors.white);
-  }
-
-  @override
-  bool shouldRepaint(_BarPainter old) =>
-      old.color != color ||
-      old.thumb != thumb ||
-      old.thumbRadius != thumbRadius ||
-      old.fraction != fraction ||
-      old.sweep != sweep ||
-      old.loading != loading ||
-      old.reduceMotion != reduceMotion;
 }
 
 // ==================================================================== sheet + misc

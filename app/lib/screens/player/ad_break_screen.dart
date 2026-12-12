@@ -11,14 +11,14 @@ import '../../services/ad_service.dart';
 import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
 
-/// Gold is reserved for Premium: here only "Watch without ads · Premium",
-/// so the way out of ads stands apart from the ad itself.
-const _premiumGold = KAccent.goldOnBlack;
+/// Seconds before the native fallback can be skipped. Gold is reserved for
+/// Premium: here only "Watch without ads · Premium", so the way out of ads
+/// stands apart from the ad itself.
 const _skipAfter = 5;
 
 enum _Phase { interstitial, waitingNative, native }
 
-/// Screen 09 — ad break between episodes (never mid-story). Pure black.
+/// Screen 09 — ad break between episodes (never mid-story). A dark stage.
 ///
 /// Shows the AdMob interstitial; if none is loaded it falls back to a
 /// medium native ad with "Skip in 5". With no ad at all it closes at once.
@@ -41,6 +41,7 @@ class _AdBreakScreenState extends State<AdBreakScreen> with SingleTickerProvider
   _Phase _phase = _Phase.interstitial;
   NativeAd? _ad;
   bool _done = false;
+  bool _canSkip = false;
   Timer? _loadTimeout;
   late final AnimationController _skip = AnimationController(
     vsync: this,
@@ -50,6 +51,11 @@ class _AdBreakScreenState extends State<AdBreakScreen> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
+    _skip.addStatusListener((st) {
+      if (st != AnimationStatus.completed || !mounted || _canSkip) return;
+      KHaptics.light();
+      setState(() => _canSkip = true);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
@@ -115,205 +121,91 @@ class _AdBreakScreenState extends State<AdBreakScreen> with SingleTickerProvider
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
-      child: Theme(
-        // Always black: token-driven widgets use the video palette.
-        data: Theme.of(context).copyWith(extensions: const [KahaniColors.video]),
-        child: AnimatedBuilder(
-          animation: _skip,
-          builder: (context, _) {
-            final canSkip = _skip.isCompleted;
-            return PopScope(
-              canPop: canSkip || _done,
-              child: Scaffold(
-                backgroundColor: Colors.black,
-                body: !showFallback
-                    ? const SizedBox.expand()
-                    : AnimatedOpacity(
-                        opacity: 1,
-                        duration: KMotion.base,
+      // Always a dark stage: token-driven widgets use the warm-dark palette.
+      child: KStage(
+        child: PopScope(
+          canPop: _canSkip || _done,
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            body: !showFallback
+                ? const SizedBox.expand()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(KSpace.gutter, media.padding.top + 4, KSpace.s3, 8),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 56),
+                          child: Row(
+                            children: [
+                              KBadge(s.adBadge, tone: KBadgeTone.gold),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  s.shortBreak,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: KText.forText(
+                                    KText.caption.copyWith(color: const Color(0xCCFFFFFF)),
+                                    s.shortBreak,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _SkipControl(
+                                progress: _skip,
+                                canSkip: _canSkip,
+                                skipLabel: s.skipAd,
+                                waitLabel: s.skipIn,
+                                onSkip: _finish,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
+                          child: _AdArea(ad: _phase == _Phase.native ? _ad : null),
+                        ),
+                      ),
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          KSpace.gutter,
+                          KSpace.s4,
+                          KSpace.gutter,
+                          (media.padding.bottom + KSpace.s4).clamp(32.0, double.infinity),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Padding(
-                              padding: EdgeInsets.fromLTRB(KSpace.gutter, media.padding.top + 8, KSpace.gutter, 12),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0x29FFFFFF),
-                                      borderRadius: BorderRadius.circular(KRadius.xs),
-                                    ),
-                                    child: Text(
-                                      s.adBadge,
-                                      style: KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      s.shortBreak,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      // Slightly tight so the English line fits beside "Skip in 5" on 390 pt.
-                                      style: KText.caption.copyWith(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: -0.15,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  _SkipButton(
-                                    label: canSkip
-                                        ? s.skipAd
-                                        : s.skipIn((_skipAfter * (1 - _skip.value)).ceil().clamp(1, _skipAfter)),
-                                    onTap: canSkip ? _finish : null,
-                                  ),
-                                ],
+                            EmberProgress(listenable: _skip, height: 3, onVideo: true),
+                            if (next != null) ...[
+                              const SizedBox(height: KSpace.s4),
+                              _UpNext(
+                                poster: next.poster,
+                                kicker: s.upNextLower(next.episodeNumber),
+                                title: next.titleFor(s.lang),
+                                progress: _skip,
                               ),
-                            ),
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-                                child: _AdArea(ad: _phase == _Phase.native ? _ad : null),
+                            ],
+                            if (premium.available && !premium.isPremium) ...[
+                              const SizedBox(height: KSpace.s4),
+                              Sheen(
+                                maxRuns: 1,
+                                borderRadius: BorderRadius.circular(KRadius.full),
+                                child: KButton(
+                                  label: s.watchWithoutAds,
+                                  onTap: _goPremium,
+                                  variant: KButtonVariant.gold,
+                                ),
                               ),
-                            ),
-                            Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                KSpace.gutter,
-                                KSpace.s4,
-                                KSpace.gutter,
-                                (media.padding.bottom + KSpace.s4).clamp(32.0, double.infinity),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(KRadius.full),
-                                    child: SizedBox(
-                                      height: 4,
-                                      child: LinearProgressIndicator(
-                                        value: _skip.value,
-                                        backgroundColor: const Color(0x33FFFFFF),
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                  if (next != null) ...[
-                                    const SizedBox(height: KSpace.s3),
-                                    Row(
-                                      children: [
-                                        SizedBox(
-                                          width: 52,
-                                          height: 72,
-                                          child: ClipRRect(
-                                            borderRadius: BorderRadius.circular(10),
-                                            child: KImage(
-                                              next.poster,
-                                              seed: next.id,
-                                              cacheWidth: (52 * media.devicePixelRatio).round(),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: KSpace.s3),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                s.upNextLower(next.episodeNumber),
-                                                style: KText.caption.copyWith(
-                                                  fontSize: 12,
-                                                  color: const Color(0xBFFFFFFF),
-                                                  fontWeight: FontWeight.w400,
-                                                ),
-                                              ),
-                                              Text(
-                                                next.titleFor(s.lang),
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: KText.bodyStrong.copyWith(color: Colors.white),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                  if (premium.available && !premium.isPremium) ...[
-                                    const SizedBox(height: KSpace.s3),
-                                    Pressable(
-                                      onTap: _goPremium,
-                                      semanticLabel: s.watchWithoutAds,
-                                      child: Container(
-                                        height: 48,
-                                        padding: const EdgeInsets.symmetric(horizontal: KSpace.s4),
-                                        decoration: BoxDecoration(
-                                          color: _premiumGold,
-                                          borderRadius: BorderRadius.circular(KRadius.md),
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            const CrownIcon(size: 18, color: Color(0xFF111113)),
-                                            const SizedBox(width: 8),
-                                            Flexible(
-                                              child: Text(
-                                                s.watchWithoutAds,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: KText.bodyStrong.copyWith(
-                                                  fontSize: 14,
-                                                  color: const Color(0xFF111113),
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _SkipButton extends StatelessWidget {
-  const _SkipButton({required this.label, this.onTap});
-  final String label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onTap != null;
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: AnimatedContainer(
-        duration: KMotion.base,
-        height: KSize.chipHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: enabled ? Colors.white : const Color(0x24FFFFFF),
-          borderRadius: BorderRadius.circular(KRadius.full),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          style: KText.caption.copyWith(
-            color: enabled ? const Color(0xFF111113) : Colors.white,
-            fontWeight: FontWeight.w600,
+                    ],
+                  ),
           ),
         ),
       ),
@@ -321,53 +213,181 @@ class _SkipButton extends StatelessWidget {
   }
 }
 
-/// The 9:16 area: the native ad centred on a dark card, or a shimmer
-/// while it loads (never a spinner).
+/// Skip: for 5 s a 40 dp countdown ring with the seconds left (not
+/// tappable); then it grows into a white "Skip ad ›" pill (220 ms
+/// overshoot). The light haptic fires when it becomes available.
+class _SkipControl extends StatelessWidget {
+  const _SkipControl({
+    required this.progress,
+    required this.canSkip,
+    required this.skipLabel,
+    required this.waitLabel,
+    required this.onSkip,
+  });
+
+  final AnimationController progress;
+  final bool canSkip;
+  final String skipLabel;
+  final String Function(int sec) waitLabel;
+  final VoidCallback onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = context.reduceMotion;
+    final Widget child;
+    if (!canSkip) {
+      child = AnimatedBuilder(
+        animation: progress,
+        builder: (context, _) {
+          final sec = (_skipAfter * (1 - progress.value)).ceil().clamp(1, _skipAfter);
+          return Semantics(
+            label: waitLabel(sec),
+            liveRegion: true,
+            child: ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: KSize.tapTarget,
+                child: Center(
+                  child: CountdownRing(
+                    progress: progress,
+                    color: KAccent.emberOnVideo,
+                    child: OdometerText('$sec', style: KText.countdown.copyWith(color: Colors.white)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    } else {
+      child = Pressable(
+        onTap: onSkip,
+        semanticLabel: skipLabel,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 112, minHeight: KSize.tapTarget),
+          padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(KRadius.full)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  skipLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.forText(KText.bodyStrong.copyWith(color: const Color(0xFF17130F)), skipLabel),
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, size: 20, color: Color(0xFF17130F)),
+            ],
+          ),
+        ),
+      );
+    }
+    return AnimatedSize(
+      duration: reduce ? Duration.zero : const Duration(milliseconds: 220),
+      curve: KMotion.overshoot,
+      alignment: Alignment.centerRight,
+      child: KeyedSubtree(key: ValueKey(canSkip), child: child),
+    );
+  }
+}
+
+/// Up next: a 64x112 poster whose veil lifts (75 % → 20 % black) across the
+/// 5 s break, "Up next · Episode N" and the title.
+class _UpNext extends StatelessWidget {
+  const _UpNext({required this.poster, required this.kicker, required this.title, required this.progress});
+  final String poster;
+  final String kicker;
+  final String title;
+  final Animation<double> progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(KRadius.sm),
+          child: SizedBox(
+            width: 64,
+            height: 112,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                KImage(poster, cacheWidth: KImage.cacheWidthFor(context, 64)),
+                AnimatedBuilder(
+                  animation: progress,
+                  builder: (context, _) =>
+                      ColoredBox(color: Color.fromRGBO(0, 0, 0, 0.75 - 0.55 * progress.value.clamp(0.0, 1.0))),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: KSpace.s3),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                kicker,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: KText.forText(KText.caption.copyWith(color: const Color(0xB3FFFFFF)), kicker),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: KText.forText(KText.heading.copyWith(color: Colors.white), title),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The 9:16 area: the native ad centred in a radius-20 frame with a
+/// hairline edge, or a warm shimmer while it loads (never a spinner). The
+/// ad itself is static: never transformed, faded or clipped by an animation.
 class _AdArea extends StatelessWidget {
   const _AdArea({required this.ad});
   final NativeAd? ad;
 
   @override
   Widget build(BuildContext context) {
-    // The card hugs the 320 px medium ad (plus padding) instead of filling
+    // The frame hugs the 320 px medium ad (plus padding) instead of filling
     // the screen with an empty box.
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 344),
         child: Container(
-          // Darker than the skeleton (0xFF1C1C1F) and with a hairline edge,
-          // so the card and its loading shimmer both read on black.
           decoration: BoxDecoration(
-            color: const Color(0xFF111113),
+            color: const Color(0xFF171513),
             borderRadius: BorderRadius.circular(KRadius.lg),
             border: Border.all(color: const Color(0x1FFFFFFF)),
           ),
           clipBehavior: Clip.antiAlias,
           alignment: Alignment.center,
           padding: const EdgeInsets.all(KSpace.s3),
-          child: AnimatedSwitcher(
-            duration: KMotion.base,
-            child: ad == null
-                ? Theme(
-                    key: const ValueKey('loading'),
-                    // Shimmer picks its greys from the brightness: dark on black.
-                    data: Theme.of(context).copyWith(brightness: Brightness.dark),
-                    child: const Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Shimmer(child: Skeleton(height: 320)),
-                        // A muted glyph so the loading card never reads as empty.
-                        Icon(Icons.play_circle_outline_rounded, size: 44, color: Color(0x47FFFFFF)),
-                      ],
-                    ),
-                  )
-                : SizedBox(
-                    key: const ValueKey('ad'),
-                    height: 320,
-                    width: double.infinity,
-                    child: AdWidget(ad: ad!),
-                  ),
-          ),
+          child: ad == null
+              ? const Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Shimmer(child: Skeleton(height: 320)),
+                    // A muted glyph so the loading card never reads as empty.
+                    Icon(Icons.play_circle_outline_rounded, size: 44, color: Color(0x47FFFFFF)),
+                  ],
+                )
+              : SizedBox(
+                  height: 320,
+                  width: double.infinity,
+                  child: AdWidget(ad: ad!),
+                ),
         ),
       ),
     );

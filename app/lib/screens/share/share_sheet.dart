@@ -2,7 +2,9 @@
 //
 // Status preview card (rendered to a PNG when "Poster" is picked), editable
 // caption with the episode link, 15s clip / Poster choice, and targets:
-// WhatsApp Status, Instagram Story, WhatsApp chat, Copy link, More.
+// WhatsApp Status, Instagram Story, WhatsApp chat, Copy link, More. Opened
+// from the Player or Shorts it is a dark stage; elsewhere it follows the
+// theme.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -12,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
@@ -19,9 +22,14 @@ import '../../services/analytics.dart';
 import '../../services/share_service.dart';
 import '../../state/catalog.dart';
 
-/// Shows the share sheet (screen 17) for an episode.
-Future<void> showShareSheet(BuildContext context, {required String episodeId}) =>
-    showKSheet<void>(context, builder: (_) => ShareSheet(episodeId: episodeId));
+/// Shows the share sheet (screen 17) for an episode. Over a dark stage
+/// (Player, Shorts, NextUp) the sheet is dark too; otherwise it follows the
+/// theme.
+Future<void> showShareSheet(BuildContext context, {required String episodeId}) => showKSheet<void>(
+  context,
+  dark: !context.colors.isLight,
+  builder: (_) => ShareSheet(episodeId: episodeId),
+);
 
 class ShareSheet extends StatefulWidget {
   const ShareSheet({super.key, required this.episodeId});
@@ -32,7 +40,7 @@ class ShareSheet extends StatefulWidget {
   State<ShareSheet> createState() => _ShareSheetState();
 }
 
-class _ShareSheetState extends State<ShareSheet> {
+class _ShareSheetState extends State<ShareSheet> with TickerProviderStateMixin {
   final _posterKey = GlobalKey();
   final _caption = TextEditingController();
   bool _captionReady = false;
@@ -42,9 +50,22 @@ class _ShareSheetState extends State<ShareSheet> {
   String? _error;
   Timer? _copiedTimer;
 
+  /// The preview lands tilted (340 ms), and flies away once shared (320 ms).
+  late final AnimationController _entry = AnimationController(vsync: this, duration: const Duration(milliseconds: 340));
+  late final AnimationController _fly = AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
+  bool _entered = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_entered) {
+      _entered = true;
+      if (context.reduceMotion) {
+        _entry.value = 1;
+      } else {
+        unawaited(_entry.forward());
+      }
+    }
     if (_captionReady) return;
     final ep = context.read<Catalog>().episodeById(widget.episodeId);
     if (ep == null) return;
@@ -57,6 +78,8 @@ class _ShareSheetState extends State<ShareSheet> {
   void dispose() {
     _copiedTimer?.cancel();
     _caption.dispose();
+    _entry.dispose();
+    _fly.dispose();
     super.dispose();
   }
 
@@ -163,7 +186,12 @@ class _ShareSheetState extends State<ShareSheet> {
     if (outcome == ShareOutcome.shared || outcome == ShareOutcome.copied) Analytics.I.share(target.name);
     switch (outcome) {
       case ShareOutcome.shared:
-        Navigator.of(context).maybePop();
+        // The preview flies off, then the sheet closes with a warm note.
+        KHaptics.light();
+        if (!context.reduceMotion) await _fly.forward();
+        if (!mounted) return;
+        AppNav.toast(context, s.sharedToast);
+        unawaited(Navigator.of(context).maybePop());
       case ShareOutcome.copied:
         _copiedTimer?.cancel();
         setState(() => _copied = true);
@@ -181,7 +209,6 @@ class _ShareSheetState extends State<ShareSheet> {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final catalog = context.watch<Catalog>();
     final ep = catalog.episodeById(widget.episodeId);
     if (ep == null) {
@@ -198,6 +225,30 @@ class _ShareSheetState extends State<ShareSheet> {
     final poster = ep.poster.isNotEmpty ? ep.poster : (series?.poster ?? '');
     final part = ep.partLabelFor(s.lang);
     final hasClip = ep.clipUrl.isNotEmpty;
+    final title = ep.titleFor(s.lang);
+
+    final preview = _FlyAway(
+      animation: _fly,
+      child: _Entry(
+        animation: _entry,
+        child: _PreviewCard(
+          boundaryKey: _posterKey,
+          poster: poster,
+          title: title,
+          cta: part.isNotEmpty ? s.watchPartOn(part) : s.watchFullOn,
+          app: s.kahaniApp,
+          code: ep.appCode,
+          link: ShareService.displayLink(ShareService.linkFor(ep)),
+        ),
+      ),
+    );
+    final toggle = !hasClip
+        ? null
+        : KSegmented(
+            labels: [s.clip15s, s.poster],
+            index: _media == ShareMedia.poster ? 1 : 0,
+            onChanged: (i) => setState(() => _media = i == 1 ? ShareMedia.poster : ShareMedia.clip),
+          );
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
@@ -212,14 +263,14 @@ class _ShareSheetState extends State<ShareSheet> {
                   s.shareThisStory,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: KText.title.copyWith(fontWeight: FontWeight.w700, color: c.ink),
+                  style: KText.forText(KText.title.copyWith(color: c.ink), s.shareThisStory),
                 ),
               ),
               const SizedBox(width: 12),
               KIconButton(
                 icon: Icons.close_rounded,
                 filled: true,
-                size: 36,
+                size: 40,
                 iconSize: 20,
                 semanticLabel: s.close,
                 onTap: () => Navigator.of(context).maybePop(),
@@ -227,157 +278,118 @@ class _ShareSheetState extends State<ShareSheet> {
             ],
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            height: 210,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _PreviewCard(
-                  boundaryKey: _posterKey,
-                  poster: poster,
-                  seed: ep.seriesId,
-                  title: ep.titleFor(s.lang),
-                  cta: part.isNotEmpty ? s.watchPartOn(part) : s.watchFullOn,
-                  app: s.kahaniApp,
-                  link: ShareService.displayLink(ShareService.linkFor(ep)),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        s.captionEditable,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w600, color: c.inkMuted),
-                      ),
-                      const SizedBox(height: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _caption,
-                          expands: true,
-                          maxLines: null,
-                          minLines: null,
-                          textAlignVertical: TextAlignVertical.top,
-                          keyboardType: TextInputType.multiline,
-                          cursorColor: c.primary,
-                          style: KText.body.copyWith(fontSize: 13, height: 19 / 13, color: c.ink),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            filled: true,
-                            fillColor: c.bg,
-                            contentPadding: const EdgeInsets.all(10),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(color: c.border, width: 1.5),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(color: c.ink, width: 1.5),
-                            ),
-                          ),
-                        ),
-                      ),
-                      // Only a real choice is shown: with no clip the poster
-                      // is used and the caption gets the space.
-                      if (hasClip) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            _MediaChip(
-                              label: s.clip15s,
-                              selected: _media == ShareMedia.clip,
-                              onTap: () => setState(() => _media = ShareMedia.clip),
-                            ),
-                            _MediaChip(
-                              label: s.poster,
-                              selected: _media == ShareMedia.poster,
-                              onTap: () => setState(() => _media = ShareMedia.poster),
-                            ),
-                          ],
-                        ),
+          LayoutBuilder(
+            builder: (context, box) {
+              // The caption sits beside the preview, or under it on narrow
+              // phones and at large text.
+              final stacked = MediaQuery.textScalerOf(context).scale(100) >= 115 || box.maxWidth < 324;
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(child: preview),
+                    if (toggle != null) ...[const SizedBox(height: 12), toggle],
+                    const SizedBox(height: 14),
+                    SizedBox(height: 132, child: _captionField(s, c)),
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: _PreviewCard.width,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        preview,
+                        if (toggle != null) ...[const SizedBox(height: 10), toggle],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: SizedBox(height: _PreviewCard.height, child: _captionField(s, c)),
+                  ),
+                ],
+              );
+            },
           ),
-          const SizedBox(height: 14),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _Target(
+          const SizedBox(height: 18),
+          LayoutBuilder(
+            builder: (context, box) {
+              const gap = 6.0;
+              final d = math.min(64.0, (box.maxWidth - gap * 4) / 5);
+              final targets = <Widget>[
+                _Target(
+                  size: d,
                   label: s.whatsappStatus,
-                  background: BrandColors.whatsapp,
+                  background: KAccent.shareGreen,
                   busy: _busy == ShareTarget.whatsappStatus,
                   onTap: () => _share(ep, ShareTarget.whatsappStatus),
                   // WhatsApp logo inside a dashed "status" ring.
-                  icon: const Stack(
+                  icon: Stack(
                     alignment: Alignment.center,
                     children: [
-                      CustomPaint(size: Size.square(40), painter: _DashedRingPainter(Colors.white)),
-                      BrandLogo(ShareBrand.whatsapp, size: 20),
+                      CustomPaint(size: Size.square(d * 0.66), painter: const _DashedRingPainter(Colors.white)),
+                      BrandLogo(ShareBrand.whatsapp, size: d * 0.32),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _Target(
+                _Target(
+                  size: d,
                   label: s.instagramStory,
-                  background: const Color(0xFFC13584),
-                  gradient: BrandColors.instagram,
+                  background: c.surfaceRaised,
                   busy: _busy == ShareTarget.instagramStory,
                   onTap: () => _share(ep, ShareTarget.instagramStory),
-                  icon: const BrandLogo(ShareBrand.instagram, size: 24),
+                  icon: BrandLogo(ShareBrand.instagram, size: d * 0.4, color: c.ink),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _Target(
+                _Target(
+                  size: d,
                   label: s.whatsappChat,
-                  background: dark ? const Color(0xFF15301F) : const Color(0xFFE3F5EA),
+                  background: c.surfaceRaised,
                   busy: _busy == ShareTarget.whatsappChat,
                   onTap: () => _share(ep, ShareTarget.whatsappChat),
-                  icon: const BrandLogo(ShareBrand.whatsapp, size: 24, color: BrandColors.whatsapp),
+                  icon: BrandLogo(ShareBrand.whatsapp, size: d * 0.4, color: c.ink),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _Target(
-                  label: _copied ? s.linkCopied : s.copyLink,
-                  background: c.surface,
+                _Target(
+                  size: d,
+                  label: _copied ? s.copied : s.copyLink,
+                  background: c.surfaceRaised,
                   busy: _busy == ShareTarget.copyLink,
                   onTap: () => _share(ep, ShareTarget.copyLink),
                   icon: AnimatedSwitcher(
-                    duration: KMotion.base,
-                    transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
+                    duration: const Duration(milliseconds: 200),
                     child: Icon(
                       _copied ? Icons.check_rounded : Icons.link_rounded,
                       key: ValueKey(_copied),
-                      size: 24,
+                      size: d * 0.4,
                       color: _copied ? c.primary : c.ink,
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              // Any other app (Telegram, SMS, Facebook…) via the system sheet.
-              Expanded(
-                child: _Target(
+                // Any other app (Telegram, SMS, Facebook…) via the system sheet.
+                _Target(
+                  size: d,
                   label: s.more,
-                  background: c.surface,
+                  background: c.surfaceRaised,
                   busy: _busy == ShareTarget.system,
                   onTap: () => _share(ep, ShareTarget.system),
-                  icon: Icon(Icons.more_horiz_rounded, size: 24, color: c.ink),
+                  icon: Icon(Icons.more_horiz_rounded, size: d * 0.4, color: c.ink),
                 ),
-              ),
-            ],
+              ];
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < targets.length; i++) ...[
+                    if (i > 0) const SizedBox(width: gap),
+                    Expanded(
+                      child: StaggerIn(index: i, step: KMotion.staggerStep, child: targets[i]),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
           AnimatedSize(
             duration: KMotion.base,
@@ -389,7 +401,7 @@ class _ShareSheetState extends State<ShareSheet> {
                     child: Text(
                       _error!,
                       textAlign: TextAlign.center,
-                      style: KText.caption.copyWith(color: c.danger),
+                      style: KText.forText(KText.caption.copyWith(color: c.danger), _error!),
                     ),
                   ),
           ),
@@ -397,140 +409,235 @@ class _ShareSheetState extends State<ShareSheet> {
           Text(
             s.linkNote,
             textAlign: TextAlign.center,
-            style: KText.caption.copyWith(
-              fontSize: 12,
-              height: 18 / 12,
-              fontWeight: FontWeight.w400,
-              color: c.inkMuted,
+            style: KText.forText(
+              KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
+              s.linkNote,
             ),
           ),
         ],
       ),
     );
   }
+
+  /// "Caption (you can edit)" + the editable caption with the link.
+  Widget _captionField(S s, KahaniColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          s.captionEditable,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: KText.forText(
+            KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.inkMuted),
+            s.captionEditable,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: TextField(
+            controller: _caption,
+            expands: true,
+            maxLines: null,
+            minLines: null,
+            textAlignVertical: TextAlignVertical.top,
+            keyboardType: TextInputType.multiline,
+            cursorColor: c.primary,
+            style: KText.forText(KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.ink), _caption.text),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: c.surfaceRaised,
+              contentPadding: const EdgeInsets.all(12),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(KRadius.md),
+                borderSide: BorderSide(color: c.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(KRadius.md),
+                borderSide: BorderSide(color: c.primary, width: 1.5),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-/// The 118x210 status preview. Fixed colours: it is exported as the poster,
-/// so it looks the same in light and dark themes.
+/// The preview lands tilted: rotate -5° → 0 and scale .9 → 1 (340 ms
+/// overshoot).
+class _Entry extends StatelessWidget {
+  const _Entry({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final curved = CurvedAnimation(parent: animation, curve: KMotion.overshoot);
+    return AnimatedBuilder(
+      animation: curved,
+      builder: (context, child) => Transform.rotate(
+        angle: -5 * math.pi / 180 * (1 - curved.value),
+        child: Transform.scale(scale: 0.9 + 0.1 * curved.value, child: child),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Shared: the preview flies up and away (translateY -140, rotate 6°, fade).
+class _FlyAway extends StatelessWidget {
+  const _FlyAway({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeInCubic);
+    return AnimatedBuilder(
+      animation: curved,
+      builder: (context, child) {
+        final t = curved.value;
+        if (t == 0) return child!;
+        return Transform.translate(
+          offset: Offset(0, -140 * t),
+          child: Transform.rotate(
+            angle: 6 * math.pi / 180 * t,
+            child: FadeTransition(opacity: AlwaysStoppedAnimation(1 - t), child: child),
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// The 148x264 Status preview: poster, the title over a top scrim, and an
+/// end-card plate ("WATCH PART 2 ON", "Kahani app", the reel-code ticket and
+/// the link). Fixed colours: it is exported as the poster, so it looks the
+/// same in light and dark themes.
 class _PreviewCard extends StatelessWidget {
   const _PreviewCard({
     required this.boundaryKey,
     required this.poster,
-    required this.seed,
     required this.title,
     required this.cta,
     required this.app,
+    required this.code,
     required this.link,
   });
 
+  static const width = 148.0;
+  static const height = 264.0;
+
   final GlobalKey boundaryKey;
   final String poster;
-  final String seed;
   final String title;
   final String cta;
   final String app;
+  final String code;
   final String link;
-
-  static const _saffron = KAccent.saffron;
-  static const _ink = Color(0xFF111113);
-  static const _muted = Color(0xFF6B6B70);
 
   @override
   Widget build(BuildContext context) {
-    final base = KText.label.copyWith(letterSpacing: 0);
+    final saffron = KahaniColors.dark.primary;
     return Container(
-      width: 118,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(KRadius.md),
-        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 16, offset: Offset(0, 4))],
-      ),
+      width: width,
+      height: height,
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18), boxShadow: KShadows.art()),
       child: RepaintBoundary(
         key: boundaryKey,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(KRadius.md),
+          borderRadius: BorderRadius.circular(18),
           child: MediaQuery.withNoTextScaling(
             child: Stack(
               fit: StackFit.expand,
               children: [
-                KImage(poster, seed: seed),
+                KImage(poster, cacheWidth: 720),
                 const DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.center,
-                      colors: [Color(0x73000000), Color(0x00000000)],
-                    ),
-                  ),
-                ),
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.center,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0x8C000000)],
+                      colors: [Color(0x99000000), Color(0x00000000)],
                     ),
                   ),
                 ),
                 Positioned(
-                  left: 8,
-                  right: 8,
-                  top: 10,
+                  left: 10,
+                  right: 10,
+                  top: 12,
                   child: Text(
                     title,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: base.copyWith(
-                      fontSize: 10,
-                      height: 13 / 10,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
+                    style: KText.forText(
+                      KText.caption.copyWith(
+                        fontSize: 12,
+                        height: 16 / 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                      title,
+                      minHeight: 1.45,
                     ),
                   ),
                 ),
                 Positioned(
                   left: 8,
                   right: 8,
-                  bottom: 10,
+                  bottom: 8,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                    decoration: BoxDecoration(color: const Color(0xE60B0A09), borderRadius: BorderRadius.circular(12)),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         // One line, scaled down to fit (sharp at the 1080 px export).
                         FittedBox(
                           fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
                           child: Text(
                             cta,
                             maxLines: 1,
-                            textAlign: TextAlign.center,
-                            style: base.copyWith(
-                              fontSize: 9,
-                              height: 12 / 9,
-                              fontWeight: FontWeight.w700,
-                              color: _saffron,
+                            style: KText.forText(
+                              KText.kickerSmall.copyWith(fontSize: 9, height: 12 / 9, letterSpacing: 1, color: saffron),
+                              cta,
                             ),
                           ),
                         ),
-                        const SizedBox(height: 1),
+                        const SizedBox(height: 2),
                         Text(
                           app,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: base.copyWith(fontSize: 11, height: 14 / 11, fontWeight: FontWeight.w700, color: _ink),
+                          style: KText.forText(
+                            KText.bodyStrong.copyWith(
+                              fontSize: 15,
+                              height: 20 / 15,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                            app,
+                          ),
                         ),
-                        const SizedBox(height: 1),
+                        if (code.isNotEmpty) ...[const SizedBox(height: 6), CodeTicket(code, onDark: true)],
+                        const SizedBox(height: 6),
                         // The full link, never cut: viewers of the Status image type it.
                         FittedBox(
                           fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
                           child: Text(
                             link,
                             maxLines: 1,
-                            style: base.copyWith(
-                              fontSize: 8,
-                              height: 11 / 8,
-                              fontWeight: FontWeight.w400,
-                              color: _muted,
+                            style: KText.label.copyWith(
+                              fontSize: 9,
+                              height: 12 / 9,
+                              letterSpacing: 0,
+                              fontWeight: FontWeight.w500,
+                              color: const Color(0xB3FFFFFF),
                             ),
                           ),
                         ),
@@ -547,64 +654,20 @@ class _PreviewCard extends StatelessWidget {
   }
 }
 
-/// "15s clip" / "Poster" pill. Selected = ink fill.
-class _MediaChip extends StatelessWidget {
-  const _MediaChip({required this.label, required this.selected, required this.onTap});
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Semantics(
-      selected: selected,
-      inMutuallyExclusiveGroup: true,
-      child: Pressable(
-        onTap: onTap,
-        semanticLabel: label,
-        child: AnimatedContainer(
-          duration: KMotion.base,
-          curve: KMotion.easeOut,
-          constraints: const BoxConstraints(minHeight: 30),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected ? c.ink : c.surface,
-            borderRadius: BorderRadius.circular(KRadius.full),
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            style: KText.caption.copyWith(
-              fontSize: 12,
-              height: 16 / 12,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: selected ? c.bg : c.ink,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Round 52 px target with a label under it.
+/// A round share target ([size], 64 dp at most) with a label under it.
 class _Target extends StatefulWidget {
   const _Target({
+    required this.size,
     required this.label,
     required this.background,
-    this.gradient,
     required this.icon,
     required this.busy,
     required this.onTap,
   });
 
+  final double size;
   final String label;
   final Color background;
-
-  /// Painted over [background] when set (Instagram's logo gradient).
-  final Gradient? gradient;
   final Widget icon;
   final bool busy;
   final VoidCallback onTap;
@@ -668,36 +731,60 @@ class _TargetState extends State<_Target> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final raised = widget.background == c.surfaceRaised;
     return Pressable(
       onTap: widget.busy ? null : widget.onTap,
       semanticLabel: widget.label,
-      child: FadeTransition(
-        opacity: Tween<double>(begin: 1, end: 0.5).animate(_pulse),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(color: widget.background, gradient: widget.gradient, shape: BoxShape.circle),
-              alignment: Alignment.center,
-              child: widget.icon,
-            ),
-            const SizedBox(height: 6),
-            LayoutBuilder(
-              builder: (context, box) {
-                final style = KText.label.copyWith(letterSpacing: 0, fontWeight: FontWeight.w600, color: c.ink);
-                return Text(
-                  widget.label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  textScaler: _fitWords(widget.label, style, MediaQuery.textScalerOf(context), box.maxWidth),
-                  style: style,
-                );
-              },
-            ),
-          ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: KSize.tapTarget),
+        child: FadeTransition(
+          opacity: Tween<double>(begin: 1, end: 0.5).animate(_pulse),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: widget.size,
+                height: widget.size,
+                decoration: BoxDecoration(
+                  color: widget.background,
+                  shape: BoxShape.circle,
+                  border: raised ? Border.all(color: c.border) : null,
+                ),
+                alignment: Alignment.center,
+                child: widget.icon,
+              ),
+              const SizedBox(height: 6),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final style = KText.forText(
+                    KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.ink),
+                    widget.label,
+                    minHeight: 1.4,
+                  );
+                  // The label rolls up when it changes ("Copy link" → "Copied").
+                  return AnimatedSwitcher(
+                    duration: KMotion.micro,
+                    transitionBuilder: (child, a) => FadeTransition(
+                      opacity: a,
+                      child: SlideTransition(
+                        position: Tween(begin: const Offset(0, 0.4), end: Offset.zero).animate(a),
+                        child: child,
+                      ),
+                    ),
+                    child: Text(
+                      widget.label,
+                      key: ValueKey(widget.label),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      textScaler: _fitWords(widget.label, style, MediaQuery.textScalerOf(context), box.maxWidth),
+                      style: style,
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
