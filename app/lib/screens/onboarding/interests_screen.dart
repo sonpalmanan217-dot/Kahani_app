@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
+import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/catalog.dart';
@@ -225,6 +226,7 @@ class _Tile extends StatelessWidget {
                   curve: KMotion.emphasized,
                   child: KImage(topic.art, seed: topic.id, cacheWidth: cacheWidth),
                 ),
+                if (selected) PosterAtmosphere(genre: topic.id),
                 // Soft caption scrim (one gradient draw, no blur).
                 const Positioned(
                   left: 0,

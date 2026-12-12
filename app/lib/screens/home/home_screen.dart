@@ -8,20 +8,24 @@ import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
+import '../../design/widgets/skyline.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/ad_service.dart';
 import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
+import '../../state/access.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
 import '../insta/reel_code.dart';
+import 'story_reel.dart';
+import 'story_wheel.dart';
 
 /// Screen 05 · Home (tab body; the shell draws the tab bar and the grain).
 ///
-/// Jump Cut, light edition: header (logo, streak, Premium), a white search
+/// Light edition: header (logo, streak, Premium), a white search
 /// pill with the K482 code ticket, genre chips that filter the page in
-/// place, a compact Today's Pick hero, the big Continue watching resume card
+/// place, a swipeable story reel, the big Continue watching resume card
 /// (only while something is in progress), the Part 2s from Instagram row
 /// (giant "2" + reel-code ticket), New tonight, a tasteful banner slot and
 /// genre shelves.
@@ -79,7 +83,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final offline = context.select<Catalog, bool>((x) => x.offline);
     final onHomeTab = context.select<ShellController, bool>((s) => s.tab == AppTab.home);
     _onReselect(context.select<ShellController, int>((s) => s.reselectCount));
-    // New viewers (nothing watched yet) get the reel-code entry under search.
+    // The ticket inside search is a shortcut to code entry on a first visit.
     final newViewer = context.select<UserPrefs, bool>((p) => !p.hasHistory);
 
     final empty = ready && catalog.series.isEmpty;
@@ -114,16 +118,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     controller: _scroll,
                     physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                     slivers: [
-                      const SliverToBoxAdapter(child: _Header()),
-                      const SliverToBoxAdapter(child: SizedBox(height: 6)),
-                      const SliverToBoxAdapter(child: _SearchField()),
-                      if (newViewer)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(KSpace.gutter, 12, KSpace.gutter, 0),
-                            child: ReelCodePrompt(),
-                          ),
+                      SliverToBoxAdapter(
+                        child: Stack(
+                          children: [
+                            const Positioned.fill(child: KahaniSkyline()),
+                            Column(
+                              children: [
+                                const _Header(),
+                                const SizedBox(height: 6),
+                                _SearchField(newViewer: newViewer),
+                              ],
+                            ),
+                          ],
                         ),
+                      ),
                       // Chips draw 36 high in a 48 dp row: 6 of the 14 gap is inside it.
                       const SliverToBoxAdapter(child: SizedBox(height: 14 - _chipSlop)),
                       SliverToBoxAdapter(
@@ -145,8 +153,13 @@ class _HomeScreenState extends State<HomeScreen> {
                           switchInCurve: KMotion.emphasized,
                           switchOutCurve: Curves.easeIn,
                           transitionBuilder: _riseFade,
-                          layoutBuilder: (current, previous) =>
-                              Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                          layoutBuilder: (current, previous) => Stack(
+                            alignment: Alignment.topCenter,
+                            children: [
+                              for (final old in previous) HeroMode(enabled: false, child: IgnorePointer(child: old)),
+                              ?current,
+                            ],
+                          ),
                           child: body,
                         ),
                       ),
@@ -226,33 +239,41 @@ class _Header extends StatelessWidget {
             // Narrow phone + large text: the Premium pill shrinks to its crown
             // so the wordmark never truncates.
             final scale = MediaQuery.textScalerOf(context).scale(1);
-            final compactPremium = box.maxWidth < 330 * scale;
+            final compactPremium = box.maxWidth < 390 * scale;
+            final compactStreak = box.maxWidth < 320 || scale > 1.35 || streak > 99;
             return Row(
               children: [
-                const KahaniLogo(height: 28),
+                const KahaniLogo(height: 32),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    s.appName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    // The wordmark is a logo, not body copy: it does not scale with text size.
-                    textScaler: TextScaler.noScaling,
-                    style: KText.title.copyWith(
-                      fontSize: 22,
-                      height: 28 / 22,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.2,
-                      color: c.ink,
+                  child: FittedBox(
+                    alignment: Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      s.appName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      // The wordmark is a logo, not body copy: it does not scale with text size.
+                      textScaler: TextScaler.noScaling,
+                      style: KText.marquee.copyWith(fontSize: 30, height: 1.1, letterSpacing: -0.6, color: c.ink),
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                StreakBadge(
-                  label: s.streakDays(streak),
-                  count: streak,
-                  onTap: () => AppNav.switchTab(context, AppTab.profile),
-                ),
+                if (compactStreak)
+                  KIconButton(
+                    icon: Icons.local_fire_department_rounded,
+                    semanticLabel: s.streakDays(streak),
+                    filled: true,
+                    size: 36,
+                    onTap: () => AppNav.switchTab(context, AppTab.profile),
+                  )
+                else
+                  StreakBadge(
+                    label: s.streakDays(streak),
+                    count: streak,
+                    onTap: () => AppNav.switchTab(context, AppTab.profile),
+                  ),
                 if (showPremium) ...[
                   const SizedBox(width: 8),
                   PremiumPill(label: s.premium, compact: compactPremium, onTap: () => AppNav.openPremium(context)),
@@ -266,10 +287,10 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// White search pill (paper) with the static K482 code ticket: the viewer
-/// learns at a glance that reel codes work here. Static (no cycling hint).
+/// Keep a first-time viewer's reel shortcut in the search bar itself.
 class _SearchField extends StatelessWidget {
-  const _SearchField();
+  const _SearchField({required this.newViewer});
+  final bool newViewer;
 
   @override
   Widget build(BuildContext context) {
@@ -278,35 +299,45 @@ class _SearchField extends StatelessWidget {
     final light = c.isLight;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-      child: Pressable(
-        scale: 0.98,
-        semanticLabel: s.searchHint,
-        onTap: () => AppNav.openSearch(context),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: KSize.searchHeight),
-          padding: const EdgeInsets.only(left: 14, right: 8),
-          decoration: BoxDecoration(
-            color: light ? c.surfaceRaised : c.surface,
-            borderRadius: BorderRadius.circular(KRadius.xl),
-            border: light ? null : Border.all(color: c.border),
-            boxShadow: light ? KShadows.soft : null,
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.search_rounded, size: 22, color: c.inkMuted),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  s.searchHint,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: KText.body.copyWith(color: c.inkMuted),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: light ? c.surfaceRaised : c.surface,
+          borderRadius: BorderRadius.circular(KRadius.xl),
+          border: light ? null : Border.all(color: c.border),
+          boxShadow: light ? KShadows.soft : null,
+        ),
+        // Two distinct tap targets and accessibility actions, even though
+        // the ticket and the search hint share the same paper.
+        child: Row(
+          children: [
+            Expanded(
+              child: Pressable(
+                scale: 0.98,
+                onTap: () => AppNav.openSearch(context),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: KSize.searchHeight),
+                  padding: EdgeInsets.only(left: 14, right: newViewer ? 0 : 8),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded, size: 22, color: c.inkMuted),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          s.searchHint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.body.copyWith(color: c.inkMuted),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      if (!newViewer) const ExcludeSemantics(child: CodeTicket('K482', size: CodeTicketSize.medium)),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 10),
-              const ExcludeSemantics(child: CodeTicket('K482', size: CodeTicketSize.medium)),
-            ],
-          ),
+            ),
+            if (newViewer) const ReelCodePrompt(compact: true),
+          ],
         ),
       ),
     );
@@ -372,7 +403,10 @@ class _GenreChipsState extends State<_GenreChips> {
     super.dispose();
   }
 
-  void _select(String? id) => widget.onSelect(id);
+  void _select(String? id) {
+    KHaptics.selection();
+    widget.onSelect(id);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -382,6 +416,7 @@ class _GenreChipsState extends State<_GenreChips> {
     final interests = context.select<UserPrefs, String>((p) => p.interests.join(',')).split(',');
     final genres = _orderedGenres(catalog, interests);
     final selected = widget.selected;
+    final wheel = wheelStories(context, catalog).take(2).length == 2;
     return SizedBox(
       // Full 48 dp hit area for each 36 high chip.
       height: KSize.tapTarget,
@@ -389,13 +424,14 @@ class _GenreChipsState extends State<_GenreChips> {
         controller: _scroll,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-        itemCount: genres.length + 1,
+        itemCount: genres.length + (wheel ? 2 : 1),
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, i) {
           if (i == 0) {
             return KChip(key: _keyFor(null), label: s.forYou, selected: selected == null, onTap: () => _select(null));
           }
-          final g = genres[i - 1];
+          if (wheel && i == 1) return const SurpriseMe();
+          final g = genres[i - (wheel ? 2 : 1)];
           return KChip(
             key: _keyFor(g.id),
             label: g.titleFor(s.lang),
@@ -446,6 +482,16 @@ const _rowGap = 12.0;
 /// sits above its title, so headed rows keep the same rhythm.
 final _gapBeforeAction = _sectionGap - SectionHeader.slopAbove(_rowGap);
 
+List<Episode> _frames(BuildContext context, Catalog catalog, Episode? pick, List<Series> ordered) {
+  final allowed = context.select<AccessController, bool>((a) => a.isPremium || a.premiumAvailable);
+  final visible = allowed ? ordered : ordered.where((s) => !s.exclusive);
+  if (pick == null) return const [];
+  final editorPick = allowed || catalog.seriesOf(pick)?.exclusive != true
+      ? pick
+      : visible.map((s) => catalog.firstEpisode(s.id)).whereType<Episode>().firstOrNull;
+  return editorPick == null ? const [] : storyFrames(catalog, editorPick, visible);
+}
+
 class _ForYouSections extends StatelessWidget {
   const _ForYouSections({super.key, required this.tags});
 
@@ -472,8 +518,10 @@ class _ForYouSections extends StatelessWidget {
       shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 2).take(4).toList();
     }
     final shelfIds = {for (final g in shelfGenres) g.id};
-    final moreSeries = catalog.forYou(interests).where((x) => !shelfIds.contains(x.genre)).toList();
-    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id), 'pick');
+    final ordered = catalog.forYou(interests);
+    final moreSeries = ordered.where((x) => !shelfIds.contains(x.genre)).toList();
+    final frames = _frames(context, catalog, pick, ordered);
+    final pickTags = [for (final e in frames) tags.take(HeroTags.episode(e.id), 'pick')];
 
     var i = 0;
     Widget rise(Widget child) => StaggerIn(index: i++, onceKey: 'home-for-you', child: child);
@@ -481,8 +529,8 @@ class _ForYouSections extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (pick != null) rise(_TodaysPickCard(episode: pick, badge: s.todaysPick, heroTag: pickTag)),
-        _ContinueWatching(tags: tags, leadingGap: pick == null ? 0 : _sectionGap - 8),
+        if (frames.isNotEmpty) rise(StoryReel(frames: frames, badge: s.todaysPick, heroTags: pickTags)),
+        _ContinueWatching(tags: tags, leadingGap: frames.isEmpty ? 0 : _sectionGap - 8),
         if (insta.isNotEmpty) ...[
           SizedBox(height: _gapBeforeAction),
           rise(_FromInstagramRow(episodes: insta, tags: tags)),
@@ -535,7 +583,8 @@ class _GenreSections extends StatelessWidget {
     final pick = latest.isEmpty ? null : latest.first;
     final insta = catalog.fromInstagram.where(inGenre).toList();
     final genreTitle = genre?.titleFor(s.lang) ?? s.genreName(genreId);
-    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id), 'pick');
+    final frames = _frames(context, catalog, pick, catalog.byGenre(genreId));
+    final pickTags = [for (final e in frames) tags.take(HeroTags.episode(e.id), 'pick')];
 
     var i = 0;
     Widget rise(Widget child) => StaggerIn(index: i++, rise: 12, child: child);
@@ -543,16 +592,9 @@ class _GenreSections extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (pick != null)
-          rise(
-            _TodaysPickCard(
-              episode: pick,
-              badge: genre?.labelFor(s.lang) ?? genreTitle,
-              badgeTone: KBadgeTone.dark,
-              heroTag: pickTag,
-            ),
-          ),
-        _ContinueWatching(tags: tags, leadingGap: pick == null ? 0 : _sectionGap - 8, filter: inGenre),
+        if (frames.isNotEmpty)
+          rise(StoryReel(frames: frames, badge: genre?.labelFor(s.lang) ?? genreTitle, heroTags: pickTags)),
+        _ContinueWatching(tags: tags, leadingGap: frames.isEmpty ? 0 : _sectionGap - 8, filter: inGenre),
         if (insta.isNotEmpty) ...[
           SizedBox(height: _gapBeforeAction),
           rise(_FromInstagramRow(episodes: insta, tags: tags)),
@@ -593,153 +635,11 @@ class _GenreLatest extends StatelessWidget {
 // Hero card: Today's Pick
 // =============================================================================
 
-/// Compact hero (~250 dp on a phone): art under a soft bottom scrim, the
-/// "TODAY'S PICK" badge, a tracked kicker, the title in Rozha and THE
-/// gradient play button. The art gets one slow Ken Burns push-in (ambient
-/// phones only) and an art-tinted shadow on paper.
-class _TodaysPickCard extends StatefulWidget {
-  const _TodaysPickCard({
-    required this.episode,
-    required this.badge,
-    this.badgeTone = KBadgeTone.primary,
-    this.heroTag,
-  });
-
-  final Episode episode;
-  final String badge;
-  final KBadgeTone badgeTone;
-  final Object? heroTag;
-
-  @override
-  State<_TodaysPickCard> createState() => _TodaysPickCardState();
-}
-
-class _TodaysPickCardState extends State<_TodaysPickCard> {
-  final _kenBurns = GlobalKey<KenBurnsState>();
-
-  void _open() {
-    // The Hero flies from the unscaled rect.
-    KenBurns.reset(_kenBurns);
-    AppNav.openPlayer(context, widget.episode.id);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = S.of(context);
-    final c = context.colors;
-    final episode = widget.episode;
-    final catalog = context.read<Catalog>();
-    final series = catalog.seriesOf(episode);
-    final image = episode.poster.isNotEmpty ? episode.poster : (series?.poster ?? '');
-    final title = episode.titleFor(s.lang);
-    final kicker = [series?.titleFor(s.lang).toUpperCase() ?? '', s.epShort(episode.episodeNumber).toUpperCase()];
-    final width = _contentWidth(context);
-    final height = _heroHeight(context);
-    const radius = BorderRadius.all(Radius.circular(28));
-
-    Widget art = KImage(
-      image,
-      alignment: const Alignment(0, -0.3),
-      seed: episode.id,
-      placeholderColor: c.artIndigo,
-      cacheWidth: KImage.cacheWidthFor(context, width),
-    );
-    if (widget.heroTag != null) {
-      art = Hero(tag: widget.heroTag!, transitionOnUserGestures: true, child: art);
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-      child: ArtShadow(
-        source: image,
-        borderRadius: radius,
-        depth: 1.2,
-        child: Pressable(
-          scale: KMotion.cardPressScale,
-          semanticLabel: s.dotJoin([widget.badge, title, ...kicker]),
-          onTap: _open,
-          child: RepaintBoundary(
-            child: ClipRRect(
-              borderRadius: radius,
-              child: SizedBox(
-                height: height,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    KenBurns(key: _kenBurns, child: art),
-                    // linear-gradient(transparent, black .6 at 40%, black .82)
-                    // over the bottom 65 %.
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: height * 0.65,
-                      child: const DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Color(0x00000000), Color(0x99000000), Color(0xD1000000)],
-                            stops: [0, 0.4, 1],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 16,
-                      left: 16,
-                      right: 88,
-                      child: Align(
-                        alignment: Alignment.topLeft,
-                        child: KBadge(widget.badge, tone: widget.badgeTone),
-                      ),
-                    ),
-                    Positioned(
-                      top: 16,
-                      right: 16,
-                      child: KBadge(formatDuration(episode.duration), tone: KBadgeTone.dark),
-                    ),
-                    Positioned(
-                      left: 16,
-                      right: 16 + 64 + 12,
-                      bottom: 18,
-                      child: ExcludeSemantics(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            KStarLine(
-                              kicker,
-                              style: KText.kickerSmall.copyWith(color: Colors.white.withValues(alpha: 0.8)),
-                            ),
-                            const SizedBox(height: 4),
-                            KDisplayText(title, style: KText.marquee.copyWith(color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      right: 16,
-                      bottom: 16,
-                      child: KPlayButton(onTap: _open, semanticLabel: s.play, glow: true),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 double _contentWidth(BuildContext context) =>
     math.min(MediaQuery.sizeOf(context).width, KContentWidth.maxWidth) - 2 * KSpace.gutter;
 
-/// Compact: ~250 on a phone, so the resume card and the Part-2 row header
-/// show above the fold; a little taller on tablets.
-double _heroHeight(BuildContext context) => (_contentWidth(context) * 0.7).clamp(220.0, 340.0);
+/// Approximate the projected picture and strip while the catalog loads.
+double _heroHeight(BuildContext context) => (_contentWidth(context) * 0.74).clamp(244.0, 354.0) + 75;
 
 // =============================================================================
 // Continue watching (big resume card)

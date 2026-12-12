@@ -15,13 +15,44 @@ import '../../state/rules.dart';
 /// Interests (setup step 1) and on Home for new viewers; tapping opens
 /// [showReelCodeSheet].
 class ReelCodePrompt extends StatelessWidget {
-  const ReelCodePrompt({super.key});
+  const ReelCodePrompt({super.key, this.compact = false});
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
     final light = c.isLight;
+    if (compact) {
+      return Pressable(
+        onTap: () => openReelCode(context),
+        semanticLabel: '${s.cameFromInstagram} ${s.enterReelCode}',
+        child: Container(
+          height: KSize.tapTarget,
+          padding: const EdgeInsets.only(right: 8),
+          child: Center(
+            child: DecoratedBox(
+              decoration: ShapeDecoration(color: c.primarySoft, shape: const TicketBorder(radius: 9, notch: 3)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BrandLogo(ShareBrand.instagram, size: 16, color: c.primary),
+                    const SizedBox(width: 5),
+                    Text(
+                      s.reelCode,
+                      textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
+                      style: KText.badge.copyWith(color: c.primary),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Semantics(
       button: true,
       label: '${s.cameFromInstagram} ${s.enterReelCode}',

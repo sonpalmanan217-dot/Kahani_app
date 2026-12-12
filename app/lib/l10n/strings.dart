@@ -168,8 +168,11 @@ class S {
   /// Streak pill: "7 days"
   String streakDays(int n) => _t(n == 1 ? '1 day' : '$n days', '$n दिन');
   String get premium => _t('Premium', 'प्रीमियम');
-  String get searchHint => _t('Search a story or app code', 'कहानी या ऐप कोड खोजें');
+  String get searchHint => _t('Search stories or codes', 'कहानी या ऐप कोड खोजें');
   String get forYou => _t('For you', 'आपके लिए');
+  String get surpriseMe => _t('Surprise me', 'कुछ नया');
+  String get storyWheel => _t('Story wheel', 'कहानियों का पहिया');
+  String get spinAgain => _t('Spin again', 'फिर घुमाएँ');
   String get todaysPick => _t("TODAY'S PICK", 'आज की पसंद');
 
   /// "Ep 12"
@@ -418,7 +421,7 @@ class S {
 
   // ---------------------------------------------------------------- 13 search
   String get recentSearches => _t('Recent searches', 'हाल की खोजें');
-  String get searchFieldHint => _t('Search stories or app code', 'कहानियाँ या ऐप कोड खोजें');
+  String get searchFieldHint => _t('Story or code', 'कहानियाँ या ऐप कोड खोजें');
   String get appCodeMatch => _t('APP CODE MATCH', 'ऐप कोड मिला');
   String get codeHelp => _t(
     'Saw a code on Instagram? Type it here to jump straight to that episode.',
@@ -606,6 +609,7 @@ class S {
     "It's in the reel or its caption, like K482. We'll open that part.",
     'यह रील या उसके कैप्शन में होता है, जैसे K482। हम वही भाग खोलेंगे।',
   );
+  String get reelCode => _t('Reel code', 'रील कोड');
   String get reelCodeHint => _t('Code, e.g. K482', 'कोड, जैसे K482');
   String get openStory => _t('Open the story', 'कहानी खोलें');
   String get notACode => _t('Codes look like K482. Check and try again.', 'कोड K482 जैसा होता है। जाँचकर फिर डालें।');

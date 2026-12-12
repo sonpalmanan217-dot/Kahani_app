@@ -7,6 +7,7 @@ import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
+import '../../design/widgets/cinema_ticket.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/download_service.dart';
@@ -171,7 +172,7 @@ class _RowMetrics {
 
   static const thumbW = 72.0;
   static const thumbH = 112.0;
-  static const gap = 22.0;
+  static const gap = 14.0;
 
   /// Kicker + 2-line title + 1-line meta + the "new part today" line, with
   /// Devanagari line heights (the taller case), plus a little air.
@@ -185,7 +186,7 @@ class _RowMetrics {
       scaler.scale(13) * 1.5 +
       6;
 
-  double get extent => math.max(thumbH, textHeight) + gap;
+  double get extent => math.max(thumbH, textHeight) + 16 + gap;
 }
 
 class _ItemRow extends StatelessWidget {
@@ -237,101 +238,107 @@ class _ItemRow extends StatelessWidget {
       onLongPress: onLongPress,
       scale: KMotion.cardPressScale,
       semanticLabel: isNewToday ? s.dotJoin([title, s.newEpToday]) : title,
-      child: ColoredBox(
-        color: c.bg,
-        child: Row(
-          children: [
-            RepaintBoundary(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: SizedBox(
-                  width: _RowMetrics.thumbW,
-                  height: _RowMetrics.thumbH,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      art,
-                      if (progress > 0)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: EmberProgress(value: progress, height: 3, trackColor: const Color(0x8C000000)),
-                        ),
-                    ],
+      child: CinemaTicket(
+        stub: 64,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: _RowMetrics.thumbW,
+                    height: _RowMetrics.thumbH,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        art,
+                        if (progress > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: EmberProgress(value: progress, height: 3, trackColor: const Color(0x8C000000)),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (kicker.isNotEmpty)
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (kicker.isNotEmpty)
+                      Text(
+                        kicker.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.forText(
+                          KText.kickerSmall.copyWith(
+                            fontSize: 13,
+                            height: 18 / 13,
+                            color: c.inkMuted,
+                            // Devanagari is never letter-spaced.
+                            letterSpacing: KText.hasDevanagari(kicker) ? 0 : null,
+                          ),
+                          kicker,
+                          minHeight: 1.45,
+                        ),
+                      ),
+                    const SizedBox(height: 2),
                     Text(
-                      kicker.toUpperCase(),
-                      maxLines: 1,
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: metaLines,
                       overflow: TextOverflow.ellipsis,
                       style: KText.forText(
-                        KText.kickerSmall.copyWith(
-                          fontSize: 13,
-                          height: 18 / 13,
-                          color: c.inkMuted,
-                          // Devanagari is never letter-spaced.
-                          letterSpacing: KText.hasDevanagari(kicker) ? 0 : null,
-                        ),
-                        kicker,
-                        minHeight: 1.45,
+                        KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                        meta,
                       ),
                     ),
-                  const SizedBox(height: 2),
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    meta,
-                    maxLines: metaLines,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted), meta),
-                  ),
-                  if (isNewToday) ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        const EmberDot(size: 6),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            s.newEpToday,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KText.forText(
-                              KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
+                    if (isNewToday) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const EmberDot(size: 6),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
                               s.newEpToday,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: KText.forText(
+                                KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
+                                s.newEpToday,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            if (downloading != null) ...[
-              const SizedBox(width: 4),
-              _DownloadRing(value: downloading!),
-            ] else if (onPlay != null) ...[
-              const SizedBox(width: 4),
-              _PlayButton(onTap: onPlay!, label: playLabel ?? title),
-            ] else
-              const SizedBox(width: 8),
-          ],
+              const SizedBox(width: 16),
+              if (downloading != null)
+                SizedBox(
+                  width: 48,
+                  child: Center(child: _DownloadRing(value: downloading!)),
+                )
+              else
+                _PlayButton(onTap: onPlay ?? onTap, label: playLabel ?? s.dotJoin([s.play, title])),
+            ],
+          ),
         ),
       ),
     );

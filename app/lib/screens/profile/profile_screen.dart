@@ -537,23 +537,33 @@ class _StreakCardState extends State<_StreakCard> {
     final litToday = today >= 0 && today < week.length && week[today] == '1';
     final aside = lit && goal != null ? s.daysToFlame(goal - current, goal) : (litToday ? s.streakLitToday : null);
 
-    final flame = Pressable(
-      onTap: () {
-        KHaptics.light();
-        setState(() => _taps++);
-      },
-      haptic: false,
-      scale: 0.92,
-      semanticLabel: title,
-      child: SizedBox(
-        width: 56,
-        height: 64,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            if (lit) const KEmberGlow(size: 64, opacity: 0.7),
-            StreakFlame(size: 48, lit: lit, flickerTrigger: _taps),
-          ],
+    final flame = Builder(
+      builder: (lampContext) => Pressable(
+        onTap: () {
+          KHaptics.light();
+          setState(() => _taps++);
+          final box = lampContext.findRenderObject() as RenderBox?;
+          if (box != null && KPerf.ambient(context)) {
+            KBurst.show(
+              context,
+              globalPosition: box.localToGlobal(box.size.center(Offset.zero)),
+              kind: BurstKind.embers,
+            );
+          }
+        },
+        haptic: false,
+        scale: 0.92,
+        semanticLabel: title,
+        child: SizedBox(
+          width: 56,
+          height: 64,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (lit) const KEmberGlow(size: 64, opacity: 0.7),
+              StreakFlame(size: 48, lit: lit, flickerTrigger: _taps),
+            ],
+          ),
         ),
       ),
     );
@@ -640,8 +650,7 @@ class _StreakCardState extends State<_StreakCard> {
 
 enum _DayState { watched, today, other }
 
-/// A 32 dp lamp: watched = primary disc + flame; today (not yet) = dashed
-/// primary ring; other days = a hairline ring.
+/// A lit lamp marks a watch day. Today has a stronger outline.
 class _Day extends StatelessWidget {
   const _Day({required this.label, required this.state, required this.delay});
 
@@ -652,23 +661,14 @@ class _Day extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final Widget dot = switch (state) {
-      _DayState.watched => PopIn(
-        delay: delay,
-        child: Container(
-          decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
-          alignment: Alignment.center,
-          child: Icon(Icons.local_fire_department_rounded, size: 16, color: c.onPrimary),
-        ),
+    final lamp = CustomPaint(
+      size: const Size.square(32),
+      painter: _Lamp(
+        outline: state == _DayState.today ? c.primary : c.inkMuted.withValues(alpha: 0.56),
+        lit: state == _DayState.watched,
       ),
-      _DayState.today => CustomPaint(painter: _DashedCircle(color: c.primary)),
-      _DayState.other => DecoratedBox(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: c.border, width: 1.5),
-        ),
-      ),
-    };
+    );
+    final dot = state == _DayState.watched ? PopIn(delay: delay, child: lamp) : lamp;
     return Semantics(
       label: label,
       selected: state == _DayState.watched,
@@ -695,31 +695,51 @@ class _Day extends StatelessWidget {
   }
 }
 
-class _DashedCircle extends CustomPainter {
-  const _DashedCircle({required this.color});
-
-  final Color color;
+/// Seven clay lamps. Watching lights a wick, while an unplayed day
+/// keeps the same silhouette. The flame also conveys state without colour.
+class _Lamp extends CustomPainter {
+  const _Lamp({required this.outline, required this.lit});
+  final Color outline;
+  final bool lit;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const stroke = 1.5;
-    final r = size.shortestSide / 2 - stroke / 2;
-    final center = size.center(Offset.zero);
+    final bowl = Path()
+      ..moveTo(3, 18)
+      ..quadraticBezierTo(16, 22, 29, 18)
+      ..cubicTo(26, 32, 6, 32, 3, 18)
+      ..close();
     final paint = Paint()
-      ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.butt;
-    const dashes = 12;
-    const sweep = 2 * math.pi / dashes;
-    final rect = Rect.fromCircle(center: center, radius: r);
-    for (var i = 0; i < dashes; i++) {
-      canvas.drawArc(rect, -math.pi / 2 + i * sweep, sweep * 0.55, false, paint);
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round
+      ..color = outline;
+    if (lit) {
+      final glow = Rect.fromCircle(center: const Offset(16, 12), radius: 19);
+      canvas.drawCircle(glow.center, 19, Paint()..shader = KEmber.glow(KAccent.emberOnVideo).createShader(glow));
+      final flame = Path()
+        ..moveTo(17, 1)
+        ..cubicTo(18, 7, 25, 11, 16, 17)
+        ..cubicTo(7, 13, 14, 7, 17, 1);
+      canvas.drawPath(flame, Paint()..shader = KGradients.play.createShader(flame.getBounds()));
+      canvas.drawOval(const Rect.fromLTWH(14, 10, 4, 6), Paint()..color = const Color(0xFFFFF5C9));
+      paint
+        ..style = PaintingStyle.fill
+        ..color = KAccent.saffronText;
+    } else {
+      canvas.drawLine(const Offset(15, 17), const Offset(16, 14), paint);
     }
+    canvas.drawPath(bowl, paint);
+    if (lit) {
+      paint
+        ..color = KAccent.emberOnVideo
+        ..style = PaintingStyle.stroke;
+    }
+    canvas.drawLine(const Offset(11, 31), const Offset(21, 31), paint);
   }
 
   @override
-  bool shouldRepaint(_DashedCircle old) => old.color != color;
+  bool shouldRepaint(_Lamp old) => lit != old.lit || outline != old.outline;
 }
 
 // ------------------------------------------------------------------ settings rows

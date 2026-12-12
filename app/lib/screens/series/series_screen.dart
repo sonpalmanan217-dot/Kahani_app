@@ -9,6 +9,7 @@ import 'package:video_player/video_player.dart';
 import '../../app/routes.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
+import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/download_service.dart';
@@ -512,7 +513,7 @@ class _AppOnlyDivider extends StatelessWidget {
       header: true,
       child: SizedBox(
         // The spine line runs through it: a bounded height (grows with text).
-        height: math.max(40, MediaQuery.textScalerOf(context).scale(19.5) + 12),
+        height: math.max(40, MediaQuery.textScalerOf(context).scale(19.5) * 2 + 6),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -526,18 +527,19 @@ class _AppOnlyDivider extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Flexible(
+            Expanded(
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
                   label,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: KText.forText(KText.kickerSmall.copyWith(fontSize: 13, color: c.primary), label),
                 ),
               ),
             ),
-            Expanded(
+            SizedBox(
+              width: 54,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 0, KSpace.gutter, 0),
                 child: Center(
@@ -795,11 +797,18 @@ class _Header extends StatelessWidget {
               seed: series.id,
               // Biased up: portrait art keeps its subject (faces, sky) in the
               // upper half; the lower part melts into the page.
-              alignment: const Alignment(0, -0.4),
+              alignment: const Alignment(0, -0.78),
               placeholderColor: c.surface,
               cacheWidth: KImage.cacheWidthFor(context, width),
             ),
           ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: h - 2,
+          child: PosterAtmosphere(genre: series.genre),
         ),
         // Soft scrim only where chrome sits: the back button.
         const Positioned(

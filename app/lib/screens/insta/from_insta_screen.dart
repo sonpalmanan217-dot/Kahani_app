@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../design/widgets/widgets.dart';
+import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/video_pool.dart';
@@ -440,6 +441,7 @@ class _PosterState extends State<_Poster> with SingleTickerProviderStateMixin {
                         ],
                       ),
                     ),
+                    PosterAtmosphere(genre: context.read<Catalog>().seriesOf(widget.episode)?.genre ?? ""),
                     // Top scrim behind the close button and the Instagram pill.
                     Positioned(
                       left: 0,

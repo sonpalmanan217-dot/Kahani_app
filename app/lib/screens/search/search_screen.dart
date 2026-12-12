@@ -720,7 +720,7 @@ class _GenreTile extends StatelessWidget {
               KImage(
                 genre.art,
                 seed: genre.id,
-                alignment: const Alignment(0, 0.4),
+                alignment: const Alignment(0, -0.52),
                 cacheWidth: KImage.cacheWidthFor(context, width),
               ),
               Positioned(
