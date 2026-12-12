@@ -31,6 +31,10 @@ class _MyListScreenState extends State<MyListScreen> {
   /// dismissed [Dismissible] out of the tree until the provider catches up.
   final Set<String> _hidden = {};
 
+  /// The swipe / long-press hint above Saved shows once per session: it is
+  /// retired as soon as the viewer leaves the Saved tab or removes a row.
+  bool _swipeHintSeen = false;
+
   @override
   void initState() {
     super.initState();
@@ -111,7 +115,10 @@ class _MyListScreenState extends State<MyListScreen> {
                 _Segmented(
                   labels: [s.tabSaved, s.tabDownloads, s.tabHistory],
                   index: _tab.index,
-                  onChanged: (i) => setState(() => _tab = _Tab.values[i]),
+                  onChanged: (i) => setState(() {
+                    if (_tab == _Tab.saved) _swipeHintSeen = true;
+                    _tab = _Tab.values[i];
+                  }),
                 ),
               ],
             ),
@@ -223,6 +230,8 @@ class _ItemRow extends StatelessWidget {
     required this.progress,
     required this.onTap,
     this.onLongPress,
+    this.onPlay,
+    this.playLabel,
   });
 
   final String image;
@@ -233,6 +242,10 @@ class _ItemRow extends StatelessWidget {
   final double progress;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+
+  /// One-tap play / resume. Shows a saffron play circle at the row's end.
+  final VoidCallback? onPlay;
+  final String? playLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -263,7 +276,7 @@ class _ItemRow extends StatelessWidget {
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          child: ProgressLine(value: progress, track: const Color(0x66FFFFFF)),
+                          child: ProgressLine(value: progress, track: const Color(0x8C000000)),
                         ),
                     ],
                   ),
@@ -303,9 +316,40 @@ class _ItemRow extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            Icon(Icons.chevron_right_rounded, size: 24, color: c.inkMuted),
+            if (onPlay != null) ...[
+              const SizedBox(width: 4),
+              _PlayButton(onTap: onPlay!, label: playLabel ?? title),
+            ] else
+              const SizedBox(width: 8),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 48x48 hit area around a 36 saffron play circle (no shadow).
+class _PlayButton extends StatelessWidget {
+  const _PlayButton({required this.onTap, required this.label});
+
+  final VoidCallback onTap;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Pressable(
+      onTap: onTap,
+      scale: 0.9,
+      semanticLabel: label,
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: Center(
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
+            child: SizedBox(width: 36, height: 36, child: Icon(Icons.play_arrow_rounded, size: 22, color: c.onPrimary)),
+          ),
         ),
       ),
     );
@@ -314,11 +358,21 @@ class _ItemRow extends StatelessWidget {
 
 /// Swipe left to remove: red-free neutral background with a "Remove" label.
 class _Removable extends StatelessWidget {
-  const _Removable({required this.id, required this.onRemove, required this.child});
+  const _Removable({
+    required this.id,
+    required this.onRemove,
+    required this.child,
+    this.threshold = 0.35,
+    this.confirm,
+  });
 
   final String id;
   final VoidCallback onRemove;
   final Widget child;
+  final double threshold;
+
+  /// Optional confirmation before the row is dismissed.
+  final Future<bool> Function()? confirm;
 
   @override
   Widget build(BuildContext context) {
@@ -327,7 +381,8 @@ class _Removable extends StatelessWidget {
     return Dismissible(
       key: ValueKey('dismiss-$id'),
       direction: DismissDirection.endToStart,
-      dismissThresholds: const {DismissDirection.endToStart: 0.35},
+      dismissThresholds: {DismissDirection.endToStart: threshold},
+      confirmDismiss: confirm == null ? null : (_) => confirm!(),
       movementDuration: KMotion.base,
       resizeDuration: context.reduceMotion ? null : KMotion.base,
       onDismissed: (_) => onRemove(),
@@ -411,6 +466,39 @@ Future<void> _showRowMenu(
   );
 }
 
+/// Bottom-sheet confirmation (same pattern as "Clear history").
+Future<bool> _confirmSheet(
+  BuildContext context, {
+  required String title,
+  required String body,
+  required String action,
+}) async {
+  final s = S.of(context);
+  final ok = await showKSheet<bool>(
+    context,
+    builder: (ctx) {
+      final c = ctx.colors;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: KText.title.copyWith(color: c.ink)),
+            const SizedBox(height: KSpace.s1),
+            Text(body, style: KText.body.copyWith(color: c.inkMuted)),
+            const SizedBox(height: KSpace.s5),
+            KButton(label: action, onTap: () => Navigator.of(ctx).pop(true)),
+            const SizedBox(height: KSpace.s2),
+            KButton(label: s.cancel, variant: KButtonVariant.secondary, onTap: () => Navigator.of(ctx).pop(false)),
+          ],
+        ),
+      );
+    },
+  );
+  return ok == true;
+}
+
 // ------------------------------------------------------------------ helpers
 
 String _genreLabel(Catalog catalog, Series? series, String lang) {
@@ -450,6 +538,16 @@ class _ListPadding {
 
 // ------------------------------------------------------------------ saved
 
+/// Share of a series watched: completed episodes plus the partial one, over all.
+double _seriesProgress(Catalog catalog, UserPrefs prefs, String seriesId, int total) {
+  if (total == 0) return 0;
+  var sum = 0.0;
+  for (final e in catalog.episodesOf(seriesId)) {
+    sum += prefs.isCompleted(e.id) ? 1 : prefs.progressFraction(e.id, e.durationSec);
+  }
+  return (sum / total).clamp(0.0, 1.0);
+}
+
 class _SavedList extends StatelessWidget {
   const _SavedList({super.key, required this.controller, required this.state});
 
@@ -459,6 +557,7 @@ class _SavedList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
+    final c = context.colors;
     final catalog = context.watch<Catalog>();
     // Rebuild only when the list or the reached episode changes (not on every progress tick).
     context.select<UserPrefs, String>((p) => p.myList.map((id) => '$id:${_reached(catalog, p, id)}').join(','));
@@ -469,28 +568,77 @@ class _SavedList extends StatelessWidget {
     // Newest saved first.
     final ids = prefs.myList.toList().reversed.where((id) => !state._hidden.contains('saved:$id'));
     final items = ids.map(catalog.seriesById).whereType<Series>().toList();
-    if (items.isEmpty) return _Empty(icon: Icons.bookmark_border_rounded, message: s.emptySaved);
+    if (items.isEmpty) {
+      return _Empty(
+        icon: Icons.bookmark_border_rounded,
+        title: s.emptySavedTitle,
+        message: s.emptySaved,
+        playTodaysPick: true,
+      );
+    }
 
+    final hint = !state._swipeHintSeen;
+    final offset = hint ? 1 : 0;
     return ListView.separated(
       controller: controller,
       padding: _ListPadding.value,
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 14),
+      itemCount: items.length + offset,
+      separatorBuilder: (_, i) => SizedBox(height: hint && i == 0 ? 12 : 14),
       itemBuilder: (context, i) {
-        final series = items[i];
+        if (hint && i == 0) {
+          return Row(
+            children: [
+              Icon(Icons.swipe_left_rounded, size: 16, color: c.inkMuted),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  s.swipeHint,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                ),
+              ),
+            ],
+          );
+        }
+        final series = items[i - offset];
         final total = catalog.episodeCount(series);
         final n = _reached(catalog, prefs, series.id);
         final meta = n == 0
             ? s.notStarted(total)
             : s.dotJoin([s.epOfTotal(n, total), if (_newEpToday(catalog, series)) s.newEpToday]);
+        final progress = _seriesProgress(catalog, prefs, series.id, total);
         void remove() {
+          final p = context.read<UserPrefs>();
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          state._swipeHintSeen = true;
           state._hideWhile('saved:${series.id}', () async {
-            await context.read<UserPrefs>().toggleMyList(series.id);
+            await p.toggleMyList(series.id);
           });
-          AppNav.toast(context, s.removedFromMyList);
+          messenger
+            ?..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(s.removedFromMyList),
+                duration: const Duration(seconds: 4),
+                action: SnackBarAction(
+                  label: s.undo,
+                  onPressed: () {
+                    if (!p.inMyList(series.id)) p.toggleMyList(series.id);
+                  },
+                ),
+              ),
+            );
         }
 
         void open() => AppNav.openSeries(context, series.id);
+        void play() {
+          final eps = catalog.episodesOf(series.id);
+          final ep = catalog.resumeEpisode(series.id, prefs) ?? (eps.isEmpty ? null : eps.first);
+          if (ep == null) return open();
+          AppNav.openPlayer(context, ep.id);
+        }
+
         return _Removable(
           id: 'saved-${series.id}',
           onRemove: remove,
@@ -500,8 +648,10 @@ class _SavedList extends StatelessWidget {
             genre: _genreLabel(catalog, series, s.lang),
             title: series.titleFor(s.lang),
             meta: meta,
-            progress: total == 0 ? 0 : n / total,
+            progress: progress >= 0.02 ? progress : 0,
             onTap: open,
+            onPlay: play,
+            playLabel: s.dotJoin([n == 0 ? s.play : s.resume, series.titleFor(s.lang)]),
             onLongPress: () => _showRowMenu(
               context,
               title: series.titleFor(s.lang),
@@ -549,7 +699,9 @@ class _DownloadsList extends StatelessWidget {
       list.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
     }
     final entries = groups.entries.where((g) => catalog.seriesById(g.key) != null).toList();
-    if (entries.isEmpty) return _Empty(icon: Icons.download_for_offline_outlined, message: s.emptyDownloads);
+    if (entries.isEmpty) {
+      return _Empty(icon: Icons.download_for_offline_outlined, title: s.emptyDownloadsTitle, message: s.emptyDownloads);
+    }
 
     final count = entries.fold<int>(0, (a, g) => a + g.value.length);
     final bytes = entries.fold<int>(0, (a, g) => a + g.value.fold<int>(0, (b, e) => b + downloads.bytesOf(e.id)));
@@ -585,6 +737,7 @@ class _DownloadsList extends StatelessWidget {
         final eps = g.value;
         final size = eps.fold<int>(0, (a, e) => a + downloads.bytesOf(e.id));
         final watched = eps.fold<double>(0, (a, e) => a + prefs.progressFraction(e.id, e.durationSec));
+        final progress = watched / eps.length;
         final target = eps.firstWhere((e) => !prefs.isCompleted(e.id), orElse: () => eps.first);
         void remove() {
           state._hideWhile('dl:${series.id}', () async {
@@ -596,24 +749,34 @@ class _DownloadsList extends StatelessWidget {
           AppNav.toast(context, s.downloadRemoved);
         }
 
+        // Re-downloading costs data: removal is confirmed first.
+        Future<bool> confirm() =>
+            _confirmSheet(context, title: s.remove, body: s.removeDownloadConfirm, action: s.remove);
+
         void open() => AppNav.openPlayer(context, target.id);
         return _Removable(
           id: 'dl-${series.id}',
           onRemove: remove,
+          threshold: 0.5,
+          confirm: confirm,
           child: _ItemRow(
             image: series.poster,
             seed: series.id,
             genre: _genreLabel(catalog, series, s.lang),
             title: series.titleFor(s.lang),
             meta: s.epsDownloaded(eps.length, s.fileSize(size)),
-            progress: watched / eps.length,
+            progress: progress >= 0.02 ? progress : 0,
             onTap: open,
+            onPlay: open,
+            playLabel: s.dotJoin([s.play, series.titleFor(s.lang)]),
             onLongPress: () => _showRowMenu(
               context,
               title: series.titleFor(s.lang),
               openLabel: s.play,
               onOpen: open,
-              onRemove: remove,
+              onRemove: () async {
+                if (await confirm()) remove();
+              },
             ),
           ),
         );
@@ -624,6 +787,14 @@ class _DownloadsList extends StatelessWidget {
 
 // ------------------------------------------------------------------ history
 
+/// Day bucket header in the History list.
+class _DayHeader {
+  const _DayHeader(this.label, {required this.first});
+
+  final String label;
+  final bool first;
+}
+
 class _HistoryList extends StatelessWidget {
   const _HistoryList({super.key, required this.controller});
 
@@ -631,29 +802,8 @@ class _HistoryList extends StatelessWidget {
 
   Future<void> _confirmClear(BuildContext context) async {
     final s = S.of(context);
-    final ok = await showKSheet<bool>(
-      context,
-      builder: (ctx) {
-        final c = ctx.colors;
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(s.clearHistory, style: KText.title.copyWith(color: c.ink)),
-              const SizedBox(height: KSpace.s1),
-              Text(s.clearHistoryConfirm, style: KText.body.copyWith(color: c.inkMuted)),
-              const SizedBox(height: KSpace.s5),
-              KButton(label: s.clearHistory, onTap: () => Navigator.of(ctx).pop(true)),
-              const SizedBox(height: KSpace.s2),
-              KButton(label: s.cancel, variant: KButtonVariant.secondary, onTap: () => Navigator.of(ctx).pop(false)),
-            ],
-          ),
-        );
-      },
-    );
-    if (ok == true && context.mounted) await context.read<UserPrefs>().clearHistory();
+    final ok = await _confirmSheet(context, title: s.clearHistory, body: s.clearHistoryConfirm, action: s.clearHistory);
+    if (ok && context.mounted) await context.read<UserPrefs>().clearHistory();
   }
 
   @override
@@ -682,41 +832,98 @@ class _HistoryList extends StatelessWidget {
         .where((x) => x.$2 != null)
         .map((x) => (x.$1, x.$2!))
         .toList();
-    if (items.isEmpty) return _Empty(icon: Icons.history_rounded, message: s.emptyHistory);
+    if (items.isEmpty) {
+      return _Empty(
+        icon: Icons.history_rounded,
+        title: s.emptyHistoryTitle,
+        message: s.emptyHistory,
+        playTodaysPick: true,
+      );
+    }
 
-    return ListView.separated(
+    // Flat list: day headers ("Today" / "Yesterday" / "Earlier") + rows.
+    final today = DateTime(now.year, now.month, now.day);
+    final rows = <Object>[];
+    String? bucket;
+    for (final it in items) {
+      final at = it.$1.at.toLocal();
+      final days = today.difference(DateTime(at.year, at.month, at.day)).inDays;
+      final label = days <= 0 ? s.historyToday : (days == 1 ? s.historyYesterday : s.historyEarlier);
+      if (label != bucket) {
+        rows.add(_DayHeader(label, first: bucket == null));
+        bucket = label;
+      }
+      rows.add(it);
+    }
+
+    return ListView.builder(
       controller: controller,
-      padding: _ListPadding.value,
-      itemCount: items.length + 1,
-      separatorBuilder: (_, i) => SizedBox(height: i == items.length - 1 ? KSpace.s4 : 14),
+      padding: _ListPadding.value.copyWith(top: 6),
+      itemCount: rows.length,
       itemBuilder: (context, i) {
-        if (i == items.length) {
-          return Center(
-            child: Pressable(
-              onTap: () => _confirmClear(context),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: KSpace.s4, vertical: KSpace.s3),
-                child: Text(
-                  s.clearHistory,
-                  style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.inkMuted),
-                ),
+        final row = rows[i];
+        if (row is _DayHeader) {
+          return Padding(
+            padding: EdgeInsets.only(top: row.first ? 0 : 8),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        row.label.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.label.copyWith(color: c.inkMuted),
+                      ),
+                    ),
+                  ),
+                  if (row.first)
+                    Pressable(
+                      onTap: () => _confirmClear(context),
+                      semanticLabel: s.clearHistory,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: KSpace.s3),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              s.clearHistory,
+                              style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.inkMuted),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           );
         }
-        final (h, ep) = items[i];
+        final (h, ep) = row as (HistoryEntry, Episode);
         final series = catalog.seriesOf(ep);
         final epTitle = ep.titleFor(s.lang);
-        return _ItemRow(
-          image: ep.poster.isNotEmpty ? ep.poster : (series?.poster ?? ''),
-          seed: ep.id,
-          genre: _genreLabel(catalog, series, s.lang),
-          title: epTitle.isNotEmpty
-              ? epTitle
-              : s.dotJoin([series?.titleFor(s.lang) ?? '', s.epShort(ep.episodeNumber)]),
-          meta: s.watchedAgo(h.at, now),
-          progress: prefs.progressFraction(ep.id, ep.durationSec),
-          onTap: () => AppNav.openPlayer(context, ep.id),
+        final seriesTitle = series?.titleFor(s.lang) ?? '';
+        final isLatest = identical(h, items.first.$1);
+        final progress = prefs.progressFraction(ep.id, ep.durationSec);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: _ItemRow(
+            image: ep.poster.isNotEmpty ? ep.poster : (series?.poster ?? ''),
+            seed: ep.id,
+            genre: '',
+            title: epTitle.isNotEmpty ? epTitle : s.dotJoin([seriesTitle, s.epShort(ep.episodeNumber)]),
+            // The latest entry keeps a relative time on its own line; the day headers cover the rest.
+            meta: [
+              s.dotJoin([seriesTitle, s.epShort(ep.episodeNumber)]),
+              if (isLatest) s.watchedAgo(h.at, now),
+            ].join('\n'),
+            progress: progress,
+            onTap: () => AppNav.openPlayer(context, ep.id),
+          ),
         );
       },
     );
@@ -726,15 +933,21 @@ class _HistoryList extends StatelessWidget {
 // ------------------------------------------------------------------ empty + loading
 
 class _Empty extends StatelessWidget {
-  const _Empty({required this.icon, required this.message});
+  const _Empty({required this.icon, required this.title, required this.message, this.playTodaysPick = false});
 
   final IconData icon;
+  final String title;
   final String message;
+
+  /// Primary action plays today's pick (browse becomes the secondary action).
+  final bool playTodaysPick;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
+    final pick = playTodaysPick ? context.read<Catalog>().todaysPick(context.read<UserPrefs>().interests) : null;
+    void browse() => AppNav.switchTab(context, AppTab.home);
     return LayoutBuilder(
       builder: (context, box) => SingleChildScrollView(
         child: ConstrainedBox(
@@ -745,19 +958,35 @@ class _Empty extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  width: 64,
-                  height: 64,
-                  decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
-                  child: Icon(icon, size: 28, color: c.inkMuted),
+                  width: 72,
+                  height: 72,
+                  decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.12), shape: BoxShape.circle),
+                  child: Icon(icon, size: 32, color: c.primary),
                 ),
                 const SizedBox(height: KSpace.s4),
                 Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: KText.heading.copyWith(color: c.ink),
+                ),
+                const SizedBox(height: 6),
+                Text(
                   message,
                   textAlign: TextAlign.center,
-                  style: KText.body.copyWith(color: c.inkMuted),
+                  style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted),
                 ),
                 const SizedBox(height: KSpace.s5),
-                KButton(label: s.browseStories, expand: false, onTap: () => AppNav.switchTab(context, AppTab.home)),
+                if (pick != null) ...[
+                  KButton(
+                    label: s.watchTodaysPick,
+                    icon: Icons.play_arrow_rounded,
+                    expand: false,
+                    onTap: () => AppNav.openPlayer(context, pick.id),
+                  ),
+                  const SizedBox(height: KSpace.s2),
+                  KButton(label: s.browseStories, variant: KButtonVariant.secondary, expand: false, onTap: browse),
+                ] else
+                  KButton(label: s.browseStories, expand: false, onTap: browse),
               ],
             ),
           ),

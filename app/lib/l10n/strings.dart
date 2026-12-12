@@ -420,14 +420,33 @@ class S {
   }
 
   String get emptySaved =>
-      _t('Nothing saved yet. Tap "My List" on any series.', 'अभी कुछ सेव नहीं। किसी भी सीरीज़ पर "मेरी सूची" दबाएँ।');
+      _t('Tap the bookmark on any series to save it here.', 'किसी भी सीरीज़ पर बुकमार्क दबाकर उसे यहाँ सेव करें।');
   String get emptyDownloads => _t(
-    'No downloads yet. Download episodes to watch without internet.',
+    'Download episodes to watch them without internet.',
     'अभी कोई डाउनलोड नहीं। बिना इंटरनेट देखने के लिए एपिसोड डाउनलोड करें।',
   );
   String get emptyHistory => _t('Nothing watched yet.', 'अभी कुछ नहीं देखा।');
   String get clearHistory => _t('Clear history', 'इतिहास मिटाएँ');
   String get browseStories => _t('Browse stories', 'कहानियाँ देखें');
+
+  // account (ui pass)
+  String get resume => _t('Resume', 'जारी रखें');
+  String get undo => _t('Undo', 'वापस लें');
+  String get swipeHint =>
+      _t('Swipe left to remove · long-press for options', 'हटाने के लिए बाएँ स्वाइप करें · विकल्पों के लिए दबाकर रखें');
+  String get watchTodaysPick => _t("Watch today's pick", 'आज की पसंद देखें');
+  String get emptySavedTitle => _t('Your list is empty', 'आपकी सूची खाली है');
+  String get emptyDownloadsTitle => _t('No downloads yet', 'अभी कोई डाउनलोड नहीं');
+  String get emptyHistoryTitle => _t('No history yet', 'अभी कोई इतिहास नहीं');
+  String get historyToday => _t('Today', 'आज');
+  String get historyYesterday => _t('Yesterday', 'कल');
+  String get historyEarlier => _t('Earlier', 'पहले');
+  String get removeDownloadConfirm => _t(
+    'The episodes will be deleted from this phone. You can download them again later.',
+    'एपिसोड इस फ़ोन से हट जाएँगे। आप उन्हें बाद में फिर से डाउनलोड कर सकते हैं।',
+  );
+  String get matchingDevice => _t('Matching device setting', 'डिवाइस सेटिंग के अनुसार');
+  String get useDeviceSetting => _t('Use device setting', 'डिवाइस सेटिंग अपनाएँ');
 
   // ---------------------------------------------------------------- 15 profile
   /// Stand-alone link labels (`terms` is the in-sentence Hindi form).

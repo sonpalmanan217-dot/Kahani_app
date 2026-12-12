@@ -121,10 +121,14 @@ class _PremiumScreenState extends State<PremiumScreen> {
         premium.available && !premium.isPremium && selected != null && (premium.isDemo || selected.package != null);
     final busy = _buying || _restoring || premium.busy;
 
+    // No store price (demo, web, offline): show no price rather than "₹—".
     String priceOf(PremiumPlan p) {
-      final v = p.price ?? s.pricePlaceholder;
+      final v = p.price;
+      if (v == null) return '';
       return p.isYearly ? s.perYear(v) : s.perMonth(v);
     }
+
+    final bottom = MediaQuery.paddingOf(context).bottom;
 
     final ctaLabel = premium.isPremium
         ? s.premiumActive
@@ -139,13 +143,60 @@ class _PremiumScreenState extends State<PremiumScreen> {
         },
         child: Scaffold(
           backgroundColor: c.bg,
+          // The CTA stays pinned so it never scrolls below the fold.
+          bottomNavigationBar: premium.available
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: c.bg,
+                    border: Border(top: BorderSide(color: c.border)),
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(20, 12, 20, 12 + bottom),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _GoldCta(
+                          label: ctaLabel,
+                          busy: _buying || (premium.busy && !_restoring),
+                          onTap: canBuy && !busy ? () => _buy(selected) : null,
+                        ),
+                        if (!premium.isPremium && selected?.price != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            s.thenPrice(priceOf(selected!)),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
+                          ),
+                        ],
+                        AnimatedSize(
+                          duration: KMotion.base,
+                          curve: KMotion.easeOut,
+                          child: _error == null
+                              ? const SizedBox(width: double.infinity)
+                              : Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Text(
+                                    _error!,
+                                    textAlign: TextAlign.center,
+                                    style: KText.caption.copyWith(color: c.danger),
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : null,
           body: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(
                 child: _Collage(onClose: () => Navigator.of(context).pop(premium.isPremium), closeLabel: s.close),
               ),
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(20, 20, 20, 28 + MediaQuery.paddingOf(context).bottom),
+                padding: EdgeInsets.fromLTRB(20, 20, 20, premium.available ? 20 : 28 + bottom),
                 sliver: SliverList.list(
                   children: [
                     _Eyebrow(text: s.kahaniPremium),
@@ -176,36 +227,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                         _InlineNote(text: s.pricesUnavailable, action: s.retry, onAction: _refreshPrices),
                       const SizedBox(height: 4),
                     ],
-                    if (!premium.available)
-                      _InlineNote(text: s.premiumUnavailable)
-                    else ...[
-                      _GoldCta(
-                        label: ctaLabel,
-                        busy: _buying || (premium.busy && !_restoring),
-                        onTap: canBuy && !busy ? () => _buy(selected) : null,
-                      ),
-                      const SizedBox(height: 14),
-                      if (!premium.isPremium && selected != null)
-                        Text(
-                          s.thenPrice(priceOf(selected)),
-                          textAlign: TextAlign.center,
-                          style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
-                        ),
-                    ],
-                    AnimatedSize(
-                      duration: KMotion.base,
-                      curve: KMotion.easeOut,
-                      child: _error == null
-                          ? const SizedBox(width: double.infinity)
-                          : Padding(
-                              padding: const EdgeInsets.only(top: 10),
-                              child: Text(
-                                _error!,
-                                textAlign: TextAlign.center,
-                                style: KText.caption.copyWith(color: c.danger),
-                              ),
-                            ),
-                    ),
+                    if (!premium.available) _InlineNote(text: s.premiumUnavailable),
                     if (premium.isDemo) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -318,17 +340,24 @@ class _Collage extends StatelessWidget {
               ),
             ),
             Positioned(
-              top: top + 4,
-              right: 12,
+              top: top,
+              right: 8,
+              // 48x48 hit area around the 40 translucent circle (same visual spot).
               child: Pressable(
                 onTap: onClose,
                 semanticLabel: closeLabel,
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: const BoxDecoration(color: Color(0x26FFFFFF), shape: BoxShape.circle),
-                  alignment: Alignment.center,
-                  child: const Icon(Icons.close_rounded, size: 22, color: Colors.white),
+                child: SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Center(
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: const BoxDecoration(color: Color(0x26FFFFFF), shape: BoxShape.circle),
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.close_rounded, size: 22, color: Colors.white),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -426,7 +455,7 @@ class _PlanCard extends StatelessWidget {
       checked: selected,
       child: Pressable(
         onTap: onTap,
-        semanticLabel: '$name. $note. $price',
+        semanticLabel: price.isEmpty ? '$name. $note' : '$name. $note. $price',
         child: AnimatedContainer(
           duration: KMotion.base,
           curve: KMotion.easeOut,
@@ -473,10 +502,11 @@ class _PlanCard extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
-              if (loading)
-                const Shimmer(child: Skeleton(width: 84, height: 18, radius: 6))
-              else
+              if (loading) ...[
+                const SizedBox(width: 10),
+                const Shimmer(child: Skeleton(width: 84, height: 18, radius: 6)),
+              ] else if (price.isNotEmpty) ...[
+                const SizedBox(width: 10),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 140),
                   child: Text(
@@ -487,6 +517,7 @@ class _PlanCard extends StatelessWidget {
                     style: KText.bodyStrong.copyWith(fontWeight: FontWeight.w700, color: c.ink),
                   ),
                 ),
+              ],
             ],
           ),
         ),
@@ -615,16 +646,22 @@ class _TextLink extends StatelessWidget {
       child: AnimatedOpacity(
         duration: KMotion.base,
         opacity: busy ? 0.5 : 1,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: KText.caption.copyWith(
-              fontSize: strong ? 13 : 12,
-              fontWeight: strong ? FontWeight.w600 : FontWeight.w500,
-              color: primary ? c.primary : (strong ? c.ink : c.inkMuted),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: KText.caption.copyWith(
+                  fontSize: strong ? 13 : 12,
+                  fontWeight: strong ? FontWeight.w600 : FontWeight.w500,
+                  color: primary ? c.primary : (strong ? c.ink : c.inkMuted),
+                ),
+              ),
             ),
           ),
         ),
