@@ -61,20 +61,55 @@ class FromInstaScreen extends StatelessWidget {
 
 double _headerHeight(BuildContext context) => math.min(420, MediaQuery.sizeOf(context).height * 0.52);
 
-class _Content extends StatelessWidget {
+class _Content extends StatefulWidget {
   const _Content({required this.episode, required this.onClose});
 
   final Episode episode;
   final VoidCallback onClose;
 
   @override
+  State<_Content> createState() => _ContentState();
+}
+
+class _ContentState extends State<_Content> {
+  UserPrefs? _prefs;
+  ModalRoute<dynamic>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Same as the Series page: UserPrefs notifies every second while the
+    // player (pushed on top for a next part) saves progress. Listen by hand
+    // and only rebuild while this page is showing; ModalRoute.of makes us
+    // rebuild anyway when the player pops, so the part rows show their
+    // Watched / progress state.
+    _route = ModalRoute.of(context);
+    if (_prefs == null) {
+      _prefs = context.read<UserPrefs>();
+      _prefs!.addListener(_onPrefs);
+    }
+  }
+
+  void _onPrefs() {
+    if (!mounted) return;
+    if (_route?.isCurrent ?? true) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _prefs?.removeListener(_onPrefs);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final episode = widget.episode;
+    final onClose = widget.onClose;
     final s = S.of(context);
     final c = context.colors;
     final l = s.lang;
     final catalog = context.watch<Catalog>();
     final access = context.watch<AccessController>();
-    // read, not watch: prefs tick every second while the player covers us.
     final prefs = context.read<UserPrefs>();
     final newViewer = context.select<UserPrefs, bool>((p) => p.history.isEmpty);
     final series = catalog.seriesOf(episode);
@@ -103,7 +138,6 @@ class _Content extends StatelessWidget {
               formatDuration(episode.duration),
               if (episode.hasCode) s.appCode(episode.appCode),
             ]),
-            playLabel: playLabel,
             onPlay: play,
             onClose: onClose,
           ),
@@ -159,7 +193,6 @@ class _Header extends StatelessWidget {
     required this.episode,
     required this.part,
     required this.meta,
-    required this.playLabel,
     required this.onPlay,
     required this.onClose,
   });
@@ -167,7 +200,6 @@ class _Header extends StatelessWidget {
   final Episode episode;
   final String part;
   final String meta;
-  final String playLabel;
 
   /// The poster is the biggest target on the page: tapping it plays.
   final VoidCallback onPlay;
@@ -183,81 +215,100 @@ class _Header extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Pressable(
-            onTap: onPlay,
-            scale: 0.99,
-            semanticLabel: playLabel,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                const ColoredBox(color: Color(0xFF3A140C)),
-                Hero(
-                  tag: HeroTags.episode(episode.id),
-                  child: KImage(episode.poster, seed: episode.id, placeholderColor: const Color(0xFF3A140C)),
-                ),
-                // Play mark over the open art, above the caption.
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: top + 48,
-                  bottom: 170,
-                  child: const Center(child: _PlayMark()),
-                ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    // Soft gradient scrim (no hard edge); the fade starts well above the text.
-                    decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
-                    constraints: const BoxConstraints(minHeight: 170),
-                    alignment: Alignment.bottomLeft,
-                    padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (part.isNotEmpty) ...[
-                          Row(
-                            children: [
-                              const Icon(Icons.check_rounded, size: 16, color: Color(0xFF4ADE80)),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  s.watchedPart1,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: KText.caption.copyWith(
-                                    fontWeight: FontWeight.w400,
-                                    color: Colors.white.withValues(alpha: 0.9),
+          // Screen readers get the caption once, as text; the Play action is
+          // the "Play Part 2" button below, not this poster shortcut.
+          Positioned.fill(
+            child: Semantics(
+              container: true,
+              label: s.dotJoin([if (part.isNotEmpty) s.watchedPart1, title, meta]),
+              child: const SizedBox.expand(),
+            ),
+          ),
+          ExcludeSemantics(
+            child: Pressable(
+              onTap: onPlay,
+              scale: 0.99,
+              button: false,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const ColoredBox(color: Color(0xFF3A140C)),
+                  Hero(
+                    tag: HeroTags.episode(episode.id),
+                    child: KImage(episode.poster, seed: episode.id, placeholderColor: const Color(0xFF3A140C)),
+                  ),
+                  // Top scrim behind the close button and the Instagram pill.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: top + 96,
+                    child: const DecoratedBox(decoration: BoxDecoration(gradient: KScrim.top)),
+                  ),
+                  // Play mark over the open art, above the caption.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: top + 48,
+                    bottom: 170,
+                    child: const Center(child: _PlayMark()),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      // Soft gradient scrim (no hard edge); the fade starts well above the text.
+                      decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
+                      constraints: const BoxConstraints(minHeight: 170),
+                      alignment: Alignment.bottomLeft,
+                      padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (part.isNotEmpty) ...[
+                            Row(
+                              children: [
+                                const Icon(Icons.check_rounded, size: 16, color: Color(0xFF4ADE80)),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    s.watchedPart1,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: KText.caption.copyWith(
+                                      fontWeight: FontWeight.w400,
+                                      color: Colors.white.withValues(alpha: 0.9),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
                           ),
                           const SizedBox(height: 6),
-                        ],
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          meta,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: KText.caption.copyWith(
-                            fontWeight: FontWeight.w400,
-                            color: Colors.white.withValues(alpha: 0.85),
+                          Text(
+                            meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: KText.caption.copyWith(
+                              fontWeight: FontWeight.w400,
+                              color: Colors.white.withValues(alpha: 0.85),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           Positioned(
@@ -295,7 +346,12 @@ class _CloseButton extends StatelessWidget {
           child: Container(
             width: 40,
             height: 40,
-            decoration: const BoxDecoration(color: Color(0x73000000), shape: BoxShape.circle),
+            // 60% black + a faint light rim so it reads on dark, busy art.
+            decoration: BoxDecoration(
+              color: const Color(0x99000000),
+              shape: BoxShape.circle,
+              border: Border.all(color: const Color(0x40FFFFFF)),
+            ),
             alignment: Alignment.center,
             child: const Icon(Icons.close_rounded, size: 22, color: Colors.white),
           ),
@@ -356,7 +412,8 @@ class _InstagramGlyph extends CustomPainter {
   bool shouldRepaint(_InstagramGlyph oldDelegate) => false;
 }
 
-/// 64 px translucent circle with a white play glyph (the poster plays).
+/// 64 px dark circle with a white play glyph (the poster plays). Solid
+/// enough to read on light art; quieter than the saffron Play button.
 class _PlayMark extends StatelessWidget {
   const _PlayMark();
 
@@ -366,9 +423,9 @@ class _PlayMark extends StatelessWidget {
       width: 64,
       height: 64,
       decoration: BoxDecoration(
-        color: const Color(0x59000000),
+        color: const Color(0x80000000),
         shape: BoxShape.circle,
-        border: Border.all(color: const Color(0x99FFFFFF), width: 1.5),
+        border: Border.all(color: const Color(0xB3FFFFFF), width: 2),
       ),
       alignment: Alignment.center,
       child: const Icon(Icons.play_arrow_rounded, size: 38, color: Colors.white),

@@ -348,7 +348,8 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        // KChip pads its 36 high pill to 48 (6 above and below): subtract it.
+        const SizedBox(height: 10 - 6),
         Wrap(
           spacing: 8,
           runSpacing: 0,
@@ -359,7 +360,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 18 - 6),
       ],
       Text(
         s.codeHelp,
@@ -375,7 +376,9 @@ class _SearchScreenState extends State<SearchScreen> {
     final genres = context.read<Catalog>().genres;
     return [
       _SectionTitle(s.trendingSearches),
-      const SizedBox(height: 10),
+      // KChip pads its 36 high pill to 48 (6 above and below): subtract it so
+      // both sections keep the same heading-to-content spacing.
+      const SizedBox(height: 10 - 6),
       Wrap(
         spacing: 8,
         // KChip already pads its 36 high pill to a 48 dp hit area (12 visible gap).
@@ -388,7 +391,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ],
       ),
       if (genres.isNotEmpty) ...[
-        const SizedBox(height: 18),
+        const SizedBox(height: 18 - 6),
         _SectionTitle(s.browseGenres),
         const SizedBox(height: 10),
         GridView.builder(
@@ -585,87 +588,90 @@ class _CodeMatchCard extends StatelessWidget {
       scale: 0.98,
       onTap: onPlay,
       semanticLabel: s.dotJoin([s.play, title, meta]),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: c.primary, width: 1.5),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 76,
-              height: 112,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Hero(
-                      tag: HeroTags.episode(episode.id),
-                      transitionOnUserGestures: true,
-                      child: KImage(episode.poster, seed: episode.id, cacheWidth: 240),
-                    ),
-                    if (part.isNotEmpty)
-                      Positioned(
-                        left: 6,
-                        top: 6,
-                        right: 6,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: KBadge(part, tone: KBadgeTone.primary, uppercase: true),
-                        ),
+      // The label already carries title and meta; don't read them twice.
+      child: ExcludeSemantics(
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.primary, width: 1.5),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 76,
+                height: 112,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Hero(
+                        tag: HeroTags.episode(episode.id),
+                        transitionOnUserGestures: true,
+                        child: KImage(episode.poster, seed: episode.id, cacheWidth: 240),
                       ),
+                      if (part.isNotEmpty)
+                        Positioned(
+                          left: 6,
+                          top: 6,
+                          right: 6,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: KBadge(part, tone: KBadgeTone.primary, uppercase: true),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.bodyStrong.copyWith(fontSize: 16, color: c.ink),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                    ),
+                    if (series?.appOnly ?? false) ...[
+                      const SizedBox(height: 6),
+                      KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
+                    ],
+                    const SizedBox(height: 10),
+                    // Visual affordance only: the whole card (a 132 dp target) plays.
+                    Container(
+                      height: 40,
+                      padding: const EdgeInsets.only(left: 10, right: 16),
+                      decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(KRadius.sm)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.play_arrow_rounded, size: 20, color: c.onPrimary),
+                          const SizedBox(width: 6),
+                          Text(
+                            s.play,
+                            style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onPrimary),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(fontSize: 16, color: c.ink),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    meta,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                  ),
-                  if (series?.appOnly ?? false) ...[
-                    const SizedBox(height: 6),
-                    KBadge(s.appOnlyBadge, tone: KBadgeTone.light),
-                  ],
-                  const SizedBox(height: 10),
-                  // Visual affordance only: the whole card (a 132 dp target) plays.
-                  Container(
-                    height: 40,
-                    padding: const EdgeInsets.only(left: 10, right: 16),
-                    decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(KRadius.sm)),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.play_arrow_rounded, size: 20, color: c.onPrimary),
-                        const SizedBox(width: 6),
-                        Text(
-                          s.play,
-                          style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onPrimary),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

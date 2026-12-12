@@ -331,8 +331,13 @@ class _ForYouSections extends StatelessWidget {
     final genres = _orderedGenres(catalog, interests);
     final latest = catalog.latest.take(12).toList();
     // Genres with a real shelf (3+ series, so a row never looks half empty);
-    // everything else goes into "More stories".
-    final shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 3).take(4).toList();
+    // everything else goes into "More stories". A small catalog where no
+    // genre reaches 3 falls back to 2+, so Home never ends up with a single
+    // catch-all shelf.
+    var shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 3).take(4).toList();
+    if (shelfGenres.isEmpty) {
+      shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 2).take(4).toList();
+    }
     final shelfIds = {for (final g in shelfGenres) g.id};
     final moreSeries = catalog.forYou(interests).where((x) => !shelfIds.contains(x.genre)).toList();
     final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id));
@@ -649,6 +654,8 @@ class _PartTwoTile extends StatelessWidget {
       height: height,
       seed: episode.id,
       title: episode.titleFor(s.lang),
+      // Same 3 lines as the series shelves on Home, so both truncate alike.
+      maxTitleLines: 3,
       subtitle: s.codeLabel(episode.appCode),
       topLeft: part.isEmpty ? null : KBadge(part.toUpperCase(), tone: KBadgeTone.primary),
       heroTag: heroTag,

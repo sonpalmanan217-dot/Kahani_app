@@ -19,6 +19,9 @@ import 'episode_row.dart';
 
 const double _headerHeight = 250;
 
+/// Height of the fixed top bar below the status bar.
+const double _barHeight = 60;
+
 /// Screen 06 — series page: poster/trailer header, badges, stats, Continue
 /// CTA, My List / Download / Share and the episode list.
 class SeriesScreen extends StatefulWidget {
@@ -35,6 +38,11 @@ class _SeriesScreenState extends State<SeriesScreen> {
 
   /// 0 → header fully visible, 1 → scrolled past it (solid top bar).
   final _collapsed = ValueNotifier<double>(0);
+
+  /// 0 → the Continue button is in view, 1 → it has scrolled under the top
+  /// bar. Drives the bar's compact play pill so the two never show together.
+  final _ctaGone = ValueNotifier<double>(0);
+  final _ctaKey = GlobalKey();
   UserPrefs? _prefs;
   ModalRoute<dynamic>? _route;
   bool _downloadRunning = false;
@@ -72,6 +80,20 @@ class _SeriesScreenState extends State<SeriesScreen> {
     final start = _headerHeight - top - 72;
     final v = ((_scroll.offset - start) / 40).clamp(0.0, 1.0);
     if (v != _collapsed.value) _collapsed.value = v;
+
+    // Fade the pill in only once the CTA's bottom edge is under the bar.
+    final cta = _ctaKey.currentContext?.findRenderObject() as RenderBox?;
+    final page = context.findRenderObject() as RenderBox?;
+    double gone;
+    if (cta != null && cta.attached && cta.hasSize && page != null) {
+      final bottom = cta.localToGlobal(Offset(0, cta.size.height), ancestor: page).dy;
+      gone = ((top + _barHeight - bottom) / 24).clamp(0.0, 1.0);
+    } else {
+      // Not laid out: either no CTA, or scrolled far enough that the list
+      // dropped it (it sits below the poster, so past the poster = gone).
+      gone = _scroll.offset > _headerHeight ? 1 : 0;
+    }
+    if (gone != _ctaGone.value) _ctaGone.value = gone;
   }
 
   @override
@@ -79,6 +101,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
     _prefs?.removeListener(_onPrefs);
     _scroll.dispose();
     _collapsed.dispose();
+    _ctaGone.dispose();
     super.dispose();
   }
 
@@ -169,6 +192,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
             top: 0,
             child: _TopBar(
               collapsed: _collapsed,
+              ctaGone: _ctaGone,
               title: series?.titleFor(s.lang) ?? '',
               onBack: () => Navigator.of(context).maybePop(),
               backLabel: s.back,
@@ -201,6 +225,10 @@ class _SeriesScreenState extends State<SeriesScreen> {
     final highlightId = started ? ctaEp?.id : null;
     final ctaIndex = ctaEp == null ? -1 : episodes.indexWhere((e) => e.id == ctaEp.id);
     // Fold the watched run before it (keep one row of context above it).
+    // The fold stays open once unfolded and is not re-applied while the page
+    // is open. If the player was opened for a folded episode some other way
+    // (e.g. a deep link), its Hero has no target here on the way back and the
+    // transition simply snaps; accepted as a rare path.
     final hidden = !_showEarlier && started && ctaIndex > 2 ? ctaIndex - 1 : 0;
     final shown = hidden == 0 ? episodes : episodes.sublist(hidden);
     final description = series.descriptionFor(lang).trim();
@@ -226,8 +254,9 @@ class _SeriesScreenState extends State<SeriesScreen> {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      if (series.appOnly) _InfoBadge(text: s.appOnlyBadge, accent: true),
-                      if (series.newEpDaily) _InfoBadge(text: s.newEpDailyBadge),
+                      // Same App-only treatment as the Search code-match card.
+                      if (series.appOnly) KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
+                      if (series.newEpDaily) KBadge(s.newEpDailyBadge, tone: KBadgeTone.surface),
                     ],
                   ),
                 ),
@@ -246,6 +275,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
               const SizedBox(height: KSpace.s3),
               if (ctaEp != null)
                 KButton(
+                  key: _ctaKey,
                   label: _ctaLabel(s, cta),
                   icon: Icons.play_arrow_rounded,
                   onTap: () => AppNav.openPlayer(context, ctaEp.id),
@@ -416,7 +446,7 @@ class _EarlierEpisodes extends StatelessWidget {
         decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.md)),
         child: Row(
           children: [
-            Icon(Icons.expand_less_rounded, size: 22, color: c.ink),
+            Icon(Icons.expand_more_rounded, size: 22, color: c.ink),
             const SizedBox(width: KSpace.s2),
             Expanded(
               child: Text(
@@ -530,6 +560,7 @@ class _Header extends StatelessWidget {
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.collapsed,
+    required this.ctaGone,
     required this.title,
     required this.onBack,
     required this.backLabel,
@@ -539,6 +570,7 @@ class _TopBar extends StatelessWidget {
   });
 
   final ValueNotifier<double> collapsed;
+  final ValueNotifier<double> ctaGone;
   final String title;
   final VoidCallback onBack;
   final String backLabel;
@@ -553,14 +585,17 @@ class _TopBar extends StatelessWidget {
     final c = context.colors;
     final top = MediaQuery.paddingOf(context).top;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return ValueListenableBuilder<double>(
-      valueListenable: collapsed,
-      builder: (context, t, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([collapsed, ctaGone]),
+      builder: (context, _) {
+        final t = collapsed.value;
+        // The pill needs the bar behind it and the Continue button gone.
+        final pill = t < ctaGone.value ? t : ctaGone.value;
         final style = t > 0.5 && !isDark ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light;
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: style.copyWith(statusBarColor: Colors.transparent),
           child: SizedBox(
-            height: top + 60,
+            height: top + _barHeight,
             child: Stack(
               children: [
                 Positioned.fill(
@@ -588,9 +623,11 @@ class _TopBar extends StatelessWidget {
                         child: Container(
                           width: KSize.tapTarget,
                           height: KSize.tapTarget,
+                          // 60% black + a faint light rim so it reads on dark, busy art.
                           decoration: BoxDecoration(
-                            color: Color.lerp(const Color(0x80000000), c.surface, t),
+                            color: Color.lerp(const Color(0x99000000), c.surface, t),
                             shape: BoxShape.circle,
+                            border: Border.all(color: Color.lerp(const Color(0x40FFFFFF), c.surface, t)!),
                           ),
                           alignment: Alignment.center,
                           child: Icon(
@@ -617,11 +654,11 @@ class _TopBar extends StatelessWidget {
                       if (playLabel != null && onPlay != null) ...[
                         const SizedBox(width: KSpace.s2),
                         IgnorePointer(
-                          ignoring: t < 0.5,
+                          ignoring: pill < 0.5,
                           child: ExcludeSemantics(
-                            excluding: t < 0.5,
+                            excluding: pill < 0.5,
                             child: Opacity(
-                              opacity: t,
+                              opacity: pill,
                               child: Pressable(
                                 onTap: onPlay,
                                 semanticLabel: playSemanticLabel ?? playLabel,
@@ -666,27 +703,6 @@ class _TopBar extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-class _InfoBadge extends StatelessWidget {
-  const _InfoBadge({required this.text, this.accent = false});
-  final String text;
-  final bool accent;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fg = accent ? (isDark ? c.primary : KAccent.saffronText) : c.inkMuted;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(6)),
-      child: Text(
-        text,
-        style: KText.label.copyWith(color: fg, letterSpacing: 0, height: 16.5 / 11),
-      ),
     );
   }
 }

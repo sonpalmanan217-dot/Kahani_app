@@ -24,6 +24,11 @@ enum KBadgeTone {
 
   /// White fill, ink text (app code chip "K482").
   light,
+
+  /// Saffron tint, saffron text ("APP ONLY" on the series page and the
+  /// search code-match card). AA: light #B4520C on #FFF1E6 is 4.57:1, dark
+  /// #F08A3C on #3A2414 is 5.8:1.
+  accent,
 }
 
 /// Small upper-case label: badges and duration chips. 11/14 semibold.
@@ -47,6 +52,7 @@ class KBadge extends StatelessWidget {
       KBadgeTone.surface => (c.surface, c.ink, null),
       KBadgeTone.outline => (Colors.transparent, Colors.white, Border.all(color: Colors.white70)),
       KBadgeTone.light => (c.bg, c.ink, Border.all(color: c.border)),
+      KBadgeTone.accent => (c.primarySoft, c.primary, null),
     };
     // On saffron the light theme uses white text (AA: #B4520C is 5.06:1);
     // dark theme on-primary is near-black.
