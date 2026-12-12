@@ -5,12 +5,17 @@ import 'package:material_ui/material_ui.dart';
 import 'motion.dart';
 import 'tokens.dart';
 
-/// Light and dark themes built from the tokens.
+/// Light (default: warm paper) and dark (warm black) themes built from the
+/// tokens. Use the cached instances: building a ThemeData is not free.
 class KahaniTheme {
   KahaniTheme._();
 
   static ThemeData light() => _build(KahaniColors.light, Brightness.light);
   static ThemeData dark() => _build(KahaniColors.dark, Brightness.dark);
+
+  /// Built once. [KStage] and main.dart use these.
+  static final ThemeData lightCached = light();
+  static final ThemeData darkCached = dark();
 
   static ThemeData _build(KahaniColors c, Brightness b) {
     final scheme = ColorScheme(
@@ -76,16 +81,17 @@ class KahaniTheme {
       iconTheme: IconThemeData(color: c.ink, size: KSize.icon),
       dividerTheme: DividerThemeData(color: c.border, thickness: 1, space: 1),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: c.bg,
-        modalBackgroundColor: c.bg,
+        backgroundColor: c.surface,
+        modalBackgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(KRadius.xl))),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(KRadius.sheet))),
       ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(color: c.primary, linearTrackColor: c.border),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: c.ink,
         contentTextStyle: KText.bodyStrong.copyWith(color: c.bg),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(KRadius.md)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(KRadius.lg)),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,

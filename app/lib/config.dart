@@ -139,6 +139,18 @@ class AppConfig {
   /// Google's sample publisher id used by every TEST ad unit above.
   static const testAdPublisher = 'ca-app-pub-3940256099942544';
 
+  /// Premium prices shown ONLY in demo mode (no store: web QA, debug builds
+  /// without a RevenueCat key), so the paywall has its real feel. Real
+  /// prices always come from the store via RevenueCat and are never
+  /// replaced by these.
+  static const demoPrices = DemoPrices(
+    monthly: '₹199',
+    yearly: '₹999',
+    yearlyPerMonth: '₹83',
+    savePercent: 58,
+    trialDays: 7,
+  );
+
   /// True when any ad unit is still one of Google's TEST units.
   static bool get usesTestAdUnits =>
       [bannerUnitId, interstitialUnitId, rewardedUnitId, nativeUnitId].any((id) => id.startsWith(testAdPublisher));
@@ -209,4 +221,29 @@ class AppConfig {
     if (_isIos) return ios.isNotEmpty ? ios : testIos;
     return android.isNotEmpty ? android : testAndroid;
   }
+}
+
+/// Demo-mode Premium prices ([AppConfig.demoPrices]): ₹199/month and
+/// ₹999/year (≈₹83/month, save 58 %) with a 7-day trial.
+class DemoPrices {
+  const DemoPrices({
+    required this.monthly,
+    required this.yearly,
+    required this.yearlyPerMonth,
+    required this.savePercent,
+    required this.trialDays,
+  });
+
+  /// "₹199" (format with `s.perMonth`).
+  final String monthly;
+
+  /// "₹999" (format with `s.perYear`).
+  final String yearly;
+
+  /// "₹83" (format with `s.perMonthApprox`).
+  final String yearlyPerMonth;
+
+  /// 58 → `s.bestValueSave(58)`.
+  final int savePercent;
+  final int trialDays;
 }

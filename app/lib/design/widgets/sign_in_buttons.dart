@@ -5,6 +5,7 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart' show AppleLogoPainte
 
 import '../motion.dart';
 import '../tokens.dart';
+import 'ember.dart';
 import 'pressable.dart';
 
 /// Which brand button to draw.
@@ -19,7 +20,8 @@ enum SignInBrand { apple, google }
 ///   the four-colour "G" in both.
 ///
 /// Both are the same size (52 high, full width), so Apple is never less
-/// prominent than Google (App Store guideline 4.8). Busy = 60 % and no taps.
+/// prominent than Google (App Store guideline 4.8). Busy = 60 %, an ember
+/// sweep along the bottom edge (no spinner) and no taps.
 class SignInButton extends StatelessWidget {
   const SignInButton({super.key, required this.brand, required this.label, this.onTap, this.busy = false});
 
@@ -69,34 +71,59 @@ class SignInButton extends StatelessWidget {
         child: AnimatedOpacity(
           duration: KMotion.base,
           opacity: busy ? 0.6 : 1,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: KSize.buttonHeight),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: BorderRadius.circular(KRadius.md),
-              border: Border.all(color: border),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                logo,
-                const SizedBox(width: 12),
-                // Brand rules want the whole label: at large text sizes on a
-                // narrow phone it wraps to a second line instead of "Goo…".
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(fontSize: 16, height: 22 / 16, color: fg),
+          child: _BusySweep(
+            busy: busy,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: KSize.buttonHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(KRadius.md),
+                border: Border.all(color: border),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  logo,
+                  const SizedBox(width: 12),
+                  // Brand rules want the whole label: at large text sizes on a
+                  // narrow phone it wraps to a second line instead of "Goo…".
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.bodyStrong.copyWith(fontSize: 16, height: 22 / 16, color: fg),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Ember sweep along the bottom edge of a busy sign-in button (inside its
+/// corners). The button's look is otherwise untouched (brand rules).
+class _BusySweep extends StatelessWidget {
+  const _BusySweep({required this.busy, required this.child});
+  final bool busy;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!busy) return child;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(KRadius.md),
+      child: Stack(
+        children: [
+          child,
+          const Positioned(left: 0, right: 0, bottom: 0, child: EmberSweep(height: 3)),
+        ],
       ),
     );
   }

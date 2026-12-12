@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 
-/// Grey shimmer for loading states (never spinners). Wrap one or more
-/// [Skeleton] boxes; a single animation drives them all.
+/// Warm shimmer for loading states (never spinners). Wrap one or more
+/// [Skeleton] boxes shaped like the real cards (hero, 132×232 Part-2 cards,
+/// 200×112 shelf tiles, text lines); a single animation drives them all.
 ///
 /// Each skeleton paints the sweep itself (one gradient across the whole
 /// Shimmer area) inside one repaint boundary: no offscreen layer per frame,
@@ -13,14 +14,14 @@ class Shimmer extends StatefulWidget {
   const Shimmer({super.key, required this.child});
   final Widget child;
 
-  /// Skeleton fill: a step off both bg and surface, so skeletons show on
-  /// white, on the grey Profile page and on black.
+  /// Skeleton fill: a step off both bg and surface (warm paper #EFE7DC /
+  /// warm charcoal #1E1B18).
   static Color baseColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1C1C1F) : const Color(0xFFECECEE);
+      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1E1B18) : const Color(0xFFEFE7DC);
 
   /// The sweep: always lighter than [baseColor].
   static Color highlightColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF2A2A2E) : const Color(0xFFF9F9FA);
+      Theme.of(context).brightness == Brightness.dark ? const Color(0xFF2B2723) : const Color(0xFFFBF7F1);
 
   @override
   State<Shimmer> createState() => _ShimmerState();
@@ -84,6 +85,9 @@ class Skeleton extends StatelessWidget {
 
   /// Text line placeholder.
   const Skeleton.line({super.key, this.width = 120, this.height = 12}) : radius = 6, circle = false;
+
+  /// Poster / card placeholder with the light edition's 20 dp corners.
+  const Skeleton.card({super.key, this.width, this.height, this.radius = KRadius.lg}) : circle = false;
 
   @override
   Widget build(BuildContext context) => _SkeletonPaint(

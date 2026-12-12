@@ -1,13 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/strings.dart';
 import '../tokens.dart';
+import 'art_tint.dart';
 import 'badges.dart';
+import 'ember.dart';
 import 'k_image.dart';
 import 'pressable.dart';
+import 'veil.dart';
 
-/// The one thumbnail treatment for every genre: 14 px corners, art,
-/// a soft bottom gradient scrim ([KScrim.bottom]) with white text, optional badges,
-/// duration chip and progress bar.
+/// The one thumbnail treatment for every genre: rounded corners, art,
+/// a soft bottom gradient scrim ([KScrim.bottom]) with white text, optional
+/// badges, duration chip, an ember progress bar along the bottom edge, an
+/// optional veil + lock for locked parts ([locked]) and, on paper, an
+/// optional art-tinted shadow ([artShadow]: still cards only).
 ///
 /// ```dart
 /// Thumb(
@@ -43,6 +49,10 @@ class Thumb extends StatelessWidget {
     this.dim = false,
     this.semanticLabel,
     this.maxTitleLines = 2,
+    this.locked = false,
+    this.lockPremium = false,
+    this.lockSize = 24,
+    this.artShadow = false,
   });
 
   /// `asset:` path or https URL (see [KImage]).
@@ -67,7 +77,8 @@ class Thumb extends StatelessWidget {
   final String? duration;
   final bool durationAtTop;
 
-  /// 0..1 → 4 px saffron bar on a translucent white track at the bottom edge.
+  /// 0..1 → 3 px ember progress bar (static ember head) on a translucent
+  /// white track along the bottom edge.
   final double? progress;
 
   /// Widget at the right of the caption (e.g. the round play button on the hero).
@@ -85,14 +96,30 @@ class Thumb extends StatelessWidget {
   final String? semanticLabel;
   final int maxTitleLines;
 
+  /// Locked part: the art sits under a [VeilReveal] (72 % black + lock);
+  /// turning it false wipes the veil away.
+  final bool locked;
+
+  /// Gold lock (Premium-only part).
+  final bool lockPremium;
+  final double lockSize;
+
+  /// Paper only: a soft shadow tinted by the art ([ArtShadow]). For STILL
+  /// cards (shelves, Part-2 cards), not rows that animate.
+  final bool artShadow;
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final hasCaption = title != null || subtitle != null || trailing != null;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
 
     Widget artAt(double w) {
-      Widget art = KImage(image, alignment: alignment, seed: seed ?? image, cacheWidth: (w * dpr).round());
+      Widget art = KImage(
+        image,
+        alignment: alignment,
+        seed: seed ?? image,
+        cacheWidth: KImage.cacheWidthFor(context, w),
+      );
       if (heroTag != null) {
         art = Hero(tag: heroTag!, transitionOnUserGestures: true, flightShuttleBuilder: thumbFlightShuttle, child: art);
       }
@@ -100,11 +127,14 @@ class Thumb extends StatelessWidget {
     }
 
     // No width given (grid cells): decode at the laid-out width, never full size.
-    final art = width != null
+    Widget art = width != null
         ? artAt(width!)
         : LayoutBuilder(
             builder: (context, box) => artAt(box.maxWidth.isFinite ? box.maxWidth : MediaQuery.sizeOf(context).width),
           );
+
+    // Always in the tree, so locked → unlocked wipes the veil away.
+    art = VeilReveal(locked: locked, premium: lockPremium, lockSize: lockSize, child: art);
 
     Widget tile = ClipRRect(
       borderRadius: BorderRadius.circular(radius),
@@ -172,7 +202,13 @@ class Thumb extends StatelessWidget {
               right: 8,
               child: KBadge(duration!, tone: KBadgeTone.dark),
             ),
-          if (progress != null) Positioned(left: 0, right: 0, bottom: 0, child: ProgressLine(value: progress!)),
+          if (progress != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: EmberProgress(value: progress!, height: 3, radius: 0, onVideo: true),
+            ),
         ],
       ),
     );
@@ -183,15 +219,17 @@ class Thumb extends StatelessWidget {
       tile = AspectRatio(aspectRatio: aspectRatio!, child: tile);
     }
     tile = RepaintBoundary(child: tile);
+    if (artShadow) {
+      tile = ArtShadow(source: image, borderRadius: BorderRadius.circular(radius), child: tile);
+    }
 
-    if (onTap == null && onLongPress == null) return tile;
-    return Pressable(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      semanticLabel: semanticLabel ?? title,
-      scale: 0.97,
-      child: tile,
-    );
+    final label = locked
+        ? [semanticLabel ?? title, S.of(context).lockedLabel].whereType<String>().join(', ')
+        : semanticLabel ?? title;
+    if (onTap == null && onLongPress == null) {
+      return locked ? Semantics(label: label, child: tile) : tile;
+    }
+    return Pressable(onTap: onTap, onLongPress: onLongPress, semanticLabel: label, scale: 0.97, child: tile);
   }
 }
 
@@ -208,7 +246,8 @@ Widget thumbFlightShuttle(
   return hero.child;
 }
 
-/// 4 px progress bar: saffron on a translucent white track.
+/// Legacy flat progress bar (saffron on a translucent white track). New UI
+/// uses [EmberProgress].
 class ProgressLine extends StatelessWidget {
   const ProgressLine({super.key, required this.value, this.height = 4, this.track});
   final double value;

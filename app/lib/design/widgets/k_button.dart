@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../motion.dart';
 import '../tokens.dart';
 import 'badges.dart';
+import 'ember.dart';
 import 'pressable.dart';
 
 enum KButtonVariant {
@@ -25,12 +26,26 @@ enum KButtonVariant {
 
   /// Text only.
   text,
+
+  /// Transparent with a 1.5 dp ink-30 % outline (NextUp "Cancel" on dark).
+  outline,
+
+  /// Saffron fill with a white label on black video surfaces
+  /// ([KAccent.ctaOnVideo]): NextUp "Play now", Shorts "Watch full story".
+  video,
+
+  /// THE play CTA: the saffron → marigold gradient with a dark label and a
+  /// warm shadow. One per screen, in the lower half.
+  play,
 }
 
-/// 52-high button, 14 radius, 15/22 semibold label. [height] is a minimum,
-/// so the label can grow with text scaling. With `expand: false` the button
-/// hugs its label (at least [minWidth], 120 by default) instead of
-/// stretching; pass a smaller [minWidth] for compact inline pills.
+/// Pill button (52 high by default, [KSize.ctaHeight] 56 for big CTAs, where
+/// the label becomes [KText.button] 16/22). [height] is a minimum, so the
+/// label can grow with text scaling. With `expand: false` the button hugs
+/// its label (at least [minWidth], 120 by default) instead of stretching;
+/// pass a smaller [minWidth] for compact inline pills. [busy] pulses the
+/// label, runs an ember sweep along the bottom and ignores taps (no
+/// spinners).
 class KButton extends StatelessWidget {
   const KButton({
     super.key,
@@ -64,15 +79,33 @@ class KButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final disabled = onTap == null;
+    final disabledOrBusy = disabled || busy;
     final (Color bg, Color fg) = switch (variant) {
       KButtonVariant.primary => (c.primary, c.onPrimary),
       KButtonVariant.secondary => (c.surface, c.ink),
       KButtonVariant.gold => (c.gold, c.onGold),
-      KButtonVariant.light => (Colors.white, const Color(0xFF111113)),
+      KButtonVariant.light => (Colors.white, const Color(0xFF17130F)),
       KButtonVariant.glass => (const Color(0x29FFFFFF), Colors.white),
       KButtonVariant.text => (Colors.transparent, c.primary),
+      KButtonVariant.outline => (Colors.transparent, c.ink),
+      KButtonVariant.video => (KAccent.ctaOnVideo, Colors.white),
+      KButtonVariant.play => (const Color(0xFFF29A3A), KAccent.onPlay),
     };
-    final disabled = onTap == null;
+    final light = c.isLight;
+    final gradient = switch (variant) {
+      KButtonVariant.play => KGradients.play,
+      KButtonVariant.gold when light => KGradients.gold,
+      _ => null,
+    };
+    final shadow = !light || disabledOrBusy
+        ? null
+        : switch (variant) {
+            KButtonVariant.play => KShadows.play,
+            KButtonVariant.gold => KShadows.gold,
+            _ => null,
+          };
+    final big = height >= KSize.ctaHeight;
     final content = Row(
       mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -83,6 +116,9 @@ class KButton extends StatelessWidget {
         ] else if (variant == KButtonVariant.gold && icon == null) ...[
           CrownIcon(size: 18, color: fg),
           const SizedBox(width: 8),
+        ] else if (variant == KButtonVariant.play && icon == null) ...[
+          Icon(Icons.play_arrow_rounded, size: big ? 24 : 22, color: fg),
+          const SizedBox(width: 6),
         ] else if (icon != null) ...[
           Icon(icon, size: 20, color: fg),
           const SizedBox(width: 8),
@@ -93,26 +129,62 @@ class KButton extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: KText.bodyStrong.copyWith(color: fg),
+            style: KText.forText((big ? KText.button : KText.bodyStrong).copyWith(color: fg), label),
           ),
         ),
       ],
     );
+    const radius = BorderRadius.all(Radius.circular(KRadius.full));
+    Widget body = Container(
+      constraints: BoxConstraints(minWidth: expand ? 0 : minWidth, minHeight: height),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: BoxDecoration(
+        color: gradient == null ? bg : null,
+        gradient: gradient,
+        borderRadius: radius,
+        border: variant == KButtonVariant.outline ? Border.all(color: c.ink.withValues(alpha: 0.3), width: 1.5) : null,
+        boxShadow: shadow,
+      ),
+      // Inset top highlight on the gradient fills.
+      foregroundDecoration: gradient == null
+          ? null
+          : const BoxDecoration(
+              borderRadius: radius,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0x40FFFFFF), Color(0x00FFFFFF)],
+                stops: [0, 0.1],
+              ),
+            ),
+      child: busy ? _Pulse(child: content) : content,
+    );
+    if (busy) {
+      body = ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            body,
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: EmberSweep(height: 3, color: variant == KButtonVariant.primary ? c.onPrimary : null),
+            ),
+          ],
+        ),
+      );
+    }
     return Pressable(
       onTap: (disabled || busy) ? null : onTap,
       semanticLabel: label,
-      scale: expand ? 0.97 : 0.95,
-      strongHaptic: variant == KButtonVariant.primary || variant == KButtonVariant.gold,
-      child: AnimatedOpacity(
-        duration: KMotion.base,
-        opacity: disabled ? 0.45 : 1,
-        child: Container(
-          constraints: BoxConstraints(minWidth: expand ? 0 : minWidth, minHeight: height),
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(KRadius.md)),
-          child: busy ? _Pulse(child: content) : content,
-        ),
-      ),
+      scale: expand ? KMotion.cardPressScale : 0.95,
+      strongHaptic:
+          variant == KButtonVariant.primary ||
+          variant == KButtonVariant.gold ||
+          variant == KButtonVariant.play ||
+          variant == KButtonVariant.video,
+      child: AnimatedOpacity(duration: KMotion.base, opacity: disabled ? 0.45 : 1, child: body),
     );
   }
 }

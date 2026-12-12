@@ -183,7 +183,7 @@ class S {
   String get premiumExclusiveBadge => _t('PREMIUM EXCLUSIVE', 'प्रीमियम एक्सक्लूसिव');
   String get premiumExclusive => _t('Premium exclusive', 'प्रीमियम एक्सक्लूसिव');
   String get exclusiveSeriesNote => _t('Only for Premium members', 'सिर्फ़ प्रीमियम सदस्यों के लिए');
-  String get fromInstagramRow => _t('From Instagram · Part 2s', 'Instagram से आए? · भाग 2');
+  String get fromInstagramRow => _t('Part 2s from Instagram', 'Instagram की कहानियों का भाग 2');
   String get seeAll => _t('See all', 'सभी देखें');
 
   /// "Code K482"
@@ -331,10 +331,10 @@ class S {
   String get getPremium => _t('Get Premium', 'प्रीमियम लें');
   String get allEpisodesNoAds => _t('All episodes now · no ads', 'सभी एपिसोड अभी · कोई विज्ञापन नहीं');
 
-  /// "₹99/mo"
+  /// "₹199/mo"
   String perMonth(String price) => _t('$price/mo', '$price/माह');
 
-  /// "₹499/yr"
+  /// "₹999/yr"
   String perYear(String price) => _t('$price/yr', '$price/साल');
   String get notNow => _t('Not now', 'अभी नहीं');
   String get adNotReady => _t(
@@ -387,7 +387,7 @@ class S {
   String startTrial(int days) => _t('Start $days-day free trial', '$days दिन का फ़्री ट्रायल शुरू करें');
   String get subscribe => _t('Subscribe', 'सब्सक्राइब करें');
 
-  /// "Then ₹499/yr. Cancel anytime in Google Play." (App Store on iPhone)
+  /// "Then ₹999/yr. Cancel anytime in Google Play." (App Store on iPhone)
   String thenPrice(String price) => _ios
       ? _t('Then $price. Cancel anytime in App Store settings.', 'फिर $price। App Store सेटिंग्स में कभी भी रद्द करें।')
       : _t('Then $price. Cancel anytime in Google Play.', 'फिर $price। Google Play में कभी भी रद्द करें।');
@@ -641,6 +641,82 @@ class S {
   );
   String get linkCopied => _t('Link copied', 'लिंक कॉपी हो गया');
   String get shareFailed => _t("Couldn't share. Try again.", 'शेयर नहीं हो पाया। फिर से कोशिश करें।');
+
+  // ---------------------------------------------------------------- redesign v4 (Jump Cut)
+  /// Part-numeral kicker over the big "2".
+  String get partWord => _t('PART', 'भाग');
+
+  /// Story thread stops: "Part 1 · On Instagram" → "Part 2 · Now".
+  String get threadOnInstagram => _t('On Instagram', 'Instagram पर');
+  String get threadNow => _t('Now', 'अभी');
+
+  /// Semantics of the Instagram glyph on Part-2 cards.
+  String get part1OnInstagram => _t('Part 1 was on Instagram', 'भाग 1 Instagram पर था');
+
+  /// "PART 1 · WATCHED ON INSTAGRAM"
+  String watchedOnInstagramKicker(int n) => _t('PART $n · WATCHED ON INSTAGRAM', 'भाग $n · INSTAGRAM पर देखा');
+
+  /// Episode row meta for parts that ran on Instagram: "Watched on Instagram".
+  String get watchedOnInstagram => _t('Watched on Instagram', 'Instagram पर देखा');
+
+  /// "Parts 3–5 are already here" / "Part 3 is already here"
+  String partsAlreadyHere(int from, int to) => from >= to
+      ? _t('Part $from is already here', 'भाग $from यहाँ पहले से है')
+      : _t('Parts $from–$to are already here', 'भाग $from–$to यहाँ पहले से हैं');
+  String get readyToPlay => _t('Ready', 'तैयार');
+  String get gettingReady => _t('Getting it ready', 'तैयार हो रहा है');
+
+  /// 85 % teaser kicker: "PART 3 · READY"
+  String nextPartReady(int n) => _t('PART $n · READY', 'भाग $n · तैयार');
+  String get swipeUpShort => _t('Swipe up', 'ऊपर स्वाइप करें');
+
+  /// "1 ad unlocks 3"
+  String oneAdUnlocks(int n) => _t('1 ad unlocks $n', '1 विज्ञापन से $n अनलॉक');
+  String get appOnlyFromHere => _t('ONLY ON THE APP FROM HERE', 'यहाँ से सिर्फ़ ऐप पर');
+
+  /// After the big number in the Seal Break: "3 parts unlocked".
+  String partsUnlocked(int n) => n == 1 ? _t('part unlocked', 'भाग अनलॉक') : _t('parts unlocked', 'भाग अनलॉक');
+  String unlockPartN(int n) => _t('Unlock Part $n', 'भाग $n अनलॉक करें');
+
+  /// Added to the label of locked thumbs.
+  String get lockedLabel => _t('Locked', 'लॉक');
+  String streakDayN(int n) => _t('Day $n', 'दिन $n');
+  String streakMilestone(int n) => _t('$n-day streak!', '$n दिन की स्ट्रीक!');
+  String daysToFlame(int left, int goal) => left == 1
+      ? _t('1 more day to a $goal-day flame', '$goal दिन की लौ के लिए 1 दिन और')
+      : _t('$left more days to a $goal-day flame', '$goal दिन की लौ के लिए $left दिन और');
+  String get sharedToast =>
+      _t('Shared. Friends land right on this part.', 'शेयर हो गया। दोस्त सीधे इसी भाग पर पहुँचेंगे।');
+  String get copied => _t('Copied', 'कॉपी हुआ');
+  String get remindMe => _t('Remind me', 'याद दिलाएँ');
+
+  // Light edition: soft section asides and warm microcopy.
+  /// Aside next to "Continue watching".
+  String get wherePaused => _t('where you paused', 'जहाँ आपने रोका था');
+
+  /// Home row of the newest parts.
+  String get newTonight => _t('New tonight', 'आज रात नया');
+
+  /// Aside next to "New tonight".
+  String get freshPartsEvening => _t('fresh parts every evening', 'हर शाम नए भाग');
+
+  /// Genre shelf on Home: "Mythology for you".
+  String genreForYou(String genre) => _t('$genre for you', 'आपके लिए $genre');
+
+  /// Aside next to the Part-2 row.
+  String get rightWhereReelEnded => _t('right where the reel ended', 'जहाँ रील ख़त्म हुई, वहीं से');
+
+  /// Soft loading line under skeletons (never a spinner).
+  String get gettingStories => _t('Getting tonight\'s stories…', 'आज की कहानियाँ ला रहे हैं…');
+
+  /// Premium yearly plan note: "7 days free, then yearly".
+  String trialThenYearly(int days) => _t('$days days free, then yearly', '$days दिन मुफ़्त, फिर सालाना');
+
+  /// "≈₹83/mo" under the yearly price.
+  String perMonthApprox(String price) => _t('≈$price/mo', '≈$price/माह');
+
+  /// Unlock sheet thread: the single stop shown for Premium-only parts.
+  String get premiumParts => _t('Premium parts', 'प्रीमियम भाग');
 
   // ---------------------------------------------------------------- formatting
   /// 2100000 -> "21L" / "21 लाख"; 12000 -> "12K" / "12 हज़ार"; 950 -> "950".

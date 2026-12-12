@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
@@ -7,7 +9,7 @@ import 'cached_net_image.dart';
 
 /// Image from content: `asset:assets/art/x.webp`, an https URL, or empty.
 ///
-/// Shows one neutral charcoal placeholder (both themes; keeps white
+/// Shows one warm charcoal placeholder (both themes; keeps white
 /// captions legible while loading) and fades the image in over 200 ms (no
 /// fade when it arrives at once). Network errors keep the placeholder (no
 /// broken icons).
@@ -40,8 +42,15 @@ class KImage extends StatefulWidget {
   /// Decode width in physical pixels (saves memory for small thumbs).
   final int? cacheWidth;
 
-  /// Default placeholder: neutral charcoal, same in both themes.
-  static const defaultPlaceholder = Color(0xFF26262A);
+  /// Default placeholder: warm charcoal, same in both themes.
+  static const defaultPlaceholder = Color(0xFF1E1B18);
+
+  /// Decode width (physical px) for an image drawn [logicalWidth] wide:
+  /// the device pixel ratio is capped at 2 (sharp enough for posters, half
+  /// the memory on 3x phones). EVERY KImage / Thumb / precache passes this,
+  /// so precache keys match what is drawn.
+  static int cacheWidthFor(BuildContext c, double logicalWidth) =>
+      (logicalWidth * math.min(MediaQuery.devicePixelRatioOf(c), 2.0)).round();
 
   /// Width of the shelf thumbnails (dp); their decode doubles as the preview
   /// layer of big images.
