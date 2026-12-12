@@ -34,7 +34,7 @@ class KMotion {
   static const spring = SpringDescription(mass: 1, stiffness: 220, damping: 18);
 
   /// Press scale for [Pressable].
-  static const pressScale = 0.94;
+  static const pressScale = 0.97;
 
   /// Like heart peak scale.
   static const likeScale = 1.35;
@@ -70,14 +70,14 @@ class KMotion {
   /// Entrances: cubic-bezier(.05,.7,.1,1).
   static const emphasized = Cubic(0.05, 0.7, 0.1, 1);
 
-  /// Card → full screen, tab pill slide: cubic-bezier(.2,.8,.2,1).
+  /// Card → full screen: cubic-bezier(.2,.8,.2,1).
   static const expandCurve = Cubic(0.2, 0.8, 0.2, 1);
 
   /// Drag-release spring (Shorts first-visit nudge).
   static const dragSpring = SpringDescription(mass: 1, stiffness: 380, damping: 26);
 
   /// Press scale for cards ≥ 120 dp (small controls keep [pressScale]).
-  static const cardPressScale = 0.97;
+  static const cardPressScale = 0.985;
 }
 
 /// Hero tags shared by thumbnails and the player (thumbnail → player zoom).
@@ -88,11 +88,34 @@ class HeroTags {
   static String short(String shortId) => 'short-art-$shortId';
 }
 
-/// Default page transition: 4% slide up over 250 ms with a quick fade (the
-/// page is opaque after ~100 ms, so the two pages never double-expose), and
-/// the outgoing page drifts up 2% underneath. Reduce motion → plain fade.
+/// Use matching Android transitions on both pages. iOS keeps its native
+/// interactive edge swipe in KahaniTheme.
 class KPageTransitionsBuilder extends PageTransitionsBuilder {
   const KPageTransitionsBuilder();
+
+  static const _android = FadeForwardsPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => KMotion.base;
+
+  @override
+  Duration get reverseTransitionDuration => KMotion.base;
+
+  // Home uses KFadeRoute. It needs the incoming page's outgoing transition
+  // so its text clears before the next screen comes into focus.
+  @override
+  DelegatedTransitionBuilder get delegatedTransition => _outgoing;
+
+  static Widget? _outgoing(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    bool allowSnapshotting,
+    Widget? child,
+  ) {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return null;
+    return _android.delegatedTransition?.call(context, animation, secondaryAnimation, allowSnapshotting, child);
+  }
 
   @override
   Widget buildTransitions<T>(
@@ -102,26 +125,10 @@ class KPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final curved = CurvedAnimation(parent: animation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn);
-    if (reduce) return FadeTransition(opacity: curved, child: child);
-    return SlideTransition(
-      position: Tween(
-        begin: Offset.zero,
-        end: const Offset(0, -0.02),
-      ).animate(CurvedAnimation(parent: secondaryAnimation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn)),
-      child: FadeTransition(
-        opacity: CurvedAnimation(
-          parent: animation,
-          curve: const Interval(0, 0.4, curve: Curves.easeOut),
-          reverseCurve: const Interval(0, 0.4, curve: Curves.easeIn),
-        ),
-        child: SlideTransition(
-          position: Tween(begin: const Offset(0, 0.04), end: Offset.zero).animate(curved),
-          child: child,
-        ),
-      ),
-    );
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      return FadeTransition(opacity: animation, child: child);
+    }
+    return _android.buildTransitions(route, context, animation, secondaryAnimation, child);
   }
 }
 

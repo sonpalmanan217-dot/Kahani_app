@@ -123,7 +123,7 @@ class ExclusiveBadge extends StatelessWidget {
   );
 }
 
-/// Filter pill (Home genre row, trending searches). Draws 36 high inside a
+/// Filter pill (Home genre row, suggested searches). Draws 36 high inside a
 /// 48 dp hit area (shrinks back to 36 when its parent is only 36 high, e.g.
 /// a 36-high horizontal list; give such a row 48 to get the full target).
 /// Selected = ink fill with paper text (180 ms crossfade); otherwise
@@ -142,7 +142,6 @@ class KChip extends StatelessWidget {
     final fg = selected ? c.bg : c.ink;
     return Pressable(
       onTap: onTap,
-      scale: 0.95,
       child: _HitArea(
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
@@ -158,19 +157,21 @@ class KChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[Icon(icon, size: 16, color: fg), const SizedBox(width: 6)],
-              AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 180),
-                style: KText.forText(
-                  KText.caption.copyWith(
-                    fontSize: 14,
-                    height: 20 / 14,
-                    color: fg,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              Flexible(
+                child: AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 180),
+                  style: KText.forText(
+                    KText.caption.copyWith(
+                      fontSize: 14,
+                      height: 20 / 14,
+                      color: fg,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                    label,
+                    minHeight: 1.45,
                   ),
-                  label,
-                  minHeight: 1.45,
+                  child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
-                child: Text(label, maxLines: 1),
               ),
             ],
           ),

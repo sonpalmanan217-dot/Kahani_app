@@ -134,7 +134,7 @@ void main() {
                 onTap: () {},
               ),
               KDisplayText(title, style: KText.marquee),
-              KStarLine([title, 'EP 3', '1:52'], style: KText.kicker),
+              KMetaLine([title, 'EP 3', '1:52'], style: KText.kicker),
               const PartNumeral(number: 2, rollFrom: 1, rollDelay: Duration(milliseconds: 220)),
               const PartNumeral(number: 12, size: PartNumeralSize.hero),
               StoryThread(

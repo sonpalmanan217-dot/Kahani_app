@@ -73,14 +73,9 @@ class _ShortsIconPainter extends CustomPainter {
   bool shouldRepaint(_ShortsIconPainter old) => old.color != color || old.selected != selected;
 }
 
-/// Bottom tab bar: 64 dp (grows with large text) + the bottom safe area.
-/// Four equal tabs (≥ 48 dp each). ONE active pill (56×32, `primarySoft`)
-/// slides between tabs (280 ms, [KMotion.expandCurve]) behind the active
-/// icon, which turns filled saffron and pops (0.85 → 1, 220 ms). Tapping the
-/// active tab bounces its icon (the shell scrolls to top). [dark] = the
-/// black bar for Shorts (colours crossfade 250 ms). Reduce motion: the pill
-/// jumps, nothing scales. No blur.
-class KTabBar extends StatefulWidget {
+/// The destination changes immediately. The selection tint fades
+/// within its own hit area without crossing unrelated tabs.
+class KTabBar extends StatelessWidget {
   const KTabBar({super.key, required this.items, required this.index, required this.onTap, this.dark = false});
 
   final List<KTabItem> items;
@@ -88,28 +83,13 @@ class KTabBar extends StatefulWidget {
   final ValueChanged<int> onTap;
   final bool dark;
 
-  @override
-  State<KTabBar> createState() => _KTabBarState();
-}
-
-class _KTabBarState extends State<KTabBar> {
-  /// Bumps on a re-tap of the active tab (bounce).
-  int _bounce = 0;
-
   void _tap(int i) {
-    if (i == widget.index) {
-      setState(() => _bounce++);
-    } else {
-      KHaptics.selection();
-    }
-    widget.onTap(i);
+    if (i != index) KHaptics.selection();
+    onTap(i);
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = widget.items;
-    final index = widget.index;
-    final dark = widget.dark;
     final c = context.colors;
     final light = c.isLight;
     final bg = dark ? Colors.black : (light ? const Color(0xFFFFFDFA) : c.surface);
@@ -118,13 +98,12 @@ class _KTabBarState extends State<KTabBar> {
     final activeLabel = dark ? Colors.white : c.ink;
     final pill = dark ? const Color(0x33F08A3C) : c.primarySoft;
     final bottom = MediaQuery.paddingOf(context).bottom;
-    final reduce = context.reduceMotion;
     // Labels grow with text size up to 1.3x; the bar grows with them.
     final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
     final labelH = scaler.scale(18);
     final contentH = math.max(KSize.tabBar, 8 + 32 + 2 + labelH + 6);
     return AnimatedContainer(
-      duration: KMotion.base,
+      duration: KMotion.micro,
       decoration: BoxDecoration(
         color: bg,
         boxShadow: (dark || !light)
@@ -143,49 +122,28 @@ class _KTabBarState extends State<KTabBar> {
       padding: EdgeInsets.only(bottom: bottom),
       child: SizedBox(
         height: contentH,
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final w = box.maxWidth / items.length;
-            return Stack(
-              children: [
-                // The one sliding pill.
-                AnimatedPositioned(
-                  duration: reduce ? Duration.zero : const Duration(milliseconds: 280),
-                  curve: KMotion.expandCurve,
-                  top: 8,
-                  left: w * index + (w - 56) / 2,
-                  width: 56,
-                  height: 32,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    decoration: BoxDecoration(color: pill, borderRadius: BorderRadius.circular(KRadius.full)),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < items.length; i++)
+              Expanded(
+                child: Semantics(
+                  selected: i == index,
+                  child: Pressable(
+                    onTap: () => _tap(i),
+                    haptic: false,
+                    child: _TabButton(
+                      item: items[i],
+                      selected: i == index,
+                      iconColor: i == index ? activeIcon : muted,
+                      labelColor: i == index ? activeLabel : muted,
+                      tint: i == index ? pill : pill.withAlpha(0),
+                      scaler: scaler,
+                    ),
                   ),
                 ),
-                Row(
-                  children: [
-                    for (var i = 0; i < items.length; i++)
-                      Expanded(
-                        child: Pressable(
-                          onTap: () => _tap(i),
-                          semanticLabel: items[i].label,
-                          scale: 0.94,
-                          haptic: false,
-                          child: _TabButton(
-                            item: items[i],
-                            selected: i == index,
-                            iconColor: i == index ? activeIcon : muted,
-                            labelColor: i == index ? activeLabel : muted,
-                            reduceMotion: reduce,
-                            bounce: i == index ? _bounce : 0,
-                            scaler: scaler,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            );
-          },
+              ),
+          ],
         ),
       ),
     );
@@ -198,8 +156,7 @@ class _TabButton extends StatelessWidget {
     required this.selected,
     required this.iconColor,
     required this.labelColor,
-    required this.reduceMotion,
-    required this.bounce,
+    required this.tint,
     required this.scaler,
   });
 
@@ -207,42 +164,24 @@ class _TabButton extends StatelessWidget {
   final bool selected;
   final Color iconColor;
   final Color labelColor;
-  final bool reduceMotion;
-  final int bounce;
+  final Color tint;
   final TextScaler scaler;
 
   @override
   Widget build(BuildContext context) {
-    Widget icon =
+    final icon =
         item.iconBuilder?.call(iconColor, selected) ??
         Icon(selected ? item.activeIcon : item.icon, size: KSize.icon, color: iconColor);
-    if (!reduceMotion) {
-      // Becoming active: 0.85 → 1 with overshoot (220 ms).
-      icon = TweenAnimationBuilder<double>(
-        key: ValueKey(selected),
-        tween: Tween(begin: selected ? 0.85 : 1, end: 1),
-        duration: const Duration(milliseconds: 220),
-        curve: KMotion.overshoot,
-        builder: (context, s, child) => Transform.scale(scale: s, child: child),
-        child: icon,
-      );
-      // Re-tap: 1 → 1.15 → 1 (240 ms).
-      icon = TweenAnimationBuilder<double>(
-        key: ValueKey('b$bounce'),
-        tween: Tween(begin: bounce == 0 ? 1 : 0, end: 1),
-        duration: const Duration(milliseconds: 240),
-        builder: (context, t, child) => Transform.scale(scale: 1 + 0.15 * math.sin(t * math.pi), child: child),
-        child: icon,
-      );
-    }
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.start,
         children: [
-          SizedBox(
+          AnimatedContainer(
             width: 56,
             height: 32,
+            duration: context.reduceMotion ? Duration.zero : KMotion.fast,
+            decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(KRadius.full)),
             child: Stack(
               clipBehavior: Clip.none,
               alignment: Alignment.center,

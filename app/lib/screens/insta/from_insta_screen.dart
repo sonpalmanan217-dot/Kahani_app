@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../design/widgets/widgets.dart';
-import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/video_pool.dart';
@@ -264,7 +263,7 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
                       Row(
                         children: [
                           Flexible(
-                            child: KStarLine([
+                            child: KMetaLine([
                               genre?.titleFor(l) ?? '',
                               duration,
                             ], style: KText.caption.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted)),
@@ -332,10 +331,8 @@ SpineState _stateOf(AccessController access, Episode e) => switch (access.gate(e
   Gate.hidden => SpineState.upcoming,
 };
 
-/// The full-bleed poster (in the first frame: asset or cached), pushing in
-/// 1.08 → 1.0 once the route has landed, fading into the page at its foot.
-/// Close (black 40 % disc) and the white "From Instagram" pill sit on top.
-class _Poster extends StatefulWidget {
+/// The shared poster stays still once the route lands.
+class _Poster extends StatelessWidget {
   const _Poster({required this.episode, required this.onPlay, required this.onClose});
 
   final Episode episode;
@@ -345,52 +342,11 @@ class _Poster extends StatefulWidget {
   final VoidCallback onClose;
 
   @override
-  State<_Poster> createState() => _PosterState();
-}
-
-class _PosterState extends State<_Poster> with SingleTickerProviderStateMixin {
-  late final AnimationController _push = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
-  Animation<double>? _routeAnim;
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    if (!KPerf.ambient(context)) {
-      _push.value = 1;
-      return;
-    }
-    final anim = ModalRoute.of(context)?.animation;
-    if (anim == null || anim.status == AnimationStatus.completed) {
-      _push.forward();
-    } else {
-      _routeAnim = anim..addStatusListener(_onRoute);
-    }
-  }
-
-  void _onRoute(AnimationStatus status) {
-    if (status != AnimationStatus.completed) return;
-    _routeAnim?.removeStatusListener(_onRoute);
-    _routeAnim = null;
-    if (mounted) _push.forward();
-  }
-
-  @override
-  void dispose() {
-    _routeAnim?.removeStatusListener(_onRoute);
-    _push.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final top = MediaQuery.paddingOf(context).top;
     final h = _posterHeight(context);
     final width = math.min(MediaQuery.sizeOf(context).width, KContentWidth.maxWidth);
-    final scale = CurvedAnimation(parent: _push, curve: KMotion.emphasized);
     return SizedBox(
       height: h - _overlap,
       child: Stack(
@@ -404,7 +360,7 @@ class _PosterState extends State<_Poster> with SingleTickerProviderStateMixin {
             height: h,
             child: ExcludeSemantics(
               child: Pressable(
-                onTap: widget.onPlay,
+                onTap: onPlay,
                 scale: 0.99,
                 button: false,
                 child: Stack(
@@ -421,27 +377,18 @@ class _PosterState extends State<_Poster> with SingleTickerProviderStateMixin {
                         children: [
                           ColoredBox(color: c.surface),
                           Hero(
-                            tag: HeroTags.episode(widget.episode.id),
-                            child: ClipRect(
-                              child: AnimatedBuilder(
-                                animation: scale,
-                                builder: (context, child) => _push.value >= 1
-                                    ? child!
-                                    : Transform.scale(scale: 1.08 - 0.08 * scale.value, child: child),
-                                child: KImage(
-                                  widget.episode.poster,
-                                  seed: widget.episode.id,
-                                  alignment: const Alignment(0, -0.4),
-                                  placeholderColor: c.surface,
-                                  cacheWidth: KImage.cacheWidthFor(context, width),
-                                ),
-                              ),
+                            tag: HeroTags.episode(episode.id),
+                            child: KImage(
+                              episode.poster,
+                              seed: episode.id,
+                              alignment: const Alignment(0, -0.4),
+                              placeholderColor: c.surface,
+                              cacheWidth: KImage.cacheWidthFor(context, width),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    PosterAtmosphere(genre: context.read<Catalog>().seriesOf(widget.episode)?.genre ?? ""),
                     // Top scrim behind the close button and the Instagram pill.
                     Positioned(
                       left: 0,
@@ -478,7 +425,7 @@ class _PosterState extends State<_Poster> with SingleTickerProviderStateMixin {
             right: 16,
             child: Row(
               children: [
-                _CloseButton(onTap: widget.onClose),
+                _CloseButton(onTap: onClose),
                 const Spacer(),
                 const _FromInstagramPill(),
               ],

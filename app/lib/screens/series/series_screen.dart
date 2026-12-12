@@ -9,7 +9,6 @@ import 'package:video_player/video_player.dart';
 import '../../app/routes.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
-import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/download_service.dart';
@@ -289,7 +288,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
                 KDisplayText(series.titleFor(lang), style: KText.marquee.copyWith(color: c.ink)),
                 const ExcludeSemantics(child: _Flourish()),
                 const SizedBox(height: 4),
-                KStarLine([
+                KMetaLine([
                   genre?.titleFor(lang) ?? '',
                   s.episodesCount(catalog.episodeCount(series)),
                   s.viewsCount(series.views),
@@ -802,13 +801,6 @@ class _Header extends StatelessWidget {
               cacheWidth: KImage.cacheWidthFor(context, width),
             ),
           ),
-        ),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: h - 2,
-          child: PosterAtmosphere(genre: series.genre),
         ),
         // Soft scrim only where chrome sits: the back button.
         const Positioned(

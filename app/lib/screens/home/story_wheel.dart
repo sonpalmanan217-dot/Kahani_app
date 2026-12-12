@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -5,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../../app/routes.dart';
 import '../../design/widgets/skyline.dart';
-import '../../design/widgets/poster_atmosphere.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
@@ -42,7 +42,7 @@ class SurpriseMe extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.auto_awesome_rounded, color: c.primary, size: 17),
+              Icon(Icons.shuffle_rounded, color: c.primary, size: 18),
               const SizedBox(width: 6),
               Text(
                 s.surpriseMe,
@@ -84,42 +84,83 @@ class StoryWheel extends StatelessWidget {
   }
 }
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({this.series});
+class _TopBar extends StatefulWidget {
+  const _TopBar({this.series, this.moving = false});
   final Series? series;
+  final bool moving;
+
+  @override
+  State<_TopBar> createState() => _TopBarState();
+}
+
+class _TopBarState extends State<_TopBar> {
+  Timer? _feedback;
+
+  @override
+  void didUpdateWidget(_TopBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.moving || widget.series?.id != oldWidget.series?.id) {
+      _feedback?.cancel();
+      _feedback = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _feedback?.cancel();
+    super.dispose();
+  }
+
+  // Confirm the change beside the bookmark. A floating snack bar would
+  // block the next spin and follow the viewer back to Home.
+  void _toggle(String id) {
+    unawaited(context.read<UserPrefs>().toggleMyList(id));
+    _feedback?.cancel();
+    setState(() {
+      _feedback = Timer(const Duration(seconds: 2), () => setState(() => _feedback = null));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final story = series;
+    final story = widget.series;
     final saved = context.select<UserPrefs, bool>((p) => story != null && p.inMyList(story.id));
+    final confirming = _feedback != null;
+    final label = confirming ? (saved ? s.addedToMyList : s.removedFromMyList) : s.storyWheel.toUpperCase();
+    final style = confirming
+        ? KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600)
+        : KText.kicker.copyWith(color: c.ink);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
       child: Row(
         children: [
           KIconButton(icon: Icons.close_rounded, onTap: () => Navigator.of(context).maybePop(), semanticLabel: s.close),
           Expanded(
-            child: Text(
-              s.storyWheel.toUpperCase(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: KText.kicker.copyWith(color: c.ink),
+            child: Semantics(
+              liveRegion: confirming,
+              child: Text(
+                label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: KText.forText(style, label),
+              ),
             ),
           ),
           if (story == null)
             const SizedBox(width: 48)
           else
-            Semantics(
-              toggled: saved,
-              child: KIconButton(
-                icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                semanticLabel: s.dotJoin([saved ? s.remove : s.save, story.titleFor(s.lang), s.myList]),
-                onTap: () async {
-                  final added = await context.read<UserPrefs>().toggleMyList(story.id);
-                  if (context.mounted) AppNav.toast(context, added ? s.addedToMyList : s.removedFromMyList);
-                },
+            IgnorePointer(
+              ignoring: widget.moving,
+              child: Semantics(
+                toggled: saved,
+                child: KIconButton(
+                  icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                  semanticLabel: s.dotJoin([saved ? s.remove : s.save, story.titleFor(s.lang), s.myList]),
+                  onTap: () => _toggle(story.id),
+                ),
               ),
             ),
         ],
@@ -142,6 +183,7 @@ class _WheelState extends State<_Wheel> {
   // Leave room to turn backwards. No repeated list or extra page widgets.
   int _page = 100000;
   late final _turn = PageController(initialPage: _page, viewportFraction: 0.57, keepPage: false);
+  bool _moving = false;
   int _offset = 0;
   Series _at(int page) => _stories[(page + _offset) % _stories.length];
 
@@ -166,23 +208,42 @@ class _WheelState extends State<_Wheel> {
     super.dispose();
   }
 
-  void _go(int page) {
-    if (!_turn.hasClients || page < 0) return;
-    if (context.reduceMotion || KPerf.lowEnd) {
-      _turn.jumpToPage(page);
-    } else {
-      _turn.animateToPage(
-        page,
-        duration: Duration(milliseconds: (page - _page).abs() > 1 ? 760 : 380),
-        curve: Curves.easeInOutCubic,
-      );
+  // Treat the wheel like a selector. A page crossing the centre during a
+  // flick is not a selection. Read the actual landing position so a drag
+  // that interrupts a programmatic spin also commits the correct story.
+  bool _onScroll(ScrollNotification n) {
+    if (n.depth != 0 || n.metrics is! PageMetrics) return false;
+    if (n is ScrollStartNotification && !_moving) {
+      setState(() => _moving = true);
+    } else if (n is ScrollEndNotification) {
+      final page = (n.metrics as PageMetrics).page?.round() ?? _page;
+      if (page != _page && KPerf.ambient(context)) KHaptics.selection();
+      setState(() {
+        _page = page;
+        _moving = false;
+      });
     }
+    return false;
+  }
+
+  void _go(int page) {
+    if (_moving || !_turn.hasClients || page < 0 || page == _page) return;
+    if (!KPerf.ambient(context)) {
+      _turn.jumpToPage(page);
+      return;
+    }
+    final distance = (page - _page).abs();
+    _turn.animateToPage(
+      page,
+      duration: Duration(milliseconds: distance == 1 ? 310 : 350 + 70 * distance),
+      curve: const Cubic(0.26, 0.07, 0.23, 1),
+    );
   }
 
   void _spin() {
-    final steps = math.min(_stories.length - 1, 4);
-    if (steps == 0) return;
-    _go(_page + (steps == 1 ? 1 : 2 + _random.nextInt(steps - 1)));
+    if (_stories.length < 2 || _moving) return;
+    final limit = math.min(3, _stories.length - 1);
+    _go(_page + (limit == 1 ? 1 : 2 + _random.nextInt(limit - 1)));
   }
 
   @override
@@ -203,7 +264,7 @@ class _WheelState extends State<_Wheel> {
     void details() => AppNav.openSeries(context, series.id);
     return Column(
       children: [
-        _TopBar(series: series),
+        _TopBar(series: series, moving: _moving),
         Expanded(
           child: LayoutBuilder(
             builder: (context, box) {
@@ -230,59 +291,75 @@ class _WheelState extends State<_Wheel> {
                             value: title,
                             increasedValue: multiple ? _at(_page + 1).titleFor(s.lang) : null,
                             decreasedValue: multiple ? _at(_page - 1).titleFor(s.lang) : null,
-                            onIncrease: multiple ? () => _go(_page + 1) : null,
-                            onDecrease: multiple ? () => _go(_page - 1) : null,
-                            child: PageView.builder(
-                              controller: _turn,
-                              physics: multiple ? const BouncingScrollPhysics() : const NeverScrollableScrollPhysics(),
-                              onPageChanged: (p) => setState(() => _page = p),
-                              itemBuilder: (context, p) {
-                                if (!multiple && p != _page) return const SizedBox.shrink();
-                                final item = _at(p);
-                                final selected = p == _page;
-                                return _Poster(
-                                  key: ValueKey(p),
-                                  controller: _turn,
-                                  index: p,
-                                  series: item,
-                                  selected: selected,
-                                  onTap: selected ? details : () => _go(p),
-                                );
-                              },
+                            onIncrease: multiple && !_moving ? () => _go(_page + 1) : null,
+                            onDecrease: multiple && !_moving ? () => _go(_page - 1) : null,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: _onScroll,
+                              child: PageView.builder(
+                                controller: _turn,
+                                physics: multiple
+                                    ? const BouncingScrollPhysics()
+                                    : const NeverScrollableScrollPhysics(),
+                                itemBuilder: (context, p) {
+                                  if (!multiple && p != _page) return const SizedBox.shrink();
+                                  final item = _at(p);
+                                  final selected = p == _page;
+                                  return _Poster(
+                                    key: ValueKey(p),
+                                    controller: _turn,
+                                    index: p,
+                                    series: item,
+                                    selected: selected && !_moving,
+                                    onTap: _moving
+                                        ? null
+                                        : selected
+                                        ? details
+                                        : () => _go(p),
+                                  );
+                                },
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 14, 22, 12),
-                      child: Column(
-                        children: [
-                          KStarLine(
-                            [
-                              if (genre != null) genre.toUpperCase(),
-                              s.episodesCount(catalog.episodeCount(series)).toUpperCase(),
-                            ],
-                            starColor: c.ember,
-                            style: KText.kickerSmall.copyWith(color: c.primary),
-                          ),
-                          const SizedBox(height: 7),
-                          KDisplayText(
-                            title,
-                            style: KText.marquee.copyWith(fontSize: 34, color: c.ink, height: 1.08),
-                            textAlign: TextAlign.center,
-                          ),
-                          if (description.isNotEmpty) ...[
-                            const SizedBox(height: 8),
+                    AnimatedOpacity(
+                      opacity: _moving ? 0.38 : 1,
+                      duration: KPerf.ambient(context) ? KMotion.fast : Duration.zero,
+                      curve: Curves.easeOut,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 18, 22, 12),
+                        child: Column(
+                          children: [
                             Text(
-                              description,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
+                              s.dotJoin([?genre, s.episodesCount(catalog.episodeCount(series))]),
                               textAlign: TextAlign.center,
-                              style: KText.forText(KText.body.copyWith(color: c.inkMuted), description),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
                             ),
+                            const SizedBox(height: 7),
+                            Semantics(
+                              liveRegion: true,
+                              header: true,
+                              child: KDisplayText(
+                                title,
+                                style: KText.marquee.copyWith(fontSize: 34, color: c.ink, height: 1.08),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            if (description.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                description,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: KText.forText(KText.body.copyWith(color: c.inkMuted), description),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ],
@@ -291,28 +368,31 @@ class _WheelState extends State<_Wheel> {
             },
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
-          child: Column(
-            children: [
-              KButton(
-                icon: locked ? Icons.lock_outline_rounded : null,
-                label: locked
-                    ? s.unlockTitle
-                    : ep == null
-                    ? s.play
-                    : resume
-                    ? s.continueEpisode(ep.episodeNumber)
-                    : s.playEpisode(ep.episodeNumber),
-                variant: KButtonVariant.play,
-                height: KSize.ctaHeight,
-                onTap: ep == null ? null : () => AppNav.openPlayer(context, ep.id),
-              ),
-              if (multiple) ...[
-                const SizedBox(height: 2),
-                KButton(label: s.spinAgain, variant: KButtonVariant.text, icon: Icons.shuffle_rounded, onTap: _spin),
+        IgnorePointer(
+          ignoring: _moving,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
+            child: Column(
+              children: [
+                KButton(
+                  icon: locked ? Icons.lock_outline_rounded : null,
+                  label: locked
+                      ? s.unlockTitle
+                      : ep == null
+                      ? s.play
+                      : resume
+                      ? s.continueEpisode(ep.episodeNumber)
+                      : s.playEpisode(ep.episodeNumber),
+                  variant: KButtonVariant.play,
+                  height: KSize.ctaHeight,
+                  onTap: ep == null ? null : () => AppNav.openPlayer(context, ep.id),
+                ),
+                if (multiple) ...[
+                  const SizedBox(height: 2),
+                  KButton(label: s.spinAgain, variant: KButtonVariant.text, icon: Icons.shuffle_rounded, onTap: _spin),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ],
@@ -333,7 +413,7 @@ class _Poster extends StatelessWidget {
   final int index;
   final Series series;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -351,22 +431,25 @@ class _Poster extends StatelessWidget {
         semanticLabel: s.dotJoin([if (selected) s.openSeries, series.titleFor(s.lang)]),
         child: Container(
           decoration: BoxDecoration(
-            color: const Color(0xFFFFF5E6),
-            borderRadius: BorderRadius.circular(25),
+            color: context.colors.isLight ? const Color(0xFFFFFAF2) : const Color(0xFF655343),
+            borderRadius: BorderRadius.circular(19),
             boxShadow: const [
               BoxShadow(color: Color(0x55190D05), offset: Offset(0, 14), blurRadius: 22, spreadRadius: -6),
             ],
           ),
-          padding: const EdgeInsets.all(3),
+          padding: const EdgeInsets.all(1.5),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(21),
+            borderRadius: BorderRadius.circular(17.5),
             child: Stack(
               fit: StackFit.expand,
               children: [
                 KImage(poster, cacheWidth: KImage.cacheWidthFor(context, width), alignment: const Alignment(0, -0.5)),
-                if (!selected) const ColoredBox(color: Color(0x470D0906)),
+                // Shade with distance, rather than flashing the poster
+                // as the centre passes from one card to another.
+                Positioned.fill(
+                  child: IgnorePointer(child: CustomPaint(painter: _Shade(controller, index))),
+                ),
                 if (selected) ...[
-                  PosterAtmosphere(genre: series.genre),
                   Positioned(
                     left: 8,
                     right: 8,
@@ -413,9 +496,7 @@ class _Poster extends StatelessWidget {
         ),
       ),
       builder: (context, child) {
-        final page = controller.hasClients && controller.position.hasContentDimensions
-            ? controller.page!
-            : controller.initialPage.toDouble();
+        final page = _position(controller);
         final d = (index - page).clamp(-1.0, 1.0);
         return Align(
           child: FractionallySizedBox(
@@ -424,8 +505,8 @@ class _Poster extends StatelessWidget {
             child: Transform.translate(
               offset: Offset(-d * width * 0.07, d.abs() * 16),
               child: Transform.rotate(
-                angle: ambient ? d * 0.15 : 0,
-                child: Transform.scale(scale: 1 - d.abs() * 0.22, child: child),
+                angle: ambient ? d * 0.115 : 0,
+                child: Transform.scale(scale: 1 - d.abs() * 0.18, child: child),
               ),
             ),
           ),
@@ -434,6 +515,26 @@ class _Poster extends StatelessWidget {
     );
   }
 }
+
+class _Shade extends CustomPainter {
+  _Shade(this.controller, this.index) : super(repaint: controller);
+  final PageController controller;
+  final int index;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final distance = (index - _position(controller)).abs().clamp(0.0, 1.0);
+    if (distance == 0) return;
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF100D09).withValues(alpha: 0.26 * distance));
+  }
+
+  @override
+  bool shouldRepaint(_Shade old) => controller != old.controller || index != old.index;
+}
+
+double _position(PageController controller) => controller.hasClients && controller.position.hasContentDimensions
+    ? controller.page!
+    : controller.initialPage.toDouble();
 
 /// A calibrated brass ring underneath the posters. Coupled directly to the
 /// scroll offset: no free-running ticker, and no rebuild during the spin.
@@ -447,11 +548,9 @@ class _Dial extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final r = size.height * 0.465;
-    final angle = controller.hasClients && controller.position.hasContentDimensions
-        ? (controller.page! % 12) * math.pi / 6
-        : 0.0;
+    final angle = (_position(controller) % 12) * math.pi / 6;
     final line = Paint()
-      ..color = accent.withValues(alpha: 0.54)
+      ..color = accent.withValues(alpha: 0.45)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.85;
     final glow = Rect.fromCircle(center: center, radius: r * 1.26);
@@ -460,22 +559,21 @@ class _Dial extends CustomPainter {
       Paint()
         ..shader = RadialGradient(
           colors: [
-            accent.withValues(alpha: light ? 0.49 : 0.32),
+            accent.withValues(alpha: light ? 0.26 : 0.16),
             accent.withAlpha(0),
           ],
         ).createShader(glow),
     );
     canvas.save();
     canvas.translate(center.dx, center.dy);
-    canvas.drawCircle(Offset.zero, r * 0.94, line);
     canvas.drawCircle(Offset.zero, r * 0.98, line);
     canvas.rotate(angle);
-    for (var i = 0; i < 120; i++) {
-      final major = i % 10 == 0;
+    for (var i = 0; i < 72; i++) {
+      final major = i % 6 == 0;
       line.strokeWidth = major ? 1.8 : 0.85;
       canvas.drawLine(Offset(0, r * (major ? 0.91 : 0.96)), Offset(0, r), line);
       if (major) canvas.drawCircle(Offset(0, r + 4), 1.8, line);
-      canvas.rotate(math.pi / 60);
+      canvas.rotate(math.pi / 36);
     }
     canvas.restore();
   }

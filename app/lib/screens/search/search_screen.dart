@@ -14,14 +14,12 @@ import '../../state/user_prefs.dart';
 
 /// Screen 13 · Explore / Search (follows the theme: paper by default).
 ///
-/// Live results (150 ms debounce), an APP CODE MATCH ticket when the query
-/// is an app code ("K482", "k 482", "482": the field's code ticket turns
-/// saffron and the ticket-shaped match card slides up), trending searches,
-/// recent searches and a Browse genres grid that filters by genre.
+/// Live results (150 ms debounce), a playable ticket for recognized reel
+/// codes, recent searches and a genre filter.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, this.initialQuery, this.genreId});
 
-  /// Pre-filled query (trending term or app code).
+  /// Pre-filled query (suggested term or app code).
   final String? initialQuery;
 
   /// Genre filter (from Home genre chips / Browse genres).
@@ -151,19 +149,14 @@ class _SearchScreenState extends State<SearchScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) => KHaptics.light());
     }
 
-    final String mode;
     final List<Widget> children;
     if (code != null) {
-      mode = 'code';
       children = _codeContent(context, code, result.codeMatch);
     } else if (_query.isNotEmpty) {
-      mode = 'results';
       children = _resultsContent(context, result, genre);
     } else if (genre != null) {
-      mode = 'genre-${genre.id}';
       children = _genreContent(context, genre);
     } else {
-      mode = 'browse';
       children = _browseContent(context);
     }
 
@@ -195,24 +188,19 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                     ),
                     Expanded(
-                      child: AnimatedSwitcher(
-                        duration: KMotion.base,
-                        switchInCurve: KMotion.easeOut,
-                        switchOutCurve: Curves.easeIn,
-                        layoutBuilder: (current, previous) =>
-                            Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-                        child: ListView(
-                          key: ValueKey(mode),
-                          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                          padding: EdgeInsets.fromLTRB(
-                            KSpace.gutter,
-                            18,
-                            KSpace.gutter,
-                            24 + MediaQuery.paddingOf(context).bottom,
-                          ),
-                          children: children,
+                      // Each completed query gets one list at its start. An
+                      // outgoing result should never cover a new tap target.
+                      child: ListView(
+                        key: ValueKey((_query, _genreId)),
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                        padding: EdgeInsets.fromLTRB(
+                          KSpace.gutter,
+                          18,
+                          KSpace.gutter,
+                          24 + MediaQuery.paddingOf(context).bottom,
                         ),
+                        children: children,
                       ),
                     ),
                   ],
@@ -234,31 +222,20 @@ class _SearchScreenState extends State<SearchScreen> {
     final c = context.colors;
     return [
       if (match != null)
-        // Someone who typed a code wants to watch now: the whole ticket plays.
-        // It slides up 16 -> 0 with a fade each time a new code matches.
-        StaggerIn(
-          key: ValueKey('match-$code'),
-          index: 0,
-          duration: const Duration(milliseconds: 240),
-          child: _CodeMatchCard(
-            episode: match,
-            onPlay: () {
-              _rememberCurrent();
-              Analytics.I.searchCodeUsed();
-              AppNav.openPlayer(context, match.id);
-            },
-          ),
+        _CodeMatchCard(
+          episode: match,
+          onPlay: () {
+            _rememberCurrent();
+            Analytics.I.searchCodeUsed();
+            AppNav.openPlayer(context, match.id);
+          },
         )
       else
-        // Not found: the message shakes once per code (no haptic).
-        ShakeX(
-          trigger: code,
-          child: _Message(icon: Icons.confirmation_number_outlined, text: s.codeNotFound(code)),
-        ),
+        _Message(icon: Icons.confirmation_number_outlined, text: s.codeNotFound(code)),
       const SizedBox(height: 10),
       Text(s.codeHelp, style: KText.caption.copyWith(color: c.inkMuted)),
       const SizedBox(height: 20),
-      ..._trendingAndGenres(context),
+      ..._suggestionsAndGenres(context),
     ];
   }
 
@@ -281,14 +258,13 @@ class _SearchScreenState extends State<SearchScreen> {
           padding: const EdgeInsets.symmetric(vertical: KSpace.s4),
         ),
         const SizedBox(height: 8),
-        ..._trendingAndGenres(context),
+        ..._suggestionsAndGenres(context),
       ] else ...[
         if (r.series.isNotEmpty) ...[
           _SectionTitle(s.seriesHeader),
           const SizedBox(height: 4),
-          for (final (i, x) in r.series.indexed)
+          for (final x in r.series)
             _ResultRow(
-              stagger: _staggerKey(i),
               image: x.poster,
               seed: x.id,
               title: x.titleFor(s.lang),
@@ -308,14 +284,11 @@ class _SearchScreenState extends State<SearchScreen> {
         if (r.episodes.isNotEmpty) ...[
           _SectionTitle(s.episodes),
           const SizedBox(height: 4),
-          for (final (i, e) in r.episodes.indexed) _episodeRow(context, e, stagger: _staggerKey(r.series.length + i)),
+          for (final e in r.episodes) _episodeRow(context, e),
         ],
       ],
     ];
   }
-
-  /// First 8 result rows rise in (30 ms apart), re-keyed per query.
-  Key? _staggerKey(int i) => i < KMotion.staggerMaxItems ? ValueKey('$_query#$i') : null;
 
   List<Widget> _genreContent(BuildContext context, Genre genre) {
     final s = S.of(context);
@@ -388,30 +361,41 @@ class _SearchScreenState extends State<SearchScreen> {
       ],
       Text(s.codeHelp, style: KText.caption.copyWith(color: c.inkMuted)),
       const SizedBox(height: 20),
-      ..._trendingAndGenres(context),
+      ..._suggestionsAndGenres(context),
     ];
   }
 
-  List<Widget> _trendingAndGenres(BuildContext context) {
+  List<Widget> _suggestionsAndGenres(BuildContext context) {
     final s = S.of(context);
-    final genres = context.read<Catalog>().genres;
+    final catalog = context.read<Catalog>();
+    final genres = catalog.genres;
+    final genre = catalog.genreById(_genreId);
+    final titles = <String>{};
+    // Keep suggestions searchable even after a catalog refresh, or when a
+    // genre filter restricts the results. Numeric queries open reel codes.
+    for (final story in genre == null ? catalog.series : catalog.byGenre(genre.id)) {
+      if (catalog.firstEpisode(story.id) == null) continue;
+      final title = story.titleFor(s.lang).trim();
+      if (normalizeAppCode(title) != null || normalizeForSearch(title).isEmpty) continue;
+      titles.add(title);
+      if (titles.length == 4) break;
+    }
     return [
-      // KChip pads its 36 high pill to 48 (6 above and below): subtract it so
-      // both sections keep the same heading-to-content spacing.
-      _SectionTitle(s.trendingSearches, gap: 10 - 6),
-      Wrap(
-        spacing: 8,
-        // KChip already pads its 36 high pill to a 48 dp hit area (12 visible gap).
-        runSpacing: 0,
-        children: [
-          for (final t in s.trendingTerms)
-            IntrinsicWidth(
-              child: KChip(label: t, onTap: () => _setQuery(t)),
-            ),
-        ],
-      ),
+      if (titles.isNotEmpty) ...[
+        // Account for the 6 dp hit area above and below each pill.
+        _SectionTitle(s.suggestedSearches, gap: 10 - 6),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final title in titles)
+              IntrinsicWidth(
+                child: KChip(label: title, onTap: () => _setQuery(title)),
+              ),
+          ],
+        ),
+      ],
       if (genres.isNotEmpty) ...[
-        const SizedBox(height: 22 - 6),
+        if (titles.isNotEmpty) const SizedBox(height: 22 - 6),
         _SectionTitle(s.browseGenres),
         const SizedBox(height: 12),
         GridView.builder(
@@ -426,23 +410,18 @@ class _SearchScreenState extends State<SearchScreen> {
             mainAxisExtent: 120,
           ),
           itemCount: genres.length,
-          itemBuilder: (context, i) => StaggerIn(
-            index: i,
-            onceKey: 'search-genres',
-            child: _GenreTile(genre: genres[i], onTap: () => _pickGenre(genres[i].id)),
-          ),
+          itemBuilder: (context, i) => _GenreTile(genre: genres[i], onTap: () => _pickGenre(genres[i].id)),
         ),
       ],
     ];
   }
 
-  Widget _episodeRow(BuildContext context, Episode e, {bool remember = true, Key? stagger}) {
+  Widget _episodeRow(BuildContext context, Episode e, {bool remember = true}) {
     final s = S.of(context);
     final catalog = context.read<Catalog>();
     final series = catalog.seriesOf(e);
     final part = e.partLabelFor(s.lang);
     return _ResultRow(
-      stagger: stagger,
       image: e.poster,
       seed: e.id,
       title: s.titleWithPart(e.titleFor(s.lang), part),
@@ -499,11 +478,7 @@ class _SearchBar extends StatelessWidget {
         ],
       );
     } else {
-      trailing = const Padding(
-        key: ValueKey('ticket'),
-        padding: EdgeInsets.only(right: 4),
-        child: ExcludeSemantics(child: CodeTicket('K482', size: CodeTicketSize.medium)),
-      );
+      trailing = const SizedBox.shrink();
     }
     return Row(
       children: [
@@ -563,7 +538,7 @@ class _SearchBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  AnimatedSwitcher(duration: KMotion.fast, child: trailing),
+                  trailing,
                 ],
               ),
             ),
@@ -651,7 +626,7 @@ class _CodeMatchCard extends StatelessWidget {
                       style: KText.forText(KText.heading.copyWith(color: c.ink), title),
                     ),
                     const SizedBox(height: 2),
-                    KStarLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
+                    KMetaLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
                     if (series?.appOnly ?? false) ...[
                       const SizedBox(height: 6),
                       KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
@@ -785,9 +760,7 @@ class _GenreFilterChip extends StatelessWidget {
   }
 }
 
-/// Result row: 56x80 poster, title, "Series ✦ Ep 3 ✦ 1:48" and, for a part
-/// with a reel code, its code ticket. [stagger] (first 8 rows) makes it
-/// rise in, re-keyed per query.
+/// Poster, title, details and a code ticket for episodes that have one.
 class _ResultRow extends StatelessWidget {
   const _ResultRow({
     required this.image,
@@ -797,19 +770,16 @@ class _ResultRow extends StatelessWidget {
     required this.onTap,
     this.heroTag,
     this.code,
-    this.stagger,
   });
 
   final String image;
   final String seed;
   final String title;
 
-  /// Parts joined by " · " (shown with ✦).
   final String subtitle;
   final VoidCallback onTap;
   final Object? heroTag;
   final String? code;
-  final Key? stagger;
 
   @override
   Widget build(BuildContext context) {
@@ -817,7 +787,7 @@ class _ResultRow extends StatelessWidget {
     Widget art = KImage(image, seed: seed, cacheWidth: KImage.cacheWidthFor(context, 56));
     if (heroTag != null) art = Hero(tag: heroTag!, transitionOnUserGestures: true, child: art);
     final parts = subtitle.split(' · ');
-    Widget row = Pressable(
+    return Pressable(
       scale: 0.98,
       onTap: onTap,
       semanticLabel: [title, subtitle, ?code].join(', '),
@@ -843,7 +813,7 @@ class _ResultRow extends StatelessWidget {
                     style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
                   ),
                   const SizedBox(height: 2),
-                  KStarLine(parts, style: KText.caption.copyWith(color: c.inkMuted)),
+                  KMetaLine(parts, style: KText.caption.copyWith(color: c.inkMuted)),
                 ],
               ),
             ),
@@ -852,17 +822,6 @@ class _ResultRow extends StatelessWidget {
         ),
       ),
     );
-    if (stagger != null) {
-      final i = (stagger as ValueKey<String>).value.split('#').last;
-      row = StaggerIn(
-        key: stagger,
-        index: int.tryParse(i) ?? 0,
-        rise: 12,
-        step: const Duration(milliseconds: 30),
-        child: row,
-      );
-    }
-    return row;
   }
 }
 

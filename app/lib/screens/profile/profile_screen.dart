@@ -537,38 +537,18 @@ class _StreakCardState extends State<_StreakCard> {
     final litToday = today >= 0 && today < week.length && week[today] == '1';
     final aside = lit && goal != null ? s.daysToFlame(goal - current, goal) : (litToday ? s.streakLitToday : null);
 
-    final flame = Builder(
-      builder: (lampContext) => Pressable(
-        onTap: () {
-          KHaptics.light();
-          setState(() => _taps++);
-          final box = lampContext.findRenderObject() as RenderBox?;
-          if (box != null && KPerf.ambient(context)) {
-            KBurst.show(
-              context,
-              globalPosition: box.localToGlobal(box.size.center(Offset.zero)),
-              kind: BurstKind.embers,
-            );
-          }
-        },
-        haptic: false,
-        scale: 0.92,
-        semanticLabel: title,
-        child: SizedBox(
-          width: 56,
-          height: 64,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              if (lit) const KEmberGlow(size: 64, opacity: 0.7),
-              StreakFlame(size: 48, lit: lit, flickerTrigger: _taps),
-            ],
-          ),
+    final flame = Pressable(
+      onTap: () => setState(() => _taps++),
+      semanticLabel: title,
+      child: SizedBox(
+        width: 56,
+        height: 64,
+        child: Center(
+          child: StreakFlame(size: 48, lit: lit, flickerTrigger: _taps),
         ),
       ),
     );
 
-    var lampIndex = 0;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -632,8 +612,6 @@ class _StreakCardState extends State<_StreakCard> {
               for (var i = 0; i < 7; i++)
                 _Day(
                   label: i < initials.length ? initials[i] : '',
-                  // Lit lamps fill in sequence on first build (50 ms apart).
-                  delay: week[i] == '1' ? Duration(milliseconds: 50 * lampIndex++) : Duration.zero,
                   state: week[i] == '1'
                       ? _DayState.watched
                       : i == today
@@ -652,11 +630,10 @@ enum _DayState { watched, today, other }
 
 /// A lit lamp marks a watch day. Today has a stronger outline.
 class _Day extends StatelessWidget {
-  const _Day({required this.label, required this.state, required this.delay});
+  const _Day({required this.label, required this.state});
 
   final String label;
   final _DayState state;
-  final Duration delay;
 
   @override
   Widget build(BuildContext context) {
@@ -668,14 +645,13 @@ class _Day extends StatelessWidget {
         lit: state == _DayState.watched,
       ),
     );
-    final dot = state == _DayState.watched ? PopIn(delay: delay, child: lamp) : lamp;
     return Semantics(
       label: label,
       selected: state == _DayState.watched,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(width: 32, height: 32, child: dot),
+          SizedBox(width: 32, height: 32, child: lamp),
           const SizedBox(height: 4),
           Text(
             label,

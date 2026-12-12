@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:kahani/app/shell.dart';
+import 'package:kahani/design/widgets/widgets.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/home/home_screen.dart';
 import 'package:kahani/screens/library/my_list_screen.dart';
@@ -87,10 +88,16 @@ void main() {
     expect(find.text(s.todaysPick), findsOneWidget);
     expect(find.text(s.forYou), findsOneWidget);
     expect(find.text(s.fromInstagramRow), findsOneWidget);
-    expect(find.text('K482'), findsWidgets); // the Part-2 cards' code tickets
-
     await tester.scrollUntilVisible(find.text(s.continueWatching), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text(s.continueWatching), findsOneWidget);
+    // Check a real episode ticket, not an example code in the search field.
+    final tickets = find.byType(CodeTicket);
+    final shelf = find.ancestor(of: tickets.first, matching: find.byType(ListView)).first;
+    await tester.ensureVisible(shelf);
+    await advance(tester);
+    await tester.drag(shelf, const Offset(-360, 0));
+    await advance(tester);
+    expect(find.descendant(of: shelf, matching: find.text('K482')), findsOneWidget);
     expectNoErrors(tester);
     await shutDown(tester);
   });
@@ -106,6 +113,27 @@ void main() {
     await shutDown(tester);
   });
 
+  testWidgets('each suggested search leads to a matching series', (tester) async {
+    await bootApp(tester, storage: returningViewer);
+    await passSplash(tester);
+    await tester.tap(find.text(s.searchHint));
+    await advance(tester);
+    final suggestions = tester.widgetList<KChip>(find.byType(KChip)).map((chip) => chip.label).toSet();
+    expect(suggestions, isNotEmpty);
+    for (final title in suggestions) {
+      final chip = find.byWidgetPredicate((widget) => widget is KChip && widget.label == title && widget.icon == null);
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pump();
+      expect(find.text(s.seriesHeader), findsOneWidget);
+      expect(find.descendant(of: find.byType(ListView), matching: find.text(title)), findsOneWidget);
+      await tester.enterText(find.byType(EditableText), '');
+      await advance(tester, const Duration(milliseconds: 150));
+    }
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
   testWidgets('search: an app code jumps to its episode; unknown codes say so', (tester) async {
     await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
@@ -115,17 +143,18 @@ void main() {
     expect(find.text(s.codeHelp), findsOneWidget);
 
     await tester.enterText(find.byType(EditableText), 'k482');
-    await advance(tester, const Duration(milliseconds: 600));
+    await advance(tester, const Duration(milliseconds: 150));
     expect(find.text(s.appCodeMatch), findsOneWidget);
     expect(find.textContaining("Shakuni's Dice"), findsWidgets);
 
     await tester.enterText(find.byType(EditableText), 'K999');
-    await advance(tester, const Duration(milliseconds: 600));
+    await advance(tester, const Duration(milliseconds: 150));
     expect(find.text(s.appCodeMatch), findsNothing);
     expect(find.text(s.codeNotFound('K999')), findsOneWidget);
 
     await tester.enterText(find.byType(EditableText), 'karna');
-    await advance(tester, const Duration(milliseconds: 600));
+    await advance(tester, const Duration(milliseconds: 150));
+    expect(find.text(s.codeNotFound('K999')), findsNothing);
     expect(find.textContaining("Karna's Last Gift"), findsWidgets);
     expectNoErrors(tester);
     await shutDown(tester);

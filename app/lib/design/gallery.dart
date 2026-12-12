@@ -126,7 +126,7 @@ class _DesignGalleryState extends State<DesignGallery> with SingleTickerProvider
                 ),
               ),
               _label('Section headers'),
-              SectionHeader(title: s.continueWatching, caption: s.wherePaused),
+              SectionHeader(title: s.continueWatching),
               const SizedBox(height: 8),
               SectionHeader(title: s.fromInstagramRow, actionLabel: s.seeAll, onAction: () {}),
               SectionHeader(title: 'पौराणिक कहानियाँ आपके लिए', actionLabel: s.seeAll, onAction: () {}),
@@ -184,8 +184,8 @@ class _DesignGalleryState extends State<DesignGallery> with SingleTickerProvider
                     const SizedBox(height: 8),
                     KDisplayText(_hiTitle, style: KText.marquee.copyWith(color: c.ink)),
                     const SizedBox(height: 8),
-                    KStarLine(['THE LAST LOCAL', 'EP 3'], style: KText.kicker.copyWith(color: c.inkMuted)),
-                    KStarLine([
+                    KMetaLine(['THE LAST LOCAL', 'EP 3'], style: KText.kicker.copyWith(color: c.inkMuted)),
+                    KMetaLine([
                       'Mythology',
                       '1:52',
                       'Watched on Instagram',

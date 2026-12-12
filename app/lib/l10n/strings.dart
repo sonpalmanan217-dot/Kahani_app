@@ -186,7 +186,7 @@ class S {
   String get premiumExclusiveBadge => _t('PREMIUM EXCLUSIVE', 'प्रीमियम एक्सक्लूसिव');
   String get premiumExclusive => _t('Premium exclusive', 'प्रीमियम एक्सक्लूसिव');
   String get exclusiveSeriesNote => _t('Only for Premium members', 'सिर्फ़ प्रीमियम सदस्यों के लिए');
-  String get fromInstagramRow => _t('Part 2s from Instagram', 'Instagram की कहानियों का भाग 2');
+  String get fromInstagramRow => _t('From Instagram', 'Instagram से');
   String get seeAll => _t('See all', 'सभी देखें');
 
   /// "Code K482"
@@ -221,9 +221,9 @@ class S {
   /// "2.1L views"
   String viewsCount(int n) => _t('${compactCount(n)} views', '${compactCount(n)} व्यूज़');
 
-  /// "Continue · Episode 9"
-  String continueEpisode(int n) => _t('Continue · Episode $n', 'जारी रखें · एपिसोड $n');
-  String playEpisode(int n) => _t('Play · Episode $n', 'चलाएँ · एपिसोड $n');
+  /// "Continue episode 9"
+  String continueEpisode(int n) => _t('Continue episode $n', 'जारी रखें · एपिसोड $n');
+  String playEpisode(int n) => _t('Play episode $n', 'चलाएँ · एपिसोड $n');
   String get myList => _t('My List', 'मेरी सूची');
   String get addedToMyList => _t('Added to My List', 'मेरी सूची में जोड़ा');
   String get removedFromMyList => _t('Removed from My List', 'मेरी सूची से हटाया');
@@ -427,10 +427,7 @@ class S {
     'Saw a code on Instagram? Type it here to jump straight to that episode.',
     'Instagram पर कोड देखा? उसे यहाँ लिखें और सीधे उस एपिसोड पर जाएँ।',
   );
-  String get trendingSearches => _t('Trending searches', 'ट्रेंडिंग खोजें');
-  List<String> get trendingTerms => isHindi
-      ? const ['कर्ण', 'भूतिया', 'अंतरिक्ष', 'प्रेम', 'ख़बरें']
-      : const ['Karna', 'Haunted hotel', 'Space facts', 'Love stories', "Today's news"];
+  String get suggestedSearches => _t('Suggested searches', 'सुझाई गई खोजें');
   String get browseGenres => _t('Browse genres', 'शैलियाँ देखें');
   String noResults(String q) => _t('No stories found for "$q"', '"$q" के लिए कोई कहानी नहीं मिली');
   String codeNotFound(String code) => _t('No episode with code $code yet.', 'कोड $code का कोई एपिसोड अभी नहीं है।');
@@ -660,8 +657,8 @@ class S {
   /// "PART 1 · WATCHED ON INSTAGRAM"
   String watchedOnInstagramKicker(int n) => _t('PART $n · WATCHED ON INSTAGRAM', 'भाग $n · INSTAGRAM पर देखा');
 
-  /// Episode row meta for parts that ran on Instagram: "Watched on Instagram".
-  String get watchedOnInstagram => _t('Watched on Instagram', 'Instagram पर देखा');
+  /// Episode row meta for parts that ran on Instagram.
+  String get watchedOnInstagram => _t('On Instagram', 'Instagram पर');
 
   /// "Parts 3–5 are already here" / "Part 3 is already here"
   String partsAlreadyHere(int from, int to) => from >= to
@@ -694,21 +691,8 @@ class S {
   String get copied => _t('Copied', 'कॉपी हुआ');
   String get remindMe => _t('Remind me', 'याद दिलाएँ');
 
-  // Light edition: soft section asides and warm microcopy.
-  /// Aside next to "Continue watching".
-  String get wherePaused => _t('where you paused', 'जहाँ आपने रोका था');
-
-  /// Home row of the newest parts.
-  String get newTonight => _t('New tonight', 'आज रात नया');
-
-  /// Aside next to "New tonight".
-  String get freshPartsEvening => _t('fresh parts every evening', 'हर शाम नए भाग');
-
   /// Genre shelf on Home: "Mythology for you".
   String genreForYou(String genre) => _t('$genre for you', 'आपके लिए $genre');
-
-  /// Aside next to the Part-2 row.
-  String get rightWhereReelEnded => _t('right where the reel ended', 'जहाँ रील ख़त्म हुई, वहीं से');
 
   /// Soft loading line under skeletons (never a spinner).
   String get gettingStories => _t('Getting tonight\'s stories…', 'आज की कहानियाँ ला रहे हैं…');

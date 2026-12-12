@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/routes.dart';
-import '../../design/widgets/poster_atmosphere.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
@@ -91,19 +90,26 @@ class _StoryReelState extends State<StoryReel> {
     final badge = _index == 0 ? widget.badge : catalog.genreById(series?.genre)?.labelFor(s.lang) ?? s.forYou;
     final w = math.min(MediaQuery.sizeOf(context).width, KContentWidth.maxWidth) - 2 * KSpace.gutter;
     final height = (w * 0.74).clamp(244.0, 354.0);
-    const radius = BorderRadius.all(Radius.circular(26));
+    const radius = BorderRadius.all(Radius.circular(20));
     final motion = KPerf.ambient(context);
-    final picture = ClipRect(
-      child: AnimatedSwitcher(
-        duration: motion ? const Duration(milliseconds: 410) : Duration.zero,
-        switchInCurve: Curves.easeOutCubic,
-        transitionBuilder: _iris,
-        child: KenBurns(
-          key: ValueKey(ep.id),
-          child: KImage(poster, alignment: const Alignment(0, -0.74), cacheWidth: KImage.cacheWidthFor(context, w)),
-        ),
-      ),
+    final still = KImage(
+      poster,
+      key: ValueKey(ep.id),
+      alignment: const Alignment(0, -0.74),
+      cacheWidth: KImage.cacheWidthFor(context, w),
     );
+    // Keep the projection still. The play target, billing and perforations
+    // stay put while only the picture changes. Rapid scrubbing never queues
+    // more than one outgoing picture, even on a five-frame pass.
+    final picture = !motion
+        ? still
+        : AnimatedSwitcher(
+            duration: KMotion.micro,
+            switchInCurve: Curves.easeOut,
+            transitionBuilder: _fadeIn,
+            layoutBuilder: _dissolve,
+            child: still,
+          );
     final tag = widget.heroTags[_index];
     void play() => AppNav.openPlayer(context, ep.id);
 
@@ -112,7 +118,7 @@ class _StoryReelState extends State<StoryReel> {
       child: ArtShadow(
         source: poster,
         borderRadius: radius,
-        depth: 1.3,
+        depth: 0.7,
         child: ClipRRect(
           borderRadius: radius,
           child: ColoredBox(
@@ -129,7 +135,6 @@ class _StoryReelState extends State<StoryReel> {
                       fit: StackFit.expand,
                       children: [
                         if (tag == null) picture else Hero(tag: tag, transitionOnUserGestures: true, child: picture),
-                        PosterAtmosphere(key: ValueKey(ep.id), genre: series?.genre ?? ''),
                         const DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
@@ -138,11 +143,11 @@ class _StoryReelState extends State<StoryReel> {
                               colors: [
                                 Color(0x48000000),
                                 Color(0x00000000),
-                                Color(0x14000000),
-                                Color(0xBD0F0C09),
+                                Color(0x220F0C09),
+                                Color(0xC7100E0A),
                                 Color(0xFF15120F),
                               ],
-                              stops: [0, 0.22, 0.38, 0.78, 1],
+                              stops: [0, 0.20, 0.36, 0.68, 1],
                             ),
                           ),
                         ),
@@ -156,6 +161,7 @@ class _StoryReelState extends State<StoryReel> {
                             formatDuration(ep.duration),
                           ]),
                           onTap: play,
+                          scale: 0.99,
                           strongHaptic: true,
                           child: ExcludeSemantics(
                             child: _Billing(episode: ep, series: series, badge: badge, gate: gate),
@@ -176,29 +182,16 @@ class _StoryReelState extends State<StoryReel> {
   }
 }
 
-/// The projector opens on the new still; the old one remains underneath.
-Widget _iris(Widget child, Animation<double> animation) => AnimatedBuilder(
-  animation: animation,
+// Leave the preceding still opaque under the incoming one. Fading both
+// at once would show the black backing between two otherwise bright shots.
+Widget _fadeIn(Widget child, Animation<double> a) => AnimatedBuilder(
+  animation: a,
   child: child,
-  builder: (context, child) {
-    if (animation.status != AnimationStatus.forward) return child!;
-    return ClipOval(clipper: _IrisClipper(animation.value), child: child);
-  },
+  builder: (_, picture) => Opacity(opacity: a.status == AnimationStatus.reverse ? 1 : a.value, child: picture),
 );
 
-class _IrisClipper extends CustomClipper<Rect> {
-  const _IrisClipper(this.t);
-  final double t;
-
-  @override
-  Rect getClip(Size size) {
-    final center = Offset(size.width / 2, size.height * 0.72);
-    return Rect.fromCircle(center: center, radius: center.distance * t);
-  }
-
-  @override
-  bool shouldReclip(_IrisClipper old) => t != old.t;
-}
+Widget _dissolve(Widget? current, List<Widget> previous) =>
+    Stack(fit: StackFit.expand, children: [if (previous.isNotEmpty) previous.last, ?current]);
 
 class _Billing extends StatelessWidget {
   const _Billing({required this.episode, required this.series, required this.badge, required this.gate});
@@ -220,27 +213,15 @@ class _Billing extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 48),
             child: DecoratedBox(
-              decoration: const ShapeDecoration(color: Color(0xFFFFE4BA), shape: TicketBorder(radius: 6, notch: 3)),
+              decoration: const ShapeDecoration(color: Color(0xFFFFEACD), shape: TicketBorder(radius: 6, notch: 3)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const KStar(color: Color(0xFFA64509), size: 12),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        badge,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
-                        style: KText.forText(
-                          KText.label.copyWith(color: const Color(0xFF46230F), letterSpacing: 1),
-                          badge,
-                        ),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  badge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
+                  style: KText.forText(KText.label.copyWith(color: const Color(0xFF44250F), letterSpacing: 0.8), badge),
                 ),
               ),
             ),
@@ -261,7 +242,7 @@ class _Billing extends StatelessWidget {
                         textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
                         style: KText.forText(
                           KText.kickerSmall.copyWith(
-                            color: const Color(0xFFFFD297),
+                            color: const Color(0xFFFFEBD2),
                             letterSpacing: KText.hasDevanagari(series!.titleFor(s.lang)) ? 0 : null,
                           ),
                           series!.titleFor(s.lang),
@@ -278,28 +259,18 @@ class _Billing extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 5),
-                    KStarLine(
-                      [
-                        s.epShort(episode.episodeNumber),
-                        formatDuration(episode.duration),
-                        if (gate == Gate.premiumOnly) s.premiumOnlyLabel,
-                      ],
-                      style: KText.caption.copyWith(color: const Color(0xFFE6E0D9)),
-                      starColor: KAccent.emberOnVideo,
-                    ),
+                    KMetaLine([
+                      s.epShort(episode.episodeNumber),
+                      formatDuration(episode.duration),
+                      if (gate == Gate.premiumOnly) s.premiumOnlyLabel,
+                    ], style: KText.caption.copyWith(color: const Color(0xFFE6E0D9))),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
-                child: KPlayButton(
-                  onTap: null,
-                  semanticLabel: s.play,
-                  glow: true,
-                  shadow: false,
-                  size: compact ? 50 : 58,
-                ),
+                child: KPlayButton(onTap: null, semanticLabel: s.play, shadow: false, size: compact ? 50 : 58),
               ),
             ],
           ),
@@ -369,13 +340,10 @@ class _Save extends StatelessWidget {
                 color: const Color(0x94000000),
                 border: Border.all(color: Colors.white30),
               ),
-              child: PopIn(
-                key: ValueKey(saved),
-                child: Icon(
-                  saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                  color: saved ? KAccent.emberOnVideo : Colors.white,
-                  size: 21,
-                ),
+              child: Icon(
+                saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                color: saved ? KAccent.emberOnVideo : Colors.white,
+                size: 21,
               ),
             ),
           ),
@@ -452,7 +420,7 @@ class _FilmStrip extends StatelessWidget {
                       top: 9,
                       bottom: 9,
                       width: width,
-                      duration: context.reduceMotion ? Duration.zero : const Duration(milliseconds: 175),
+                      duration: KPerf.ambient(context) ? KMotion.fast : Duration.zero,
                       curve: Curves.easeOutCubic,
                       child: IgnorePointer(
                         child: DecoratedBox(

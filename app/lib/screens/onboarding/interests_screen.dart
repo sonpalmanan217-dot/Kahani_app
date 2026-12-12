@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 
 import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
-import '../../design/widgets/poster_atmosphere.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/catalog.dart';
@@ -196,10 +195,7 @@ class _Tile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final reduce = context.reduceMotion;
     const radius = BorderRadius.all(Radius.circular(_radius));
-    // Select: 360 ms zoom that stays; deselect settles back in 160 ms.
-    final zoomDur = selected ? const Duration(milliseconds: 360) : KMotion.micro;
     return Semantics(
       selected: selected,
       button: true,
@@ -219,14 +215,8 @@ class _Tile extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Unselected tiles are never dimmed: the art zooms in on select.
-                AnimatedScale(
-                  scale: selected && !reduce ? 1.08 : 1,
-                  duration: zoomDur,
-                  curve: KMotion.emphasized,
-                  child: KImage(topic.art, seed: topic.id, cacheWidth: cacheWidth),
-                ),
-                if (selected) PosterAtmosphere(genre: topic.id),
+                // The ring and checkmark are the selection feedback.
+                KImage(topic.art, seed: topic.id, cacheWidth: cacheWidth),
                 // Soft caption scrim (one gradient draw, no blur).
                 const Positioned(
                   left: 0,
@@ -265,8 +255,9 @@ class _Tile extends StatelessWidget {
                 Positioned(
                   right: 10,
                   top: 10,
-                  child: PopIn(
-                    visible: selected,
+                  child: AnimatedOpacity(
+                    opacity: selected ? 1 : 0,
+                    duration: KMotion.fast,
                     child: Container(
                       width: 24,
                       height: 24,

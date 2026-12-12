@@ -4,8 +4,8 @@ import '../haptics.dart';
 import '../motion.dart';
 import '../tokens.dart';
 
-/// Anything tappable: scales to 94% while pressed (pass
-/// `scale: KMotion.cardPressScale` (0.97) for cards ≥ 120 dp), springs back in
+/// Anything tappable: scales to 97% while pressed (pass
+/// `scale: KMotion.cardPressScale` (0.985) for cards ≥ 120 dp), settles back in
 /// 120 ms, and gives a selection tick (a light impact with [strongHaptic];
 /// a medium one on long press). Haptics go through [KHaptics]. Use instead
 /// of InkWell (no ripples).
@@ -61,7 +61,7 @@ class _PressableState extends State<Pressable> {
     Widget child = AnimatedScale(
       scale: _down && !reduce ? widget.scale : 1,
       duration: KMotion.fast,
-      curve: _down ? Curves.easeOut : KMotion.overshoot,
+      curve: Curves.easeOutCubic,
       child: AnimatedOpacity(opacity: _down && reduce ? 0.7 : 1, duration: KMotion.fast, child: widget.child),
     );
     if (!_enabled) return child;

@@ -17,6 +17,90 @@ void main() {
 
   String title(WidgetTester tester) => tester.widget<KDisplayText>(find.byType(KDisplayText)).text;
 
+  testWidgets('saving confirms in place and leaves the next spin available', (tester) async {
+    await bootApp(tester, storage: returningViewer);
+    await passSplash(tester);
+    await tester.ensureVisible(find.byType(SurpriseMe));
+    await tester.pump();
+    await tester.tap(find.byType(SurpriseMe));
+    await advance(tester);
+    final wheel = find.byType(PageView);
+    final initialPosition = tester.getRect(wheel);
+    await tester.tap(find.byIcon(Icons.bookmark_border_rounded));
+    await tester.pump();
+    expect(find.text(s.addedToMyList), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.getRect(wheel), initialPosition);
+    await tester.tap(find.byIcon(Icons.bookmark_rounded));
+    await tester.pump();
+    expect(find.text(s.removedFromMyList), findsOneWidget);
+    expect(tester.getRect(wheel), initialPosition);
+    final before = title(tester);
+    await tester.tap(find.text(s.spinAgain));
+    await tester.pump();
+    expect(find.text(s.removedFromMyList), findsNothing);
+    await advance(tester);
+    expect(title(tester), isNot(before));
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
+  testWidgets('a spin commits one title and cannot save or play a passing poster', (tester) async {
+    await bootApp(tester, storage: returningViewer);
+    await passSplash(tester);
+    await tester.ensureVisible(find.byType(SurpriseMe));
+    await tester.pump();
+    await tester.tap(find.byType(SurpriseMe));
+    await advance(tester);
+    final before = title(tester);
+    final changes = [before];
+    final save = find.byIcon(Icons.bookmark_border_rounded);
+    final play = find.byType(KButton).first;
+    expect(save.hitTestable(), findsOneWidget);
+    expect(play.hitTestable(), findsOneWidget);
+    await tester.tap(find.text(s.spinAgain));
+    await tester.pump();
+    expect(save.hitTestable(), findsNothing);
+    expect(play.hitTestable(), findsNothing);
+    for (var i = 0; i < 45; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final selected = title(tester);
+      if (changes.last != selected) changes.add(selected);
+    }
+    expect(changes, hasLength(2));
+    expect(changes.last, isNot(before));
+    expect(save.hitTestable(), findsOneWidget);
+    expect(play.hitTestable(), findsOneWidget);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
+  testWidgets('a drag can interrupt a spin and the landing poster opens the matching story', (tester) async {
+    await bootApp(tester, storage: returningViewer);
+    await passSplash(tester);
+    final catalog = tester.element(find.byType(AppShell)).read<Catalog>();
+    await tester.ensureVisible(find.byType(SurpriseMe));
+    await tester.pump();
+    await tester.tap(find.byType(SurpriseMe));
+    await advance(tester);
+    await tester.tap(find.text(s.spinAgain));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 190));
+    await tester.drag(find.byType(PageView), const Offset(145, 0));
+    await advance(tester);
+    final selectedTitle = title(tester);
+    final story = catalog.series.singleWhere((item) => item.titleFor('en') == selectedTitle);
+    final poster = find.ancestor(of: find.text(s.fullSeries), matching: find.byType(Pressable));
+    expect(tester.getCenter(poster).dx, closeTo(tester.getCenter(find.byType(PageView)).dx, 1));
+    await tester.tap(poster);
+    await advance(tester);
+    expect(tester.widget<SeriesScreen>(find.byType(SeriesScreen)).seriesId, story.id);
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
   testWidgets('the wheel continues a partially watched episode, even after a catalog refresh', (tester) async {
     final prefs = await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
@@ -83,6 +167,14 @@ void main() {
     await tester.tap(find.byType(SurpriseMe));
     await advance(tester);
     expect(find.text(s.spinAgain).hitTestable(), findsOneWidget);
+    final wheel = find.byType(PageView);
+    final frame = tester.getRect(wheel);
+    await tester.tap(find.byIcon(Icons.bookmark_border_rounded));
+    await tester.pump();
+    expect(tester.getRect(wheel), frame);
+    await advance(tester, const Duration(milliseconds: 2100));
+    expect(find.text(s.addedToMyList), findsNothing);
+    expect(tester.getRect(wheel), frame);
     final original = title(tester);
     await tester.tap(find.text(s.spinAgain));
     await tester.pump();

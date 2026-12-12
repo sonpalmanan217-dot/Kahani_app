@@ -29,7 +29,7 @@ design; dark theme comes free from tokens. Read the spec `BUILD_SPEC.md` rules.
   play / progress / active / links; gold `c.gold` only for Premium; genre as a
   word, never a colour; players/shorts/ads/end screens pure `Colors.black`
   (use `KahaniColors.video` there for saffron etc.).
-- **Motion:** use `Pressable` for every tap target (scale .94 + haptic via `KHaptics`), `KMotion.*`
+- **Motion:** use `Pressable` for every tap target (scale .97 + haptic via `KHaptics`), `KMotion.*`
   durations/curves, `showKSheet` for sheets, `Shimmer`+`Skeleton` for loading and `EmberSweep`
   for in-progress actions (never spinners), `KImage`/`Thumb` (200 ms fade-in). If `context.reduceMotion`
   → fades only. Hero tags: `HeroTags.episode(id)`, `HeroTags.series(id)`. See §0a (Jump Cut).
@@ -102,7 +102,7 @@ KStage({required Widget child})
 KGrain({double intensity = 1, bool onDark = false})          // static film grain overlay (paper only)
 KDisplayText(String text, {required TextStyle style, int maxLines = 2, TextAlign? textAlign, String? semanticsLabel, double maxScale = 1.15})
 KStar({double size = 10, Color? color})                      // painted ✦
-KStarLine(List<String> parts, {required TextStyle style, int maxLines = 1, Color? starColor, TextAlign? textAlign})
+KMetaLine(List<String> parts, {required TextStyle style, int maxLines = 1, TextAlign? textAlign})
 KEmber.glow(Color ember, {double alpha = .55}) → RadialGradient
 KEmberGlow({required double size, double opacity = 1, Color? color})
 EmberProgress({double value = 0, ValueListenable<double>? listenable, double height = 3, Color? trackColor,
@@ -184,8 +184,8 @@ KImage.cacheWidthFor(BuildContext, double logicalWidth) → int   // DPR capped 
   part1OnInstagram, watchedOnInstagramKicker(n), watchedOnInstagram, partsAlreadyHere(from,to),
   readyToPlay, gettingReady, nextPartReady(n), swipeUpShort, oneAdUnlocks(n), appOnlyFromHere,
   partsUnlocked(n), unlockPartN(n), lockedLabel, streakDayN(n), streakMilestone(n), daysToFlame(left,goal),
-  sharedToast, copied, remindMe, wherePaused, newTonight, freshPartsEvening, genreForYou(genre),
-  rightWhereReelEnded, gettingStories, trialThenYearly(days), perMonthApprox(price), premiumParts`.
+  sharedToast, copied, remindMe, genreForYou(genre),
+  gettingStories, trialThenYearly(days), perMonthApprox(price), premiumParts`.
   `s.fromInstagramRow` now reads "Part 2s from Instagram".
 - Home order (light edition): compact Today's Pick hero (~250 dp) → `ResumeCard` "Continue watching"
   (only when something is in progress) → "Part 2s from Instagram" (giant "2" + `CodeTicket`) →
@@ -354,7 +354,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
   `s.continueWatching` (`catalog.continueWatching(prefs)`, 200x112, `s.timeLeft`, progress) → `openPlayer`; then genre rows (`s.popularIn(genre)`, `catalog.forYou(interests)`; exclusive series: `topLeft: ExclusiveBadge(s.premiumBadge)`) → `openSeries`; `s.newEpisodes` (`catalog.latest`).
   Loading: Shimmer skeletons while `!catalog.isReady`; `catalog.offline` → `s.offlineBanner` + `s.retry`. Pull-to-refresh `catalog.refresh()`. Reselect tab (`shell.reselectCount`) → scroll to top.
 - `lib/screens/search/search_screen.dart` — `const SearchScreen({super.key, this.initialQuery, this.genreId})`. Design `Explore`.
-  Back, autofocus field `s.searchFieldHint`, debounce 150 ms, `catalog.search(q)`; code match card `s.appCodeMatch` (+ `KButton(label: s.play)` → `AppNav.openPlayer`); `s.codeHelp`; `s.trendingSearches` + `s.trendingTerms` chips; `s.browseGenres` grid (genre art tiles) → filter by genre (`catalog.byGenre`); results: `s.seriesHeader`, `s.episodes`; empty `s.noResults(q)` / `s.codeNotFound(code)`.
+  Back, autofocus field `s.searchFieldHint`, debounce 150 ms, `catalog.search(q)`; code match card `s.appCodeMatch` (+ `KButton(label: s.play)` → `AppNav.openPlayer`); `s.codeHelp`; `s.suggestedSearches` with up to four released series from the current genre or catalog; `s.browseGenres` grid (genre art tiles) → filter by genre (`catalog.byGenre`); results: `s.seriesHeader`, `s.episodes`; empty `s.noResults(q)` / `s.codeNotFound(code)`.
 - `lib/screens/insta/from_insta_screen.dart` — `const FromInstaScreen({super.key, required this.episodeId})`. Design `FromInsta` (pure black).
   Close (→ pop, or `switchTab(home)` if first route), `s.fromInstagram`, `s.watchedPart1`, `s.titleWithPart(ep.titleFor(l), ep.partLabelFor(l))`, `s.dotJoin([genre.titleFor(l), formatDuration, s.appCode(code)])`, `KButton(label: s.playPart(ep.partLabelFor(l)))` → `AppNav.openPlayer(context, ep.id, replace: true)`, `s.skipSetupNote` (only if the viewer has no history), `s.alsoOnlyOnApp` + `s.fullSeries` → `openSeries`, next episodes `s.partTitle(part, title)` (part = `ep.partLabelFor(l)` or `s.partN(n)`).
   Unknown id → `s.episodeNotFound`.

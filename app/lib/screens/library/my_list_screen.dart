@@ -29,9 +29,6 @@ class MyListScreen extends StatefulWidget {
 class _MyListScreenState extends State<MyListScreen> {
   _Tab _tab = _Tab.saved;
 
-  /// +1 when the last switch went right (the new page slides in from the
-  /// right), -1 when it went left.
-  int _dir = 1;
   final _scroll = <_Tab, ScrollController>{for (final t in _Tab.values) t: ScrollController()};
   int _lastReselect = 0;
 
@@ -81,7 +78,6 @@ class _MyListScreenState extends State<MyListScreen> {
     final s = S.of(context);
     final c = context.colors;
     final top = MediaQuery.paddingOf(context).top;
-    final reduce = context.reduceMotion;
 
     final reselect = context.select<ShellController, (AppTab, int)>((sh) => (sh.tab, sh.reselectCount));
     if (reselect.$1 == AppTab.myList && reselect.$2 != _lastReselect) {
@@ -123,37 +119,15 @@ class _MyListScreenState extends State<MyListScreen> {
                     index: _tab.index,
                     onChanged: (i) => setState(() {
                       if (_tab == _Tab.saved) _swipeHintSeen = true;
-                      _dir = i > _tab.index ? 1 : -1;
                       _tab = _Tab.values[i];
                     }),
                   ),
                 ],
               ),
             ),
-            Expanded(
-              // Pages switch with a crossfade + a 12 dp shift (200 ms).
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 200),
-                switchInCurve: KMotion.easeOut,
-                switchOutCurve: Curves.easeIn,
-                transitionBuilder: (child, anim) {
-                  final incoming = child.key == body.key;
-                  final fade = FadeTransition(opacity: anim, child: child);
-                  if (reduce) return fade;
-                  return AnimatedBuilder(
-                    animation: anim,
-                    builder: (context, child) => Transform.translate(
-                      offset: Offset((incoming ? _dir : -_dir) * 12 * (1 - anim.value), 0),
-                      child: child,
-                    ),
-                    child: fade,
-                  );
-                },
-                layoutBuilder: (current, previous) =>
-                    Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-                child: body,
-              ),
-            ),
+            // The moving segment already signals a tab change. Keep the
+            // list itself sharp, with no overlap of outgoing and new rows.
+            Expanded(child: body),
           ],
         ),
       ),

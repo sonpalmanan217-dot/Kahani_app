@@ -122,7 +122,7 @@ class EpisodeRowInfo {
   }
 }
 
-/// 64x88 thumb + "9. Karna's Last Gift" + "1:48 ✦ 40 sec left".
+/// 64x88 thumb + "9. Karna's Last Gift" + "1:48 · 40 sec left".
 /// [highlight] paints the title saffron (episode to continue / now playing).
 /// [onVideo] = white text for the black Episodes sheet in the player.
 /// Locked parts sit under the veil with a lock (gold for Premium only), so
@@ -284,8 +284,7 @@ class EpisodeRow extends StatelessWidget {
   }
 }
 
-/// "1:49 ✦ 1:03 left": duration, a painted star and the state (saffron
-/// when in progress, gold for Premium only).
+/// Duration and state on one line. Saffron marks progress and gold marks Premium.
 class _MetaLine extends StatelessWidget {
   const _MetaLine({required this.info, required this.muted, required this.accent, required this.gold});
 
@@ -311,14 +310,7 @@ class _MetaLine extends StatelessWidget {
       TextSpan(
         style: base,
         children: [
-          TextSpan(text: duration),
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: KStar(size: 8, color: muted),
-            ),
-          ),
+          TextSpan(text: '$duration · '),
           TextSpan(text: state, style: stateStyle),
         ],
       ),

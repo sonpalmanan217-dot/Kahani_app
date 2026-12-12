@@ -24,10 +24,10 @@ import 'story_wheel.dart';
 /// Screen 05 · Home (tab body; the shell draws the tab bar and the grain).
 ///
 /// Light edition: header (logo, streak, Premium), a white search
-/// pill with the K482 code ticket, genre chips that filter the page in
+/// pill with a first-visit reel shortcut, genre chips that filter the page in
 /// place, a swipeable story reel, the big Continue watching resume card
-/// (only while something is in progress), the Part 2s from Instagram row
-/// (giant "2" + reel-code ticket), New tonight, a tasteful banner slot and
+/// (only while something is in progress), the From Instagram row
+/// (giant "2" + reel-code ticket), New episodes, a tasteful banner slot and
 /// genre shelves.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -147,22 +147,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       SliverToBoxAdapter(child: SizedBox(height: offline && !empty ? 14 : 14 - _chipSlop)),
-                      SliverToBoxAdapter(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          switchInCurve: KMotion.emphasized,
-                          switchOutCurve: Curves.easeIn,
-                          transitionBuilder: _riseFade,
-                          layoutBuilder: (current, previous) => Stack(
-                            alignment: Alignment.topCenter,
-                            children: [
-                              for (final old in previous) HeroMode(enabled: false, child: IgnorePointer(child: old)),
-                              ?current,
-                            ],
-                          ),
-                          child: body,
-                        ),
-                      ),
+                      // Change filters in place. Keeping outgoing sections
+                      // around also kept their heights, Heroes and actions.
+                      SliverToBoxAdapter(child: body),
                       // Genre page: the series grid builds (and decodes) only the rows on screen.
                       if (ready && !empty && genreId != null) ...[
                         _SeriesGridSliver(series: catalog.byGenre(genreId)),
@@ -200,20 +187,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-}
-
-/// Genre switch: the page fades in with a 12 dp rise (transform + fade only).
-Widget _riseFade(Widget child, Animation<double> a) {
-  if (a.status == AnimationStatus.completed) return child;
-  return FadeTransition(
-    opacity: a,
-    child: AnimatedBuilder(
-      animation: a,
-      child: child,
-      builder: (context, child) =>
-          context.reduceMotion ? child! : Transform.translate(offset: Offset(0, 12 * (1 - a.value)), child: child),
-    ),
-  );
 }
 
 // =============================================================================
@@ -330,7 +303,6 @@ class _SearchField extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      if (!newViewer) const ExcludeSemantics(child: CodeTicket('K482', size: CodeTicketSize.medium)),
                     ],
                   ),
                 ),
@@ -523,36 +495,28 @@ class _ForYouSections extends StatelessWidget {
     final frames = _frames(context, catalog, pick, ordered);
     final pickTags = [for (final e in frames) tags.take(HeroTags.episode(e.id), 'pick')];
 
-    var i = 0;
-    Widget rise(Widget child) => StaggerIn(index: i++, onceKey: 'home-for-you', child: child);
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (frames.isNotEmpty) rise(StoryReel(frames: frames, badge: s.todaysPick, heroTags: pickTags)),
+        if (frames.isNotEmpty) StoryReel(frames: frames, badge: s.todaysPick, heroTags: pickTags),
         _ContinueWatching(tags: tags, leadingGap: frames.isEmpty ? 0 : _sectionGap - 8),
-        if (insta.isNotEmpty) ...[
-          SizedBox(height: _gapBeforeAction),
-          rise(_FromInstagramRow(episodes: insta, tags: tags)),
-        ],
+        if (insta.isNotEmpty) ...[SizedBox(height: _gapBeforeAction), _FromInstagramRow(episodes: insta, tags: tags)],
         if (latest.isNotEmpty) ...[
           const SizedBox(height: _sectionGap - 8),
-          rise(_NewTonightRow(episodes: latest, tags: tags)),
+          _LatestEpisodesRow(episodes: latest, tags: tags),
         ],
         const _BannerSlot(),
         for (final g in shelfGenres) ...[
           SizedBox(height: _gapBeforeAction),
-          rise(
-            _SeriesShelf(
-              title: s.genreForYou(g.titleFor(s.lang)),
-              series: catalog.byGenre(g.id),
-              onSeeAll: () => AppNav.openSearch(context, genreId: g.id),
-            ),
+          _SeriesShelf(
+            title: s.genreForYou(g.titleFor(s.lang)),
+            series: catalog.byGenre(g.id),
+            onSeeAll: () => AppNav.openSearch(context, genreId: g.id),
           ),
         ],
         if (moreSeries.isNotEmpty) ...[
           const SizedBox(height: _sectionGap - 8),
-          rise(_SeriesShelf(title: s.moreStories, series: moreSeries)),
+          _SeriesShelf(title: s.moreStories, series: moreSeries),
         ],
       ],
     );
@@ -586,21 +550,15 @@ class _GenreSections extends StatelessWidget {
     final frames = _frames(context, catalog, pick, catalog.byGenre(genreId));
     final pickTags = [for (final e in frames) tags.take(HeroTags.episode(e.id), 'pick')];
 
-    var i = 0;
-    Widget rise(Widget child) => StaggerIn(index: i++, rise: 12, child: child);
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (frames.isNotEmpty)
-          rise(StoryReel(frames: frames, badge: genre?.labelFor(s.lang) ?? genreTitle, heroTags: pickTags)),
+          StoryReel(frames: frames, badge: genre?.labelFor(s.lang) ?? genreTitle, heroTags: pickTags),
         _ContinueWatching(tags: tags, leadingGap: frames.isEmpty ? 0 : _sectionGap - 8, filter: inGenre),
-        if (insta.isNotEmpty) ...[
-          SizedBox(height: _gapBeforeAction),
-          rise(_FromInstagramRow(episodes: insta, tags: tags)),
-        ],
+        if (insta.isNotEmpty) ...[SizedBox(height: _gapBeforeAction), _FromInstagramRow(episodes: insta, tags: tags)],
         const SizedBox(height: _sectionGap - 8),
-        rise(SectionHeader(title: s.popularIn(genreTitle), gap: _rowGap)),
+        SectionHeader(title: s.popularIn(genreTitle), gap: _rowGap),
       ],
     );
   }
@@ -611,7 +569,7 @@ bool Function(Episode e) _inGenre(Catalog catalog, String genreId) {
   return (e) => ids.contains(e.seriesId);
 }
 
-/// "New tonight" under the genre grid (the newest one is the hero card).
+/// "New episodes" under the genre grid (the newest one is the hero card).
 class _GenreLatest extends StatelessWidget {
   const _GenreLatest({super.key, required this.genreId, required this.tags});
 
@@ -626,7 +584,7 @@ class _GenreLatest extends StatelessWidget {
     if (latest.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: _sectionGap - 8),
-      child: _NewTonightRow(episodes: latest, tags: tags),
+      child: _LatestEpisodesRow(episodes: latest, tags: tags),
     );
   }
 }
@@ -727,7 +685,7 @@ class _ContinueWatching extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          SectionHeader(title: s.continueWatching, caption: s.wherePaused, gap: _rowGap),
+          SectionHeader(title: s.continueWatching, gap: _rowGap),
           body,
         ],
       ),
@@ -745,7 +703,7 @@ double _resumeCardHeight(BuildContext context, List<String> texts) {
 }
 
 // =============================================================================
-// Part 2s from Instagram (the money row)
+// From Instagram (the money row)
 // =============================================================================
 
 class _FromInstagramRow extends StatelessWidget {
@@ -781,8 +739,7 @@ class _FromInstagramRow extends StatelessWidget {
             itemExtent: _w + 12,
             itemCount: episodes.length,
             itemBuilder: (context, i) {
-              Widget card = _PartTwoCard(episode: episodes[i], heroTag: heroTags[i], width: _w, height: _h);
-              if (i < 4) card = StaggerIn(index: i, onceKey: 'home-part2', child: card);
+              final card = _PartTwoCard(episode: episodes[i], heroTag: heroTags[i], width: _w, height: _h);
               return Padding(padding: const EdgeInsets.only(right: 12), child: card);
             },
           ),
@@ -907,7 +864,7 @@ Future<void> _showAllFromInstagram(BuildContext context, List<Episode> episodes)
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(0, 4, 0, 4),
-              child: SectionHeader(title: s.fromInstagramRow, caption: s.rightWhereReelEnded),
+              child: SectionHeader(title: s.fromInstagramRow),
             ),
             Expanded(
               child: GridView.builder(
@@ -930,13 +887,13 @@ Future<void> _showAllFromInstagram(BuildContext context, List<Episode> episodes)
 }
 
 // =============================================================================
-// New tonight
+// New episodes
 // =============================================================================
 
 /// Landscape cards (200×112, 20 dp corners, art-tinted shadow) with the
-/// title and "Series ✦ Ep 2" on paper underneath.
-class _NewTonightRow extends StatelessWidget {
-  const _NewTonightRow({required this.episodes, required this.tags});
+/// title and "Series · Ep 2" on paper underneath.
+class _LatestEpisodesRow extends StatelessWidget {
+  const _LatestEpisodesRow({required this.episodes, required this.tags});
 
   final List<Episode> episodes;
   final _HeroTagBook tags;
@@ -959,7 +916,7 @@ class _NewTonightRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        SectionHeader(title: s.newTonight, caption: s.freshPartsEvening, gap: _rowGap),
+        SectionHeader(title: s.newEpisodes, gap: _rowGap),
         SizedBox(
           height: height,
           child: ListView.builder(
@@ -1043,7 +1000,7 @@ class _LandscapeCard extends StatelessWidget {
                 borderRadius: radius,
                 child: SizedBox(
                   width: 200,
-                  height: _NewTonightRow._artH,
+                  height: _LatestEpisodesRow._artH,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1064,7 +1021,7 @@ class _LandscapeCard extends StatelessWidget {
             style: KText.forText(KText.bodyStrong.copyWith(height: 20 / 15, color: c.ink), title),
           ),
           const SizedBox(height: 2),
-          KStarLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
+          KMetaLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
         ],
       ),
     );
@@ -1318,7 +1275,7 @@ Future<void> _showPeek(BuildContext context, Episode e) {
                         style: KText.forText(KText.heading.copyWith(color: c.ink), title),
                       ),
                       const SizedBox(height: 4),
-                      KStarLine([
+                      KMetaLine([
                         series?.titleFor(s.lang) ?? '',
                         formatDuration(e.duration),
                       ], style: KText.caption.copyWith(color: c.inkMuted)),

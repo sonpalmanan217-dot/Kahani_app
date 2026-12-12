@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kahani/app/shell.dart';
-import 'package:kahani/design/widgets/poster_atmosphere.dart';
 import 'package:kahani/design/widgets/widgets.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/models/models.dart';
@@ -15,6 +14,34 @@ import 'package:provider/provider.dart';
 import 'test_app.dart';
 
 void main() {
+  testWidgets('rapid picks keep one stable play target and settle on the last selection', (tester) async {
+    await bootApp(tester, storage: returningViewer);
+    await passSplash(tester);
+    final reel = find.byType(StoryReel);
+    final frames = tester.widget<StoryReel>(reel).frames;
+    final card = tester.getRect(reel);
+    final play = find.descendant(of: reel, matching: find.byType(KPlayButton));
+    final target = tester.getRect(play);
+    final art = find.descendant(of: reel, matching: find.byType(KImage));
+    expect(find.descendant(of: reel, matching: find.byType(KenBurns)), findsNothing);
+    const gutter = KSpace.gutter + 14;
+    final width = (card.width - 2 * gutter) / frames.length;
+    for (final index in [2, 4, 1, 3]) {
+      await tester.tapAt(Offset(card.left + gutter + (index + 0.5) * width, card.bottom - 42));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(tester.getRect(play), target);
+      expect(art.evaluate().length, lessThanOrEqualTo(frames.length + 2));
+    }
+    await advance(tester, const Duration(milliseconds: 200));
+    expect(art, findsNWidgets(frames.length + 1));
+    expect(find.descendant(of: reel, matching: find.text(frames[3].titleFor('en'))), findsOneWidget);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    expectNoErrors(tester);
+    await shutDown(tester);
+  });
+
   testWidgets('the two halves of the search pill open search and the matching reel independently', (tester) async {
     await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
@@ -103,13 +130,13 @@ void main() {
     await shutDown(tester);
   });
 
-  testWidgets('low memory keeps the scrubber usable without atmospheric effects', (tester) async {
+  testWidgets('low memory swaps the artwork directly and keeps the scrubber usable', (tester) async {
     KPerf.debugSet(lowEnd: true);
     addTearDown(() => KPerf.debugSet());
     await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
     final reel = find.byType(StoryReel);
-    expect(find.descendant(of: find.byType(PosterAtmosphere), matching: find.byType(CustomPaint)), findsNothing);
+    expect(find.descendant(of: reel, matching: find.byType(AnimatedSwitcher)), findsNothing);
     final frames = tester.widget<StoryReel>(reel).frames;
     await tester.tapAt(tester.getRect(reel).bottomCenter - const Offset(0, 42));
     await advance(tester);

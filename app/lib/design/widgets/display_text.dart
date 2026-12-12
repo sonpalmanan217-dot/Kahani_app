@@ -84,46 +84,23 @@ class _StarPainter extends CustomPainter {
   bool shouldRepaint(_StarPainter old) => old.color != color;
 }
 
-/// A kicker / meta line whose [parts] are joined by a painted ✦ ("THE LAST
-/// LOCAL ✦ EP 3", "Mythology ✦ 1:52"). Empty parts are skipped. One line,
-/// ellipsis. Screen readers hear the parts joined by commas.
-///
-/// ```dart
-/// KStarLine([series.titleFor(l).toUpperCase(), s.epShort(n).toUpperCase()],
-///   style: KText.kicker.copyWith(color: Colors.white70))
-/// ```
-class KStarLine extends StatelessWidget {
-  const KStarLine(this.parts, {super.key, required this.style, this.maxLines = 1, this.starColor, this.textAlign});
+/// A single text run keeps separators on the type baseline, also at
+/// large text sizes. Screen readers pause between pieces of metadata.
+class KMetaLine extends StatelessWidget {
+  const KMetaLine(this.parts, {required this.style, this.maxLines = 1, this.textAlign, super.key});
 
   final List<String> parts;
   final TextStyle style;
   final int maxLines;
-  final Color? starColor;
   final TextAlign? textAlign;
 
   @override
   Widget build(BuildContext context) {
-    final items = parts.where((p) => p.trim().isNotEmpty).toList();
-    final st = KText.forText(style, items.join(), minHeight: 1.4);
-    final size = (st.fontSize ?? 13) * 0.62;
-    final gap = (st.fontSize ?? 13) * 0.45;
-    final spans = <InlineSpan>[];
-    for (var i = 0; i < items.length; i++) {
-      if (i > 0) {
-        spans.add(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: gap),
-              child: KStar(size: size, color: starColor ?? st.color),
-            ),
-          ),
-        );
-      }
-      spans.add(TextSpan(text: items[i]));
-    }
-    return Text.rich(
-      TextSpan(style: st, children: spans),
+    final items = parts.where((part) => part.trim().isNotEmpty);
+    final line = items.join(' · ');
+    return Text(
+      line,
+      style: KText.forText(style, line, minHeight: 1.4),
       maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
       textAlign: textAlign,
