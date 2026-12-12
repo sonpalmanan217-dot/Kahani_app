@@ -175,10 +175,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 builder: (context) {
                   final on = _isDark(context, themeMode);
                   void set(bool v) => prefs.setThemeMode(v ? ThemeMode.dark : ThemeMode.light);
+                  final system = themeMode == ThemeMode.system;
                   return _Row(
                     icon: Icons.dark_mode_outlined,
                     label: s.darkMode,
-                    note: themeMode == ThemeMode.system ? s.dotJoin([s.darkModeNote, s.themeSystem]) : s.darkModeNote,
+                    note: system ? s.matchingDevice : s.darkModeNote,
+                    // A visible way back to the device schedule (long-press stays as a bonus).
+                    noteAction: system
+                        ? null
+                        : _InlineLink(label: s.useDeviceSetting, onTap: () => prefs.setThemeMode(ThemeMode.system)),
                     trailing: KToggle(value: on, onChanged: set, semanticLabel: s.darkMode),
                     onTap: () => set(!on),
                     onLongPress: _pickTheme,
@@ -256,13 +261,18 @@ class _Header extends StatelessWidget {
           width: 56,
           height: 56,
           alignment: Alignment.center,
-          decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
+          // (Light page is c.surface, so the guest disc is c.bg to stay visible.)
+          // Guests get a quiet neutral disc so "Sign in" is the one saffron accent.
+          decoration: BoxDecoration(
+            color: initial != null ? c.primary : (Theme.of(context).brightness == Brightness.dark ? c.border : c.bg),
+            shape: BoxShape.circle,
+          ),
           child: initial != null
               ? Text(
                   initial,
                   style: KText.title.copyWith(fontSize: 22, fontWeight: FontWeight.w700, color: c.onPrimary),
                 )
-              : Icon(Icons.person_rounded, size: 30, color: c.onPrimary),
+              : Icon(Icons.person_rounded, size: 30, color: c.inkMuted),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -287,7 +297,13 @@ class _Header extends StatelessWidget {
         ),
         if (!signedIn) ...[
           const SizedBox(width: 12),
-          KButton(label: s.signIn, expand: false, height: 36, onTap: () => AppNav.openLogin(context)),
+          // Compact 40 visual, 48 hit height.
+          SizedBox(
+            height: 48,
+            child: Center(
+              child: KButton(label: s.signIn, expand: false, height: 40, onTap: () => AppNav.openLogin(context)),
+            ),
+          ),
         ],
       ],
     );
@@ -532,7 +548,12 @@ class _Card extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (var i = 0; i < children.length; i++) ...[
-              if (i > 0) Divider(height: 1, thickness: 1, color: c.border),
+              // Inset to the label column: 14 padding + 32 icon + 12 gap.
+              if (i > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 58),
+                  child: Divider(height: 1, thickness: 1, color: c.border),
+                ),
               children[i],
             ],
           ],
@@ -547,6 +568,7 @@ class _Row extends StatelessWidget {
     required this.icon,
     required this.label,
     this.note,
+    this.noteAction,
     this.trailing,
     this.onTap,
     this.onLongPress,
@@ -557,6 +579,9 @@ class _Row extends StatelessWidget {
   final IconData icon;
   final String label;
   final String? note;
+
+  /// Optional inline link under the note.
+  final Widget? noteAction;
   final Widget? trailing;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -614,11 +639,48 @@ class _Row extends StatelessWidget {
                             color: c.inkMuted,
                           ),
                         ),
+                      ?noteAction,
                     ],
                   ),
                 ),
                 if (trailing != null) ...[const SizedBox(width: 12), trailing!],
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Small saffron text link with a 48dp hit height.
+class _InlineLink extends StatelessWidget {
+  const _InlineLink({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Pressable(
+      onTap: onTap,
+      scale: 0.96,
+      semanticLabel: label,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: KText.caption.copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: dark ? c.primary : KAccent.saffronText,
             ),
           ),
         ),

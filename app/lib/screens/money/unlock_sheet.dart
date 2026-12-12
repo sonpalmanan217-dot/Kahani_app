@@ -67,6 +67,8 @@ class _UnlockRoute extends PopupRoute<bool> {
   @override
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
     final s = S.of(context);
+    final top = MediaQuery.paddingOf(context).top;
+    final seriesTitle = AppNav.seriesOf(context, episode)?.titleFor(s.lang) ?? '';
     final fade = CurvedAnimation(parent: animation, curve: KMotion.easeOut, reverseCurve: Curves.easeIn);
     final slide = CurvedAnimation(parent: animation, curve: KMotion.overshoot, reverseCurve: Curves.easeInCubic);
     Widget sheet = KBottomSheet(
@@ -98,11 +100,30 @@ class _UnlockRoute extends PopupRoute<bool> {
                     const ColoredBox(color: Colors.black),
                     KImage(poster, seed: episode.seriesId),
                     const ColoredBox(color: Color(0x8C000000)), // rgba(0,0,0,.55)
+                    // Static top scrim so the header reads on bright art.
                     Positioned(
-                      top: MediaQuery.paddingOf(context).top + 12,
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: top + 160,
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0xB3000000), Color(0x00000000)],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: top + 12,
                       left: KSpace.s5,
                       right: KSpace.s5,
-                      child: _LockHeader(text: s.episodeLine(episode.episodeNumber, episode.titleFor(s.lang))),
+                      child: _LockHeader(
+                        series: seriesTitle,
+                        text: s.episodeLine(episode.episodeNumber, episode.titleFor(s.lang)),
+                      ),
                     ),
                   ],
                 ),
@@ -117,8 +138,9 @@ class _UnlockRoute extends PopupRoute<bool> {
 }
 
 class _LockHeader extends StatelessWidget {
-  const _LockHeader({required this.text});
+  const _LockHeader({required this.series, required this.text});
 
+  final String series;
   final String text;
 
   @override
@@ -134,12 +156,27 @@ class _LockHeader extends StatelessWidget {
           child: Icon(Icons.lock_outline_rounded, size: 28, color: KahaniColors.light.gold),
         ),
         const SizedBox(height: 10),
+        if (series.isNotEmpty) ...[
+          Text(
+            series.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: KText.label.copyWith(letterSpacing: 0.6, color: const Color(0xCCFFFFFF)),
+          ),
+          const SizedBox(height: 2),
+        ],
         Text(
           text,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
-          style: KText.caption.copyWith(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+          style: KText.caption.copyWith(
+            fontSize: 15,
+            height: 21 / 15,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
         ),
       ],
     );
@@ -267,7 +304,8 @@ class _UnlockSheetState extends State<UnlockSheet> {
     final adReady = _adPlayable(ads) && _ad != _AdState.retrying;
     final monthly = premium.plan(PlanPeriod.monthly);
     final yearly = premium.plan(PlanPeriod.yearly);
-    final price = monthly?.price ?? yearly?.monthlyEquivalent ?? s.pricePlaceholder;
+    // No store price (demo, web, offline): show a chevron rather than "₹—/mo".
+    final price = monthly?.price ?? yearly?.monthlyEquivalent;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 36),
@@ -300,7 +338,7 @@ class _UnlockSheetState extends State<UnlockSheet> {
             _PremiumOption(
               title: s.getPremium,
               subtitle: s.allEpisodesNoAds,
-              price: s.perMonth(price),
+              price: price == null ? null : s.perMonth(price),
               busy: _openingPremium,
               onTap: _getPremium,
             ),
@@ -334,9 +372,15 @@ class _UnlockSheetState extends State<UnlockSheet> {
             child: Pressable(
               onTap: () => _close(false),
               semanticLabel: s.notNow,
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Text(s.notNow, style: KText.bodyStrong.copyWith(fontSize: 14, color: c.inkMuted)),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48, minWidth: 120),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Center(
+                    widthFactor: 1,
+                    child: Text(s.notNow, style: KText.bodyStrong.copyWith(fontSize: 14, color: c.inkMuted)),
+                  ),
+                ),
               ),
             ),
           ),
@@ -385,16 +429,14 @@ class _AdOption extends StatelessWidget {
           ),
           child: Row(
             children: [
-              AnimatedOpacity(
+              AnimatedContainer(
                 duration: KMotion.base,
-                opacity: ready ? 1 : 0.45,
-                child: Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(12)),
-                  alignment: Alignment.center,
-                  child: Icon(Icons.smart_display_outlined, size: 24, color: c.onPrimary),
-                ),
+                curve: KMotion.easeOut,
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: ready ? c.primary : c.border, borderRadius: BorderRadius.circular(12)),
+                alignment: Alignment.center,
+                child: Icon(Icons.smart_display_outlined, size: 24, color: ready ? c.onPrimary : c.inkMuted),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -417,6 +459,7 @@ class _AdOption extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
+              if (!ready) ...[Icon(Icons.refresh_rounded, size: 18, color: accent), const SizedBox(width: 4)],
               Text(
                 trailing,
                 style: KText.caption.copyWith(fontWeight: FontWeight.w700, color: accent),
@@ -441,7 +484,9 @@ class _PremiumOption extends StatelessWidget {
 
   final String title;
   final String subtitle;
-  final String price;
+
+  /// Null when the store has no price: a gold chevron stands in.
+  final String? price;
   final bool busy;
   final VoidCallback onTap;
 
@@ -451,7 +496,7 @@ class _PremiumOption extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Pressable(
       onTap: busy ? null : onTap,
-      semanticLabel: '$title. $subtitle. $price',
+      semanticLabel: price == null ? '$title. $subtitle' : '$title. $subtitle. $price',
       child: _Pulse(
         active: busy,
         child: Container(
@@ -491,19 +536,22 @@ class _PremiumOption extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              Flexible(
-                flex: 0,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 110),
-                  child: Text(
-                    price,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w700, color: c.gold),
+              if (price == null)
+                Icon(Icons.chevron_right_rounded, size: 22, color: c.gold)
+              else
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 110),
+                    child: Text(
+                      price!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: KText.caption.copyWith(fontWeight: FontWeight.w700, color: c.gold),
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),

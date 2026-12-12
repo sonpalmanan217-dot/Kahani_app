@@ -141,7 +141,7 @@ void main() {
     await goToTab(tester, AppTab.myList);
     expect(find.byType(MyListScreen), findsOneWidget);
     expect(find.text(s.tabSaved), findsOneWidget);
-    expect(find.text('The Last Train'), findsOneWidget);
+    expect(find.text('The Last Local'), findsOneWidget);
 
     await tester.tap(find.text(s.tabDownloads));
     await advance(tester);
