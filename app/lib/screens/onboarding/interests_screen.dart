@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -13,10 +12,12 @@ import '../../state/user_prefs.dart';
 import '../insta/reel_code.dart';
 import 'onboarding_widgets.dart';
 
-/// 03 Interests (design `Interests`), step 1 of 2. A 3-column grid of genre
-/// art tiles; pick at least [_minPicks] to continue (→ Login), or Skip
-/// (finishes setup straight to Home). "Came from Instagram?" opens the part
-/// for a reel code instead.
+/// 03 Interests (Jump Cut, follows the theme: paper by default), step 1 of
+/// 2. A 3-column grid of genre art tiles with art-tinted shadows; pick at
+/// least [_minPicks] to continue (→ Login), or Skip (finishes setup straight
+/// to Home). "Came from Instagram?" opens the part for a reel code instead:
+/// it sits right under the title so a viewer arriving from a reel sees it in
+/// the first frame on every phone.
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key});
 
@@ -58,7 +59,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
   }
 
   void _toggle(String id) {
-    HapticFeedback.selectionClick();
+    KHaptics.selection();
     setState(() => _picked.contains(id) ? _picked.remove(id) : _picked.add(id));
   }
 
@@ -98,7 +99,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
     final top = MediaQuery.paddingOf(context).top;
 
     return OnboardingPage(
-      designTop: canPop ? 52 : math.max(24, top + 8),
+      designTop: canPop ? 52 : math.max(20, top + 4),
       designBottom: 36,
       gap: 20,
       stickyFooter: true,
@@ -110,17 +111,19 @@ class _InterestsScreenState extends State<InterestsScreen> {
       children: [
         if (canPop)
           OnboardingTopBar(onBack: () => Navigator.of(context).maybePop(), actionLabel: s.skip, onAction: _skip),
-        RiseIn(
+        StaggerIn(
+          index: 0,
+          onceKey: 'interests-head',
           child: StepHeader(
             step: 1,
             total: 2,
             title: s.interestsTitle,
             subtitle: s.interestsSub,
-            // Skip shares the step label's line instead of an empty top-bar row.
+            // Skip shares the kicker's line instead of an empty top-bar row.
             trailing: canPop ? null : OnboardingTextAction(label: s.skip, onTap: _skip),
           ),
         ),
-        const RiseIn(delay: Duration(milliseconds: 60), child: ReelCodePrompt()),
+        const StaggerIn(index: 1, onceKey: 'interests-head', child: ReelCodePrompt()),
         _Grid(topics: topics, picked: _picked, onToggle: _toggle),
       ],
     );
@@ -134,6 +137,9 @@ class _Grid extends StatelessWidget {
   final List<String> picked;
   final ValueChanged<String> onToggle;
 
+  static const _cols = 3;
+  static const _gap = 12.0;
+
   @override
   Widget build(BuildContext context) {
     // 4:5 poster tiles (min 132 high); grows a little with large text so
@@ -141,22 +147,27 @@ class _Grid extends StatelessWidget {
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.3);
     return LayoutBuilder(
       builder: (context, box) {
-        const gap = 10.0;
-        final w = (box.maxWidth - gap * 2) / 3;
+        final w = (box.maxWidth - _gap * (_cols - 1)) / _cols;
         final tileHeight = math.max(132.0, w * 1.25) + (scale - 1) * 40;
+        final cacheW = KImage.cacheWidthFor(context, w);
         return Wrap(
-          spacing: gap,
-          runSpacing: gap,
+          spacing: _gap,
+          runSpacing: _gap,
+          // Tiles cast soft shadows below them: room for the last row's.
+          clipBehavior: Clip.none,
           children: [
             for (var i = 0; i < topics.length; i++)
               SizedBox(
                 width: w,
                 height: tileHeight,
-                child: RiseIn(
-                  delay: Duration(milliseconds: 80 + i * 40),
-                  offset: 16,
+                child: StaggerIn(
+                  index: i ~/ _cols + i % _cols,
+                  onceKey: 'interests',
+                  step: const Duration(milliseconds: 35),
+                  duration: const Duration(milliseconds: 320),
                   child: _Tile(
                     topic: topics[i],
+                    cacheWidth: cacheW,
                     selected: picked.contains(topics[i].id),
                     onTap: () => onToggle(topics[i].id),
                   ),
@@ -170,102 +181,105 @@ class _Grid extends StatelessWidget {
 }
 
 class _Tile extends StatelessWidget {
-  const _Tile({required this.topic, required this.selected, required this.onTap});
+  const _Tile({required this.topic, required this.cacheWidth, required this.selected, required this.onTap});
 
   final _Topic topic;
+  final int cacheWidth;
   final bool selected;
   final VoidCallback onTap;
+
+  static const _radius = 20.0;
+  static const _ring = 3.0;
+  static const _inner = 2.0;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    const radius = KRadius.md;
-    const ring = 3.0;
-    const inner = 2.0;
+    final reduce = context.reduceMotion;
+    const radius = BorderRadius.all(Radius.circular(_radius));
+    // Select: 360 ms zoom that stays; deselect settles back in 160 ms.
+    final zoomDur = selected ? const Duration(milliseconds: 360) : KMotion.micro;
     return Semantics(
       selected: selected,
       button: true,
       label: topic.primary,
       excludeSemantics: true,
-      // Selected tiles keep their size (labels stay on one baseline);
-      // Pressable's press scale is the touch response.
       child: Pressable(
         onTap: onTap,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(radius),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              KImage(topic.art, seed: topic.id, cacheWidth: 360),
-              // Soft gradient scrim behind the label (cheap, no blur).
-              const Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 72,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0xA6000000)],
-                    ),
-                  ),
+        // The grid calls KHaptics.selection itself.
+        haptic: false,
+        scale: KMotion.cardPressScale,
+        child: ArtShadow(
+          source: topic.art,
+          borderRadius: radius,
+          depth: 0.6,
+          child: ClipRRect(
+            borderRadius: radius,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Unselected tiles are never dimmed: the art zooms in on select.
+                AnimatedScale(
+                  scale: selected && !reduce ? 1.08 : 1,
+                  duration: zoomDur,
+                  curve: KMotion.emphasized,
+                  child: KImage(topic.art, seed: topic.id, cacheWidth: cacheWidth),
                 ),
-              ),
-              Positioned(
-                left: 10,
-                right: 8,
-                bottom: 10,
-                // Long names ("Motivation") shrink slightly on narrow phones
-                // instead of being cut off.
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    topic.primary,
-                    maxLines: 1,
-                    style: KText.bodyStrong.copyWith(
-                      fontSize: 15,
-                      height: 20 / 15,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
+                // Soft caption scrim (one gradient draw, no blur).
+                const Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 76,
+                  child: DecoratedBox(decoration: BoxDecoration(gradient: KScrim.bottom)),
                 ),
-              ),
-              // Saffron ring drawn inside the tile, with a thin page-colour
-              // gap between ring and art. Never spills onto neighbours.
-              IgnorePointer(
-                child: AnimatedContainer(
-                  duration: KMotion.base,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(radius),
-                    border: Border.all(color: selected ? c.primary : Colors.transparent, width: ring),
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                left: ring,
-                top: ring,
-                right: ring,
-                bottom: ring,
-                child: IgnorePointer(
+                Positioned(left: 10, right: 10, bottom: 10, child: _TileLabel(text: topic.primary)),
+                // Saffron ring inside the tile with a thin paper gap between
+                // ring and art. Never spills onto neighbours.
+                IgnorePointer(
                   child: AnimatedContainer(
-                    duration: KMotion.base,
+                    duration: KMotion.micro,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(radius - ring),
-                      border: Border.all(color: selected ? c.bg : Colors.transparent, width: inner),
+                      borderRadius: radius,
+                      border: Border.all(color: selected ? c.primary : Colors.transparent, width: _ring),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 10,
-                top: 10,
-                child: _CheckBadge(visible: selected, color: c.primary, onColor: c.onPrimary),
-              ),
-            ],
+                Positioned.fill(
+                  left: _ring,
+                  top: _ring,
+                  right: _ring,
+                  bottom: _ring,
+                  child: IgnorePointer(
+                    child: AnimatedContainer(
+                      duration: KMotion.micro,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(_radius - _ring),
+                        border: Border.all(color: selected ? c.bg : Colors.transparent, width: _inner),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 10,
+                  top: 10,
+                  child: PopIn(
+                    visible: selected,
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        color: c.primary,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: c.bg, width: 1.5),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(Icons.check_rounded, size: 15, color: c.onPrimary),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -273,31 +287,48 @@ class _Tile extends StatelessWidget {
   }
 }
 
-/// Saffron check that pops in (0 → 1.25 → 1, 300 ms).
-class _CheckBadge extends StatelessWidget {
-  const _CheckBadge({required this.visible, required this.color, required this.onColor});
-  final bool visible;
-  final Color color;
-  final Color onColor;
+/// Genre name on the art: up to 2 lines. A single word wider than the tile
+/// ("Motivation" on a 320 dp phone at large text) shrinks to fit instead of
+/// breaking mid-word. Devanagari gets taller lines (no clipped matras).
+class _TileLabel extends StatelessWidget {
+  const _TileLabel({required this.text});
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    final reduce = context.reduceMotion;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(end: visible ? 1 : 0),
-      duration: visible ? KMotion.like : KMotion.fast,
-      curve: visible && !reduce ? const Cubic(0.3, 1.6, 0.5, 1) : Curves.easeOut,
-      builder: (_, t, child) {
-        if (t <= 0) return const SizedBox.shrink();
-        return reduce ? Opacity(opacity: t.clamp(0.0, 1.0), child: child) : Transform.scale(scale: t, child: child);
-      },
-      child: Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        alignment: Alignment.center,
-        child: Icon(Icons.check_rounded, size: 16, color: onColor),
+    final style = KText.forText(
+      KText.bodyStrong.copyWith(
+        fontSize: 15,
+        height: 20 / 15,
+        color: Colors.white,
+        shadows: const [Shadow(color: Color(0x66000000), blurRadius: 6, offset: Offset(0, 1))],
       ),
+      text,
+    );
+    final base = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
+    return LayoutBuilder(
+      builder: (context, box) {
+        var widest = 0.0;
+        for (final word in text.split(RegExp(r'\s+'))) {
+          if (word.isEmpty) continue;
+          final tp = TextPainter(
+            text: TextSpan(text: word, style: style),
+            textScaler: base,
+            textDirection: TextDirection.ltr,
+            maxLines: 1,
+          )..layout();
+          widest = math.max(widest, tp.width);
+          tp.dispose();
+        }
+        final fit = widest > box.maxWidth && widest > 0 ? box.maxWidth / widest : 1.0;
+        return Text(
+          text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textScaler: TextScaler.linear(base.scale(1) * fit * 0.99),
+          style: style,
+        );
+      },
     );
   }
 }
