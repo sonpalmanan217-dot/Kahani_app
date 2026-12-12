@@ -13,10 +13,14 @@ import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../services/auth_service.dart';
+import '../../state/catalog.dart';
+import '../../state/user_prefs.dart';
 import 'onboarding_widgets.dart';
 
-/// 04 Login (design `Login`): optional sign-in (step 2 of 2 during
-/// onboarding); "Later" skips.
+/// 04 Login (Jump Cut, follows the theme: paper by default): optional
+/// sign-in (step 2 of 2 during onboarding); "Later" skips. A fan of three
+/// story posters (the viewer's picks first) melts into the page above the
+/// title; on success a check pops over the tapped button before we move on.
 ///
 /// * Default ([AppConfig.phoneLogin] false): "Continue with Apple" (iPhone
 ///   only, placed first: App Store guideline 4.8) and "Continue with Google".
@@ -58,12 +62,18 @@ enum _Step { phone, code }
 
 const _resendSeconds = 30;
 
-class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStateMixin {
+/// The check that pops over the tapped sign-in button shows this long
+/// before the screen moves on.
+const _successHold = Duration(milliseconds: 300);
+
+class _LoginScreenState extends State<LoginScreen> {
   final _phone = TextEditingController();
   final _code = TextEditingController();
   final _phoneFocus = FocusNode();
   final _codeFocus = FocusNode();
-  late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+
+  /// Bumped on every error: [ShakeX] shakes the field / code row.
+  int _shakeTick = 0;
   late final TapGestureRecognizer _termsTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.termsUrl);
   late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.privacyUrl);
 
@@ -77,6 +87,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   /// Google/Apple sign-in in progress (that button shows busy, all disabled).
   SocialProvider? _socialBusy;
   String? _socialError;
+
+  /// Google/Apple sign-in succeeded: its button wears the check until we leave.
+  SocialProvider? _socialDone;
 
   @override
   void initState() {
@@ -99,7 +112,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     _code.dispose();
     _phoneFocus.dispose();
     _codeFocus.dispose();
-    _shake.dispose();
     _termsTap.dispose();
     _privacyTap.dispose();
     super.dispose();
@@ -218,7 +230,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     if (!mounted) return;
     switch (r) {
       case OtpVerifyResult.ok:
-        HapticFeedback.mediumImpact();
+        KHaptics.medium();
         setState(() => _busy = false);
         _leave(true);
       case OtpVerifyResult.wrongCode:
@@ -238,7 +250,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   Future<void> _social(SocialProvider provider) async {
-    if (_socialBusy != null || _busy) return;
+    if (_socialBusy != null || _busy || _socialDone != null) return;
     final s = S.of(context);
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
@@ -249,6 +261,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     if (!mounted) return;
     setState(() {
       _socialBusy = null;
+      if (r == SocialSignInResult.ok) _socialDone = provider;
       _socialError = switch (r) {
         SocialSignInResult.ok || SocialSignInResult.cancelled => null,
         SocialSignInResult.unavailable => s.signInUnavailable,
@@ -256,17 +269,20 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       };
     });
     if (r == SocialSignInResult.ok) {
-      HapticFeedback.mediumImpact();
-      _leave(true);
+      // The check pops over the button, then we move on.
+      KHaptics.medium();
+      Future<void>.delayed(_successHold, () {
+        if (mounted) _leave(true);
+      });
     } else if (_socialError != null) {
-      HapticFeedback.heavyImpact();
+      KHaptics.medium();
     }
   }
 
   /// Error feedback: a short horizontal shake (haptic only with reduce motion).
   void _nudge() {
-    HapticFeedback.heavyImpact();
-    if (!context.reduceMotion) _shake.forward(from: 0);
+    KHaptics.medium();
+    setState(() => _shakeTick++);
   }
 
   // ---------------------------------------------------------------- UI
@@ -294,6 +310,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       apple: apple,
       google: google,
       busy: _socialBusy,
+      done: _socialDone,
       locked: _busy,
       error: _socialError,
       demoNote: isDemo && (apple || google)
@@ -314,7 +331,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             codeLength: codeLength,
             error: _error,
             busy: _busy,
-            shake: _shake,
+            shakeTick: _shakeTick,
             onSend: _sendCode,
             social: social,
           )
@@ -329,7 +346,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             error: _error,
             busy: _busy,
             resendLeft: _resendLeft,
-            shake: _shake,
+            shakeTick: _shakeTick,
             onChanged: (v) {
               if (_error != null) setState(() => _error = null);
               if (v.length == codeLength) _verify();
@@ -373,12 +390,19 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         behavior: HitTestBehavior.translucent,
         onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
         child: OnboardingPage(
-          designTop: 52,
           designBottom: 32,
           gap: 22,
           footer: terms,
+          wash: false,
+          hero: _LoginHero(
+            topBar: OnboardingTopBar(
+              onBack: _back,
+              actionLabel: s.later,
+              // A sign-in that just succeeded counts, even mid-check.
+              onAction: () => _leave(_socialDone != null),
+            ),
+          ),
           children: [
-            OnboardingTopBar(onBack: _back, actionLabel: s.later, onAction: () => _leave(false)),
             AnimatedSwitcher(
               duration: KMotion.base,
               switchInCurve: KMotion.easeOut,
@@ -405,6 +429,224 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 }
 
+// ---------------------------------------------------------------- poster fan
+
+/// Top of the Login page: the back / "Later" bar over a fan of three story
+/// posters (the viewer's picks first) whose lower part melts into the page.
+/// With no posters (catalog still empty) or the keyboard up it is just the
+/// bar.
+class _LoginHero extends StatelessWidget {
+  const _LoginHero({required this.topBar});
+
+  final Widget topBar;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final pad = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final interests = context.select<UserPrefs, List<String>>((p) => p.interests);
+    // Rebuild when the catalog's series change.
+    context.select<Catalog, Object>((cat) => cat.series);
+    final ordered = context.read<Catalog>().forYou(interests);
+    final posters = [
+      for (final x in ordered)
+        if (x.poster.isNotEmpty) x.poster,
+    ].take(3).toList();
+    final barTop = math.max(8.0, pad.top + 4);
+    final bar = Padding(padding: EdgeInsets.fromLTRB(20, barTop, 20, 0), child: topBar);
+    // No posters yet, or the keyboard is up (phone / code entry): just the
+    // bar, so the field and its button stay in view.
+    if (posters.isEmpty || MediaQuery.viewInsetsOf(context).bottom > 0) return bar;
+
+    final posterH = (size.height * 0.25).clamp(150.0, 212.0);
+    final posterW = posterH * 120 / 212;
+    final fanTop = barTop + KSize.tapTarget + 4;
+    // Room under the posters for their soft shadows, inside the fade.
+    final heroH = fanTop + posterH + 28;
+    // Clip: poster shadows are paint-only and would leak under the title.
+    return ClipRect(
+      child: SizedBox(
+        height: heroH,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // A warm light behind the fan (static, faded out by the scrim).
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: heroH,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment(0, (fanTop + posterH * 0.45) / heroH * 2 - 1),
+                      radius: 0.75,
+                      colors: [
+                        c.ember.withValues(alpha: c.isLight ? 0.16 : 0.12),
+                        c.ember.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: fanTop,
+              height: posterH,
+              child: _PosterFan(posters: posters, width: posterW, height: posterH),
+            ),
+            // Posters (and their shadows) melt into the paper.
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: heroH * 0.5,
+              child: IgnorePointer(
+                child: DecoratedBox(decoration: BoxDecoration(gradient: KScrim.fadeTo(c.bg))),
+              ),
+            ),
+            Positioned(left: 0, right: 0, top: 0, child: bar),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Three posters fanned -7° / 0 / +7° around their bottom centres, offset
+/// -64 / 0 / +64 (at 120 dp wide), the first (best match) on top. On first
+/// build they spread out from one stacked card (420 ms, small overshoot).
+/// Reduce motion: already fanned.
+class _PosterFan extends StatefulWidget {
+  const _PosterFan({required this.posters, required this.width, required this.height});
+
+  final List<String> posters;
+  final double width;
+  final double height;
+
+  @override
+  State<_PosterFan> createState() => _PosterFanState();
+}
+
+class _PosterFanState extends State<_PosterFan> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+  late final Animation<double> _t = CurvedAnimation(parent: _c, curve: KMotion.overshoot);
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (context.reduceMotion) {
+      _c.value = 1;
+    } else {
+      // Let the page transition land first.
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        if (mounted) _c.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Widget _poster(String src, int cacheW) => ArtShadow(
+    source: src,
+    borderRadius: const BorderRadius.all(Radius.circular(KRadius.lg)),
+    depth: 0.8,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(KRadius.lg),
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: KImage(src, cacheWidth: cacheW),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.posters;
+    final cacheW = KImage.cacheWidthFor(context, widget.width);
+    final k = widget.width / 120;
+    // Paint order: sides first, the best match on top.
+    final centre = _poster(p[0], cacheW);
+    final left = p.length > 1 ? _poster(p[1], cacheW) : null;
+    final right = p.length > 2 ? _poster(p[2], cacheW) : null;
+    Widget side(Widget child, double dir) => AnimatedBuilder(
+      animation: _t,
+      child: child,
+      builder: (_, child) {
+        final t = _t.value;
+        return Transform.translate(
+          offset: Offset(dir * 64 * k * t, 6 * t),
+          child: Transform.rotate(
+            angle: dir * 7 * math.pi / 180 * t,
+            alignment: Alignment.bottomCenter,
+            child: Transform.scale(scale: 1 - 0.06 * t, alignment: Alignment.bottomCenter, child: child),
+          ),
+        );
+      },
+    );
+    return ExcludeSemantics(
+      child: RepaintBoundary(
+        child: Center(
+          child: SizedBox(
+            width: widget.width,
+            height: widget.height,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [?(left == null ? null : side(left, -1)), ?(right == null ? null : side(right, 1)), centre],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 52 dp saffron disc with a check, popped over the button that signed in.
+class _SuccessCheck extends StatelessWidget {
+  const _SuccessCheck();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return PopIn(
+      duration: const Duration(milliseconds: 240),
+      child: Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          color: c.primary,
+          shape: BoxShape.circle,
+          border: Border.all(color: c.bg, width: 2),
+          boxShadow: c.isLight
+              ? [
+                  BoxShadow(
+                    color: c.primary.withValues(alpha: 0.5),
+                    blurRadius: 18,
+                    spreadRadius: -8,
+                    offset: const Offset(0, 8),
+                  ),
+                ]
+              : null,
+        ),
+        alignment: Alignment.center,
+        child: Icon(Icons.check_rounded, size: 30, color: c.onPrimary),
+      ),
+    );
+  }
+}
+
 // ---------------------------------------------------------------- phone step
 
 class _PhoneStep extends StatelessWidget {
@@ -416,7 +658,7 @@ class _PhoneStep extends StatelessWidget {
     required this.codeLength,
     required this.error,
     required this.busy,
-    required this.shake,
+    required this.shakeTick,
     required this.onSend,
     required this.social,
   });
@@ -427,7 +669,7 @@ class _PhoneStep extends StatelessWidget {
   final int codeLength;
   final String? error;
   final bool busy;
-  final Animation<double> shake;
+  final int shakeTick;
   final VoidCallback onSend;
   final Widget social;
 
@@ -435,11 +677,15 @@ class _PhoneStep extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final borderColor = error != null ? c.danger : (focus.hasFocus ? c.primary : c.border);
+    final borderColor = error != null
+        ? c.danger
+        : (focus.hasFocus ? c.primary : (c.isLight ? c.border.withValues(alpha: 0) : c.border));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        RiseIn(
+        StaggerIn(
+          index: 0,
+          onceKey: 'login-head',
           child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.loginSub),
         ),
         const SizedBox(height: 22),
@@ -448,18 +694,19 @@ class _PhoneStep extends StatelessWidget {
           style: KText.bodyStrong.copyWith(fontSize: 14, height: 21 / 14, color: c.ink),
         ),
         const SizedBox(height: 8),
-        _Shake(
-          animation: shake,
+        ShakeX(
+          trigger: shakeTick,
           child: GestureDetector(
             onTap: focus.requestFocus,
             child: AnimatedContainer(
-              duration: KMotion.base,
-              constraints: const BoxConstraints(minHeight: KSize.buttonHeight + 3),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              duration: KMotion.micro,
+              constraints: const BoxConstraints(minHeight: KSize.ctaHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 18),
               decoration: BoxDecoration(
-                color: c.bg,
-                borderRadius: BorderRadius.circular(KRadius.md),
+                color: c.isLight ? c.surfaceRaised : c.surface,
+                borderRadius: BorderRadius.circular(KRadius.xl),
                 border: Border.all(color: borderColor, width: 1.5),
+                boxShadow: c.cardShadow,
               ),
               child: Row(
                 children: [
@@ -544,17 +791,35 @@ class _SocialStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
+    const step = Duration(milliseconds: 50);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        RiseIn(
+        StaggerIn(
+          index: 0,
+          onceKey: 'login-head',
           child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.socialLoginSub),
         ),
-        const SizedBox(height: 22),
-        _Benefit(icon: Icons.bookmark_rounded, text: s.loginBenefitList),
-        _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
-        _Benefit(icon: Icons.lock_rounded, text: s.loginBenefitPrivate),
-        const SizedBox(height: 26),
+        const SizedBox(height: 18),
+        StaggerIn(
+          index: 1,
+          step: step,
+          onceKey: 'login-benefits',
+          child: _Benefit(icon: Icons.bookmark_rounded, text: s.loginBenefitList),
+        ),
+        StaggerIn(
+          index: 2,
+          step: step,
+          onceKey: 'login-benefits',
+          child: _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
+        ),
+        StaggerIn(
+          index: 3,
+          step: step,
+          onceKey: 'login-benefits',
+          child: _Benefit(icon: Icons.lock_rounded, text: s.loginBenefitPrivate),
+        ),
+        const SizedBox(height: 24),
         buttons,
       ],
     );
@@ -576,16 +841,19 @@ class _Benefit extends StatelessWidget {
           Container(
             width: 36,
             height: 36,
-            decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
-            child: Icon(icon, size: 19, color: c.ink),
+            decoration: BoxDecoration(
+              color: c.isLight ? c.primarySoft : c.surface,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, size: 19, color: c.primary),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 14),
           Expanded(
             child: Text(
               text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: KText.body.copyWith(color: c.ink),
+              style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), text),
             ),
           ),
         ],
@@ -600,6 +868,7 @@ class _SocialButtons extends StatelessWidget {
     required this.apple,
     required this.google,
     required this.busy,
+    required this.done,
     required this.locked,
     required this.error,
     required this.demoNote,
@@ -610,6 +879,9 @@ class _SocialButtons extends StatelessWidget {
   final bool google;
   final SocialProvider? busy;
 
+  /// Signed in with this one: a check pops over it.
+  final SocialProvider? done;
+
   /// Another action (phone code) is running.
   final bool locked;
   final String? error;
@@ -619,27 +891,45 @@ class _SocialButtons extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final idle = busy == null && !locked;
+    final idle = busy == null && done == null && !locked;
+    // While one provider works (or just succeeded), the others step back.
+    Widget wrap(SocialProvider p, Widget button) {
+      final active = busy ?? done;
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          AnimatedOpacity(duration: KMotion.base, opacity: active != null && active != p ? 0.4 : 1, child: button),
+          if (done == p) const IgnorePointer(child: _SuccessCheck()),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (apple) ...[
-          SignInButton(
-            key: const ValueKey('sign-in-apple'),
-            brand: SignInBrand.apple,
-            label: s.continueWithApple,
-            busy: busy == SocialProvider.apple,
-            onTap: idle ? () => onTap(SocialProvider.apple) : null,
+          wrap(
+            SocialProvider.apple,
+            SignInButton(
+              key: const ValueKey('sign-in-apple'),
+              brand: SignInBrand.apple,
+              label: s.continueWithApple,
+              busy: busy == SocialProvider.apple,
+              onTap: idle ? () => onTap(SocialProvider.apple) : null,
+            ),
           ),
           const SizedBox(height: 12),
         ],
         if (google)
-          SignInButton(
-            key: const ValueKey('sign-in-google'),
-            brand: SignInBrand.google,
-            label: s.continueWithGoogle,
-            busy: busy == SocialProvider.google,
-            onTap: idle ? () => onTap(SocialProvider.google) : null,
+          wrap(
+            SocialProvider.google,
+            SignInButton(
+              key: const ValueKey('sign-in-google'),
+              brand: SignInBrand.google,
+              label: s.continueWithGoogle,
+              busy: busy == SocialProvider.google,
+              onTap: idle ? () => onTap(SocialProvider.google) : null,
+            ),
           ),
         if (error != null || demoNote != null) ...[
           const SizedBox(height: 10),
@@ -667,7 +957,7 @@ class _CodeStep extends StatelessWidget {
     required this.error,
     required this.busy,
     required this.resendLeft,
-    required this.shake,
+    required this.shakeTick,
     required this.onChanged,
     required this.onVerify,
     required this.onResend,
@@ -683,7 +973,7 @@ class _CodeStep extends StatelessWidget {
   final String? error;
   final bool busy;
   final int resendLeft;
-  final Animation<double> shake;
+  final int shakeTick;
   final ValueChanged<String> onChanged;
   final VoidCallback onVerify;
   final VoidCallback onResend;
@@ -698,8 +988,8 @@ class _CodeStep extends StatelessWidget {
       children: [
         StepHeader(step: onboarding ? 2 : null, total: 2, title: s.enterCode, subtitle: s.codeSentTo(phone)),
         const SizedBox(height: 22),
-        _Shake(
-          animation: shake,
+        ShakeX(
+          trigger: shakeTick,
           child: _CodeBoxes(
             controller: controller,
             focus: focus,
@@ -769,6 +1059,7 @@ class _CodeBoxes extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = S.of(context);
+    final reduce = context.reduceMotion;
     return LayoutBuilder(
       builder: (context, box) {
         const gap = 10.0;
@@ -791,25 +1082,35 @@ class _CodeBoxes extends StatelessWidget {
                           height: 60,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: i < text.length ? c.surface : c.bg,
-                            borderRadius: BorderRadius.circular(KRadius.md),
+                            color: i < text.length
+                                ? (c.isLight ? c.surfaceRaised : c.surface)
+                                : (c.isLight ? c.surface : c.bg),
+                            borderRadius: BorderRadius.circular(KRadius.poster),
                             border: Border.all(
                               width: 1.5,
                               color: error
                                   ? c.danger
-                                  : (focus.hasFocus && i == math.min(text.length, length - 1) ? c.primary : c.border),
+                                  : (focus.hasFocus && i == math.min(text.length, length - 1)
+                                        ? c.primary
+                                        : (c.isLight ? c.border.withValues(alpha: 0) : c.border)),
                             ),
+                            boxShadow: i < text.length ? c.cardShadow : null,
                           ),
-                          child: AnimatedSwitcher(
-                            duration: KMotion.fast,
-                            transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
-                            child: Text(
-                              i < text.length ? text[i] : '',
-                              key: ValueKey('$i-${i < text.length ? text[i] : ''}'),
-                              textScaler: TextScaler.noScaling,
-                              style: KText.title.copyWith(fontSize: 24, height: 1, color: c.ink),
-                            ),
-                          ),
+                          // Each digit lands with a small pop (1.12 → 1, 120 ms).
+                          child: i < text.length
+                              ? TweenAnimationBuilder<double>(
+                                  key: ValueKey('$i-${text[i]}'),
+                                  tween: Tween(begin: reduce ? 1 : 1.12, end: 1),
+                                  duration: const Duration(milliseconds: 120),
+                                  curve: Curves.easeOut,
+                                  builder: (_, v, child) => Transform.scale(scale: v, child: child),
+                                  child: Text(
+                                    text[i],
+                                    textScaler: TextScaler.noScaling,
+                                    style: KText.title.copyWith(fontSize: 24, height: 1, color: c.ink),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
                         ),
                       ],
                     ],
@@ -907,24 +1208,6 @@ class _TextLink extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
-
-/// Horizontal error shake: decaying sine, 8 px peak.
-class _Shake extends StatelessWidget {
-  const _Shake({required this.animation, required this.child});
-  final Animation<double> animation;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: animation,
-    child: child,
-    builder: (_, child) {
-      final t = animation.value;
-      final dx = (t == 0 || t == 1) ? 0.0 : math.sin(t * math.pi * 6) * 8 * (1 - t);
-      return Transform.translate(offset: Offset(dx, 0), child: child);
-    },
   );
 }
 
