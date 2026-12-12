@@ -19,6 +19,7 @@ import '../../services/video_pool.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
+import '../player/video_chrome.dart';
 
 part 'shorts_pages.dart';
 
@@ -306,7 +307,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
 // ---------------------------------------------------------------- header
 
-/// "Shorts" + search, over a 30 % black band (design: 110 px incl. status bar).
+/// "Shorts" + search, over a soft top gradient (no hard band edge).
 class _ShortsHeader extends StatelessWidget {
   const _ShortsHeader();
 
@@ -319,8 +320,14 @@ class _ShortsHeader extends StatelessWidget {
       right: 0,
       top: 0,
       child: Container(
-        height: top + 66,
-        color: const Color(0x4D000000),
+        height: top + 96,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x80000000), Color(0x00000000)],
+          ),
+        ),
         padding: EdgeInsets.fromLTRB(KSpace.gutter, top + 8, KSpace.gutter, 0),
         alignment: Alignment.topCenter,
         child: Row(
@@ -357,7 +364,7 @@ class _ShortsSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     // Dark tokens so the grey shimmer reads on black in either app theme.
     return Theme(
-      data: Theme.of(context).copyWith(extensions: const [KahaniColors.video]),
+      data: Theme.of(context).copyWith(brightness: Brightness.dark, extensions: const [KahaniColors.video]),
       child: const Shimmer(
         child: Stack(
           fit: StackFit.expand,
