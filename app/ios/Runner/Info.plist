@@ -150,8 +150,10 @@
 	<!-- The share sheet offers Save Image / Save Video for posters and clips. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save Kahani posters and clips to your Photos.</string>
-	<!-- Asked by AdService right after the consent (UMP) form, before ads load. -->
+	<!-- Tracking question is OFF (AppConfig.askIosTracking = false). To turn it
+	     back on, set that to true and uncomment these two lines:
 	<key>NSUserTrackingUsageDescription</key>
 	<string>This lets us show you more relevant ads. Kahani stays free thanks to ads.</string>
+	-->
 </dict>
 </plist>

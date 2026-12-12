@@ -173,7 +173,7 @@ you schedule ahead (including "NEW EP DAILY" series).
 5. [ ] App ids (with `~`): Android → `app/android/gradle.properties` `ADMOB_APP_ID=…`; iOS → `app/ios/Flutter/AdMob.xcconfig`.
    Release builds refuse Google's test ids on purpose (Android release fails without `ADMOB_APP_ID`; the app turns ads off while unit ids are still test ids).
 6. [ ] Unit ids (with `/`) → `app/config/prod.json` (`ADMOB_*_ANDROID` / `_IOS`).
-7. [ ] **Privacy & messaging**: create the GDPR consent message and the IDFA (iOS) message, publish them.
+7. [ ] **Privacy & messaging**: create and publish the GDPR consent message (EEA/UK only). Do **not** create the IDFA (iOS) explainer message: the iPhone tracking question is OFF (`AppConfig.askIosTracking` in `app/lib/config.dart`; to turn it on, flip that and uncomment `NSUserTrackingUsageDescription` in `app/ios/Runner/Info.plist`, then add the IDFA message here).
 8. [ ] Publish `app-ads.txt` on the website you list in the stores (AdMob › Apps › app-ads.txt shows the line).
 9. [ ] Add your own phones as **test devices** (Settings › Test devices) so you never click your own ads.
 
@@ -247,7 +247,7 @@ python3 package_incoming.py --once    # "no queued job" = working
    flutter build ipa --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
-5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads/tracking, purchases, optional phone), screenshots, review note: "Sign-in is optional; Premium can be tested with the sandbox account …".
+5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional phone), screenshots, review note: "Sign-in is optional; Premium can be tested with the sandbox account …".
 6. [ ] TestFlight with a few real users first.
 7. [ ] Optional universal links: Associated Domains `applinks:yourdomain.com` + host `apple-app-site-association`.
 

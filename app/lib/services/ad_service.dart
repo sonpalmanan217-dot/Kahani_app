@@ -68,10 +68,17 @@ class AdService extends ChangeNotifier {
       return;
     }
     try {
-      await _gatherConsent();
+      // iPhone with the tracking question off (AppConfig.askIosTracking): skip
+      // Google's consent screens (they include the "stay free" tracking
+      // explainer) unless the law requires consent first (EEA/UK viewers).
+      final quietIos = _isIos && !AppConfig.askIosTracking;
+      await _gatherConsent(showForm: !quietIos);
+      if (quietIos && !await ConsentInformation.instance.canRequestAds()) {
+        await _gatherConsent(showForm: true);
+      }
       // iOS: Apple's tracking prompt right after the consent form, before any
       // ad request (no-op if already answered or on Android).
-      await PlatformExtras.requestTracking();
+      if (AppConfig.askIosTracking) await PlatformExtras.requestTracking();
       if (!await ConsentInformation.instance.canRequestAds()) {
         debugPrint('Ads: consent does not allow requesting ads');
         return;
@@ -86,11 +93,17 @@ class AdService extends ChangeNotifier {
     }
   }
 
-  Future<void> _gatherConsent() {
+  static bool get _isIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  Future<void> _gatherConsent({bool showForm = true}) {
     final done = Completer<void>();
     ConsentInformation.instance.requestConsentInfoUpdate(
       ConsentRequestParameters(),
       () async {
+        if (!showForm) {
+          if (!done.isCompleted) done.complete();
+          return;
+        }
         try {
           await ConsentForm.loadAndShowConsentFormIfRequired((FormError? error) {
             if (error != null) debugPrint('Consent form: ${error.message}');

@@ -57,6 +57,16 @@ class AppConfig {
   static const otpLength = int.fromEnvironment('OTP_LENGTH', defaultValue: 6);
   static const demoOtpCode = '1234';
 
+  // ---- iPhone ad tracking question (Apple "Allow / Ask App Not to Track"). ----
+  /// OFF: Kahani never shows Apple's tracking question or Google's "Our app
+  /// wants to stay free" explainer on iPhone; ads still show, just not
+  /// personalised (they usually earn less).
+  /// To turn it back ON: set the default below to `true` (or build with
+  /// `--dart-define=ASK_IOS_TRACKING=true`) AND restore the
+  /// `NSUserTrackingUsageDescription` lines in ios/Runner/Info.plist (they are
+  /// kept there, commented out). Apple rejects apps that ask without that text.
+  static const askIosTracking = bool.fromEnvironment('ASK_IOS_TRACKING', defaultValue: false);
+
   // ---- Subscriptions (RevenueCat). ----
   /// Premium can be switched off entirely (ads-only build) with
   /// --dart-define=PREMIUM_ENABLED=false. Premium-only episodes then become
