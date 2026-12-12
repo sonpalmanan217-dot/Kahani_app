@@ -183,8 +183,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final s = S.of(context);
     final c = context.colors;
     final top = MediaQuery.paddingOf(context).top;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final pageBg = dark ? c.bg : c.surface;
+    final dark = !c.isLight;
 
     final reselect = context.select<ShellController, (AppTab, int)>((sh) => (sh.tab, sh.reselectCount));
     if (reselect.$1 == AppTab.profile && reselect.$2 != _lastReselect && _scroll.hasClients) {
@@ -204,7 +203,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final prefs = context.read<UserPrefs>();
 
     return ColoredBox(
-      color: pageBg,
+      color: c.bg,
       // Tablets / foldables: a centred phone-width column.
       child: KContentWidth(
         child: ListView(
@@ -212,13 +211,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
           padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, KSpace.s6),
           children: [
             _Header(auth: auth),
+            const SizedBox(height: 20),
+            const _StreakCard(),
             if (premium.isPremium || premium.available) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               _PremiumCard(isPremium: premium.isPremium),
             ],
-            const SizedBox(height: 14),
-            const _StreakCard(),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _Card(
               children: [
                 // Hidden until reminders are really sent (no push yet).
@@ -258,7 +257,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _Card(
               children: [
                 _Row(
@@ -272,7 +271,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _Card(
               children: [
                 if (_privacyRequired)
@@ -298,20 +297,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     iconColor: c.danger,
                     label: s.deleteAccount,
                     trailing: _deleting
-                        ? SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
+                        ? const SizedBox(
+                            width: 40,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.all(Radius.circular(2)),
+                              child: EmberSweep(height: 3),
+                            ),
                           )
                         : null,
                     onTap: _deleting ? null : _deleteAccount,
                   ),
               ],
             ),
-            const SizedBox(height: KSpace.s5),
+            const SizedBox(height: KSpace.s6),
             Text(
               s.version(AppConfig.appVersion),
               textAlign: TextAlign.center,
-              style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+              style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
             ),
           ],
         ),
@@ -349,6 +351,7 @@ class _Header extends StatelessWidget {
     };
     final account = email ?? auth.maskedPhone ?? (provider == null ? '' : s.signedInWith(provider));
     final initial = signedIn && name.isNotEmpty ? name.characters.first.toUpperCase() : null;
+    final sub = signedIn ? account : s.signInToSave;
 
     return Row(
       children: [
@@ -356,20 +359,17 @@ class _Header extends StatelessWidget {
           width: 56,
           height: 56,
           alignment: Alignment.center,
-          // (Light page is c.surface, so the guest disc is c.bg to stay visible.)
           // Guests get a quiet neutral disc so "Sign in" is the one saffron accent.
           decoration: BoxDecoration(
-            color: initial != null ? c.primary : (Theme.of(context).brightness == Brightness.dark ? c.border : c.bg),
+            color: initial != null ? c.primary : c.surface,
             shape: BoxShape.circle,
+            border: initial != null ? null : Border.all(color: c.border),
           ),
           child: initial != null
-              ? Text(
-                  initial,
-                  style: KText.title.copyWith(fontSize: 22, fontWeight: FontWeight.w700, color: c.onPrimary),
-                )
+              ? Text(initial, style: KText.forText(KText.title.copyWith(color: c.onPrimary), initial))
               : Icon(Icons.person_rounded, size: 30, color: c.inkMuted),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -379,14 +379,15 @@ class _Header extends StatelessWidget {
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: KText.title.copyWith(fontSize: 18, height: 26 / 18, fontWeight: FontWeight.w700, color: c.ink),
+                style: KText.forText(KText.title.copyWith(fontWeight: FontWeight.w700, color: c.ink), name),
               ),
-              Text(
-                signedIn ? account : s.signInToSave,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-              ),
+              if (sub.isNotEmpty)
+                Text(
+                  sub,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.forText(KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted), sub),
+                ),
             ],
           ),
         ),
@@ -413,6 +414,8 @@ class _Header extends StatelessWidget {
 
 // ------------------------------------------------------------------ premium
 
+/// Stage-black card with a gold border in both themes: crown tile, "Go
+/// Premium" and a gold "Try free" pill with a few sheens.
 class _PremiumCard extends StatelessWidget {
   const _PremiumCard({required this.isPremium});
 
@@ -422,49 +425,50 @@ class _PremiumCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     const onCard = Colors.white;
+    final title = isPremium ? s.premiumActive : s.goPremium;
+    final sub = isPremium ? s.youArePremium : s.goPremiumSub;
     return Pressable(
       onTap: isPremium ? null : () => AppNav.openPremium(context),
-      scale: 0.97,
+      scale: KMotion.cardPressScale,
       semanticLabel: isPremium ? s.premiumActive : s.goPremium,
       child: Container(
-        padding: const EdgeInsets.all(14),
+        constraints: const BoxConstraints(minHeight: 80),
+        padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
         decoration: BoxDecoration(
-          color: const Color(0xFF111113),
-          borderRadius: BorderRadius.circular(16),
-          border: dark ? Border.all(color: c.gold.withValues(alpha: 0.35)) : null,
+          color: KAccent.stageBlack,
+          borderRadius: BorderRadius.circular(KRadius.lg),
+          border: Border.all(color: c.gold, width: 1.5),
+          boxShadow: c.isLight ? KShadows.gold : null,
         ),
         child: Row(
           children: [
             Container(
-              width: 40,
-              height: 40,
+              width: 48,
+              height: 48,
               alignment: Alignment.center,
-              decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(12)),
-              child: CrownIcon(size: 20, color: c.onGold),
+              decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(14)),
+              child: CrownIcon(size: 26, color: c.onGold),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    isPremium ? s.premiumActive : s.goPremium,
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(color: onCard),
+                    style: KText.forText(KText.bodyStrong.copyWith(color: onCard), title),
                   ),
                   Text(
-                    isPremium ? s.youArePremium : s.goPremiumSub,
+                    sub,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(
-                      fontSize: 12,
-                      height: 17 / 12,
-                      fontWeight: FontWeight.w400,
-                      color: onCard.withValues(alpha: 0.8),
+                    style: KText.forText(
+                      KText.caption.copyWith(fontWeight: FontWeight.w400, color: onCard.withValues(alpha: 0.72)),
+                      sub,
                     ),
                   ),
                 ],
@@ -472,15 +476,26 @@ class _PremiumCard extends StatelessWidget {
             ),
             if (!isPremium) ...[
               const SizedBox(width: 12),
-              Container(
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(KRadius.full)),
-                child: Text(
-                  s.tryFree,
-                  maxLines: 1,
-                  style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: c.onGold),
+              Sheen(
+                borderRadius: const BorderRadius.all(Radius.circular(KRadius.full)),
+                maxRuns: 3,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: KAccent.goldOnBlack,
+                    borderRadius: BorderRadius.circular(KRadius.full),
+                  ),
+                  child: Text(
+                    s.tryFree,
+                    maxLines: 1,
+                    textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
+                    style: KText.forText(
+                      KText.caption.copyWith(fontWeight: FontWeight.w700, color: c.onGold),
+                      s.tryFree,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -493,60 +508,127 @@ class _PremiumCard extends StatelessWidget {
 
 // ------------------------------------------------------------------ streak
 
-class _StreakCard extends StatelessWidget {
+/// The streak hero: a flame beside the big Rozha count, the streak line,
+/// the best streak and the next flame goal, then the week as seven lamps.
+class _StreakCard extends StatefulWidget {
   const _StreakCard();
+
+  @override
+  State<_StreakCard> createState() => _StreakCardState();
+}
+
+class _StreakCardState extends State<_StreakCard> {
+  int _taps = 0;
+
+  static const _goals = [3, 7, 14, 30];
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final (current, best, week, today) = context.select<UserPrefs, (int, int, String, int)>((p) {
       final st = p.streak;
       return (st.current, st.best, st.week.map((b) => b ? '1' : '0').join(), st.todayIndex);
     });
     final initials = s.weekdayInitials;
+    final lit = current > 0;
+    final goal = _goals.where((g) => g > current).firstOrNull;
+    final title = lit ? s.streakTitle(current) : s.streakStart;
+    final litToday = today >= 0 && today < week.length && week[today] == '1';
+    final aside = lit && goal != null ? s.daysToFlame(goal - current, goal) : (litToday ? s.streakLitToday : null);
 
+    final flame = Pressable(
+      onTap: () {
+        KHaptics.light();
+        setState(() => _taps++);
+      },
+      haptic: false,
+      scale: 0.92,
+      semanticLabel: title,
+      child: SizedBox(
+        width: 56,
+        height: 64,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            if (lit) const KEmberGlow(size: 64, opacity: 0.7),
+            StreakFlame(size: 48, lit: lit, flickerTrigger: _taps),
+          ],
+        ),
+      ),
+    );
+
+    var lampIndex = 0;
     return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: dark ? c.surface : c.bg, borderRadius: BorderRadius.circular(16)),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _cardColor(c),
+        borderRadius: BorderRadius.circular(KRadius.xl),
+        border: c.isLight ? null : Border.all(color: c.border),
+        boxShadow: c.cardShadow,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  current > 0 ? s.streakTitle(current) : s.streakStart,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: KText.bodyStrong.copyWith(color: c.ink),
+              flame,
+              Semantics(
+                label: s.streakTitle(current),
+                excludeSemantics: true,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 36),
+                  child: OdometerText('$current', style: KText.numeral.copyWith(color: lit ? c.ink : c.inkMuted)),
                 ),
               ),
-              if (best > 0) ...[
-                const SizedBox(width: 8),
-                Text(
-                  s.bestStreak(best),
-                  style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.forText(KText.heading.copyWith(color: c.ink), title),
+                    ),
+                    if (best > 0)
+                      Text(
+                        s.bestStreak(best),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.forText(KText.caption.copyWith(color: c.inkMuted), s.bestStreak(best)),
+                      ),
+                    if (aside != null)
+                      Text(
+                        aside,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.forText(
+                          KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
+                          aside,
+                        ),
+                      ),
+                  ],
                 ),
-              ],
+              ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               for (var i = 0; i < 7; i++)
                 _Day(
                   label: i < initials.length ? initials[i] : '',
+                  // Lit lamps fill in sequence on first build (50 ms apart).
+                  delay: week[i] == '1' ? Duration(milliseconds: 50 * lampIndex++) : Duration.zero,
                   state: week[i] == '1'
                       ? _DayState.watched
                       : i == today
                       ? _DayState.today
-                      : i < today
-                      ? _DayState.missed
-                      : _DayState.future,
+                      : _DayState.other,
                 ),
             ],
           ),
@@ -556,32 +638,34 @@ class _StreakCard extends StatelessWidget {
   }
 }
 
-enum _DayState { watched, today, missed, future }
+enum _DayState { watched, today, other }
 
+/// A 32 dp lamp: watched = primary disc + flame; today (not yet) = dashed
+/// primary ring; other days = a hairline ring.
 class _Day extends StatelessWidget {
-  const _Day({required this.label, required this.state});
+  const _Day({required this.label, required this.state, required this.delay});
 
   final String label;
   final _DayState state;
+  final Duration delay;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final Widget dot = switch (state) {
-      _DayState.watched => DecoratedBox(
-        decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
-      ),
-      _DayState.today => CustomPaint(painter: _DashedCircle(color: c.primary)),
-      _DayState.missed => DecoratedBox(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: c.border, width: 2),
+      _DayState.watched => PopIn(
+        delay: delay,
+        child: Container(
+          decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
+          alignment: Alignment.center,
+          child: Icon(Icons.local_fire_department_rounded, size: 16, color: c.onPrimary),
         ),
       ),
-      _DayState.future => DecoratedBox(
+      _DayState.today => CustomPaint(painter: _DashedCircle(color: c.primary)),
+      _DayState.other => DecoratedBox(
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? c.border : c.surface,
           shape: BoxShape.circle,
+          border: Border.all(color: c.border, width: 1.5),
         ),
       ),
     };
@@ -595,7 +679,15 @@ class _Day extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             label,
-            style: KText.label.copyWith(fontWeight: FontWeight.w400, letterSpacing: 0, color: c.inkMuted),
+            textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
+            style: KText.forText(
+              KText.caption.copyWith(
+                fontWeight: state == _DayState.today ? FontWeight.w700 : FontWeight.w500,
+                color: state == _DayState.today ? c.ink : c.inkMuted,
+              ),
+              label,
+              minHeight: 1.45,
+            ),
           ),
         ],
       ),
@@ -610,7 +702,7 @@ class _DashedCircle extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const stroke = 2.0;
+    const stroke = 1.5;
     final r = size.shortestSide / 2 - stroke / 2;
     final center = size.center(Offset.zero);
     final paint = Paint()
@@ -618,7 +710,7 @@ class _DashedCircle extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = stroke
       ..strokeCap = StrokeCap.butt;
-    const dashes = 10;
+    const dashes = 12;
     const sweep = 2 * math.pi / dashes;
     final rect = Rect.fromCircle(center: center, radius: r);
     for (var i = 0; i < dashes; i++) {
@@ -632,6 +724,11 @@ class _DashedCircle extends CustomPainter {
 
 // ------------------------------------------------------------------ settings rows
 
+/// Still cards: white on paper (with the soft paper shadow), surface on dark.
+Color _cardColor(KahaniColors c) => c.isLight ? c.surfaceRaised : c.surface;
+
+/// A grouped settings card: radius 20; white with a soft shadow on paper,
+/// surface with a hairline on dark.
 class _Card extends StatelessWidget {
   const _Card({required this.children});
 
@@ -640,24 +737,31 @@ class _Card extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: ColoredBox(
-        color: dark ? c.surface : c.bg,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < children.length; i++) ...[
-              // Inset to the label column: 14 padding + 32 icon + 12 gap.
-              if (i > 0)
-                Padding(
-                  padding: const EdgeInsets.only(left: 58),
-                  child: Divider(height: 1, thickness: 1, color: c.border),
-                ),
-              children[i],
+    final radius = BorderRadius.circular(KRadius.lg);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: c.cardShadow,
+        border: c.isLight ? null : Border.all(color: c.border),
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: ColoredBox(
+          color: _cardColor(c),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                // Inset to the label column: 16 padding + 40 tile + 14 gap.
+                if (i > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 70),
+                    child: Divider(height: 1, thickness: 1, color: c.border),
+                  ),
+                children[i],
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -692,7 +796,6 @@ class _Row extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     // A row with an inline link is taller: pin the icon and trailing control
     // to the title line (like every other row) instead of the block centre.
     final top = noteAction != null;
@@ -702,29 +805,29 @@ class _Row extends StatelessWidget {
       scale: 0.98,
       semanticLabel: label,
       child: ColoredBox(
-        color: dark ? c.surface : c.bg,
+        color: _cardColor(c),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 52),
+          constraints: const BoxConstraints(minHeight: 64),
           child: Padding(
-            padding: EdgeInsets.fromLTRB(14, top ? 10 : 6, 14, top ? 0 : 6),
+            padding: EdgeInsets.fromLTRB(16, top ? 12 : 10, 16, top ? 0 : 10),
             child: Row(
               crossAxisAlignment: top ? CrossAxisAlignment.start : CrossAxisAlignment.center,
               children: [
                 Container(
-                  width: 32,
-                  height: 32,
+                  width: 40,
+                  height: 40,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: iconBg ?? (dark ? c.border : c.surface),
-                    borderRadius: BorderRadius.circular(10),
+                    color: iconBg ?? (c.isLight ? c.surface : c.surfaceRaised),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(icon, size: 18, color: iconColor ?? c.ink),
+                  child: Icon(icon, size: 20, color: iconColor ?? c.ink),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Padding(
-                    // Centres the 20-high title line on the 32 icon.
-                    padding: EdgeInsets.only(top: top ? 6 : 0),
+                    // Centres the 22-high title line on the 40 tile.
+                    padding: EdgeInsets.only(top: top ? 9 : 0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
@@ -733,18 +836,16 @@ class _Row extends StatelessWidget {
                           label,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.ink),
+                          style: KText.forText(KText.body.copyWith(fontWeight: FontWeight.w500, color: c.ink), label),
                         ),
                         if (note != null && note!.isNotEmpty)
                           Text(
                             note!,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: KText.caption.copyWith(
-                              fontSize: 12,
-                              height: 17 / 12,
-                              fontWeight: FontWeight.w400,
-                              color: c.inkMuted,
+                            style: KText.forText(
+                              KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                              note!,
                             ),
                           ),
                         ?noteAction,
@@ -755,7 +856,7 @@ class _Row extends StatelessWidget {
                 if (trailing != null) ...[
                   const SizedBox(width: 12),
                   Padding(
-                    padding: EdgeInsets.only(top: top ? 2 : 0),
+                    padding: EdgeInsets.only(top: top ? 8 : 0),
                     child: trailing,
                   ),
                 ],
@@ -778,7 +879,6 @@ class _InlineLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Pressable(
       onTap: onTap,
       scale: 0.96,
@@ -792,11 +892,7 @@ class _InlineLink extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: KText.caption.copyWith(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: dark ? c.primary : KAccent.saffronText,
-            ),
+            style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
           ),
         ),
       ),

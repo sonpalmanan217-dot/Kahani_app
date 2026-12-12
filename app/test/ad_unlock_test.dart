@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kahani/screens/money/unlock_sheet.dart';
 import 'package:kahani/app/routes.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/screens/home/home_screen.dart';
@@ -53,10 +54,14 @@ void main() {
     expect(find.text('Unlock the next 3 parts for free'), findsOneWidget);
 
     await tester.tap(find.text('Unlock the next 3 parts for free'));
-    await advance(tester, const Duration(seconds: 2));
+    // Seal Break: the sheet itself celebrates ("3 parts unlocked"), no toast.
+    // (The debug fake ad takes 600 ms; the number shows 600 ms into the reveal.)
+    await advance(tester, const Duration(milliseconds: 1350));
+    expect(find.text('parts unlocked'), findsOneWidget);
+    await advance(tester, const Duration(milliseconds: 1000));
     expect(access.unlockedByAd, containsAll(['last-train-04', 'last-train-05', 'last-train-06']));
     expect(access.unlockedByAd.contains('last-train-08'), isFalse);
-    expect(find.text('Unlocked the next 3 parts! Enjoy.'), findsOneWidget);
+    expect(find.byType(UnlockSheet), findsNothing);
     for (final id in ['last-train-05', 'last-train-06', 'last-train-07']) {
       expect(access.canPlay(catalog.episodeById(id)!), isTrue, reason: id);
     }

@@ -1,10 +1,13 @@
-// Screen 11 — Premium paywall (design `Premium`).
+// Screen 11 — Premium paywall (design `Premium`, Jump Cut light edition).
 //
-// Poster collage on near-black, gold accents, perks, yearly/monthly plan
-// radio (prices from the store via RevenueCat; placeholders otherwise),
-// 7-day trial CTA, restore, Terms & Privacy and the auto-renew disclosure.
-// Pops with `true` when the viewer is Premium.
+// Real series posters in a tilted collage melt into the paper page; gold
+// appears only here. Perks, yearly/monthly plan cards (prices from the store
+// via RevenueCat; in demo mode the AppConfig.demoPrices constant), a gold
+// CTA with the price and how to cancel right under it, restore, Terms &
+// Privacy and the auto-renew disclosure. Pops with `true` when the viewer is
+// Premium (after the crowning on a purchase).
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +19,7 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../services/analytics.dart';
 import '../../services/premium_service.dart';
+import '../../state/catalog.dart';
 
 class PremiumScreen extends StatefulWidget {
   const PremiumScreen({super.key});
@@ -24,12 +28,22 @@ class PremiumScreen extends StatefulWidget {
   State<PremiumScreen> createState() => _PremiumScreenState();
 }
 
-class _PremiumScreenState extends State<PremiumScreen> {
+class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProviderStateMixin {
   PlanPeriod _selected = PlanPeriod.yearly;
   bool _loadingPrices = false;
   bool _buying = false;
   bool _restoring = false;
   String? _error;
+
+  /// Premium crowning (§7.9): the crown drops onto the CTA, gold flecks
+  /// burst, the label becomes "You're Premium now", then the screen pops.
+  late final AnimationController _crown = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+  bool _crowned = false;
+  bool _burst = false;
+  final _crownKey = GlobalKey();
 
   @override
   void initState() {
@@ -39,6 +53,17 @@ class _PremiumScreenState extends State<PremiumScreen> {
     if (premium.available && !premium.isDemo && premium.plans.every((p) => p.package == null)) {
       _refreshPrices();
     }
+    _crown
+      ..addListener(_onCrownTick)
+      ..addStatusListener((st) {
+        if (st == AnimationStatus.completed) _finish();
+      });
+  }
+
+  @override
+  void dispose() {
+    _crown.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshPrices() async {
@@ -51,6 +76,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
   }
 
   void _finish({String? toast}) {
+    if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     Navigator.of(context).pop(context.read<PremiumService>().isPremium);
     if (toast != null) {
@@ -60,8 +86,17 @@ class _PremiumScreenState extends State<PremiumScreen> {
     }
   }
 
+  /// Gold flecks when the crown lands on the CTA (300 ms in).
+  void _onCrownTick() {
+    if (_burst || _crown.value < 300 / 1400) return;
+    _burst = true;
+    final box = _crownKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    KBurst.show(context, globalPosition: box.localToGlobal(box.size.center(Offset.zero)), kind: BurstKind.gold);
+  }
+
   Future<void> _buy(PremiumPlan plan) async {
-    if (_buying || _restoring) return;
+    if (_buying || _restoring || _crowned) return;
     final s = S.of(context);
     final premium = context.read<PremiumService>();
     setState(() {
@@ -74,8 +109,10 @@ class _PremiumScreenState extends State<PremiumScreen> {
     switch (outcome) {
       case PurchaseOutcome.success:
         Analytics.I.premiumPurchase(plan.period.name);
-        unawaited(HapticFeedback.mediumImpact());
-        _finish(toast: s.welcomePremium);
+        KHaptics.heavy();
+        setState(() => _crowned = true);
+        _crown.duration = Duration(milliseconds: context.reduceMotion ? 800 : 1400);
+        unawaited(_crown.forward(from: 0));
       case PurchaseOutcome.cancelled:
         break;
       case PurchaseOutcome.failed:
@@ -86,7 +123,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
   }
 
   Future<void> _restore() async {
-    if (_buying || _restoring) return;
+    if (_buying || _restoring || _crowned) return;
     final s = S.of(context);
     setState(() {
       _restoring = true;
@@ -122,249 +159,300 @@ class _PremiumScreenState extends State<PremiumScreen> {
     final storeMissing = !premium.isDemo && plans.every((p) => p.package == null);
     final canBuy =
         premium.available && !premium.isPremium && selected != null && (premium.isDemo || selected.package != null);
-    final busy = _buying || _restoring || premium.busy;
+    final busy = _buying || _restoring || premium.busy || _crowned;
 
-    // No store price (demo, web, offline): show no price rather than "₹—".
+    // Store prices always win. Demo mode (no store) shows the demo prices
+    // (one constant) so the paywall has its real feel; otherwise no price
+    // rather than "₹—".
+    bool demoFor(PremiumPlan p) => premium.isDemo && p.package == null;
+    String? rawPrice(PremiumPlan p) =>
+        p.price ?? (demoFor(p) ? (p.isYearly ? AppConfig.demoPrices.yearly : AppConfig.demoPrices.monthly) : null);
     String priceOf(PremiumPlan p) {
-      final v = p.price;
+      final v = rawPrice(p);
       if (v == null) return '';
       return p.isYearly ? s.perYear(v) : s.perMonth(v);
     }
 
-    final bottom = MediaQuery.paddingOf(context).bottom;
+    String? perMonthOf(PremiumPlan p) {
+      if (!p.isYearly) return null;
+      final v = p.monthlyEquivalent ?? (demoFor(p) ? AppConfig.demoPrices.yearlyPerMonth : null);
+      return v == null ? null : s.perMonthApprox(v);
+    }
+
+    int? saveOf(PremiumPlan p) => p.savePercent ?? (demoFor(p) ? AppConfig.demoPrices.savePercent : null);
 
     // A trial is only promised when the store confirmed it (real package);
-    // placeholder plans never show "free trial".
-    final trialDays = selected?.package != null ? selected!.trialDays : 0;
-    final ctaLabel = premium.isPremium ? s.premiumActive : (trialDays > 0 ? s.startTrial(trialDays) : s.subscribe);
+    // placeholder and demo plans never show "free trial".
+    int trialOf(PremiumPlan? p) => p?.package != null ? p!.trialDays : 0;
+    final trialDays = trialOf(selected);
+    final ctaLabel = premium.isPremium && !_crowned
+        ? s.premiumActive
+        : (trialDays > 0 ? s.startTrial(trialDays) : s.subscribe);
+    final selectedPrice = selected == null ? '' : priceOf(selected);
+    final ctaNote = premium.isPremium || selectedPrice.isEmpty
+        ? null
+        : (trialDays > 0 ? s.thenPrice(selectedPrice) : s.renewsAt(selectedPrice));
+
+    final media = MediaQuery.of(context);
+    final bottom = media.padding.bottom;
+    final collageH = (media.size.height * 0.44).clamp(280.0, 400.0);
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) Navigator.of(context).pop(premium.isPremium);
+          if (!didPop && !_crowned) Navigator.of(context).pop(premium.isPremium);
         },
-        child: Scaffold(
-          backgroundColor: c.bg,
-          // The CTA stays pinned so it never scrolls below the fold.
-          bottomNavigationBar: premium.available
-              ? DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: c.bg,
-                    border: Border(top: BorderSide(color: c.border)),
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(20, 12, 20, 12 + bottom),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _GoldCta(
-                          label: ctaLabel,
-                          busy: _buying || (premium.busy && !_restoring),
-                          onTap: canBuy && !busy ? () => _buy(selected) : null,
-                        ),
-                        if (!premium.isPremium && selected?.price != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            s.thenPrice(priceOf(selected!)),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: KText.caption.copyWith(fontSize: 12, fontWeight: FontWeight.w400, color: c.inkMuted),
+        // Paper grain over the whole page, the pinned CTA included.
+        child: Stack(
+          children: [
+            Scaffold(
+              backgroundColor: c.bg,
+              // The CTA stays pinned so price, trial and how to cancel are all
+              // visible before the tap.
+              bottomNavigationBar: premium.available
+                  ? ColoredBox(
+                      color: c.bg,
+                      child: KContentWidth(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(20, 10, 20, 12 + bottom),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _GoldCta(
+                                label: _crowned ? s.welcomePremium : ctaLabel,
+                                busy: _buying || (premium.busy && !_restoring),
+                                onTap: canBuy && !busy ? () => _buy(selected) : null,
+                                crown: _crowned ? _crown : null,
+                                crownKey: _crownKey,
+                              ),
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 200),
+                                child: ctaNote == null
+                                    ? const SizedBox(width: double.infinity)
+                                    : Padding(
+                                        key: ValueKey(ctaNote),
+                                        padding: const EdgeInsets.only(top: 10),
+                                        child: Text(
+                                          ctaNote,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: KText.forText(
+                                            KText.captionSoft.copyWith(
+                                              fontSize: 13,
+                                              height: 18 / 13,
+                                              color: c.inkMuted,
+                                            ),
+                                            ctaNote,
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                              AnimatedSize(
+                                duration: KMotion.base,
+                                curve: KMotion.easeOut,
+                                child: _error == null
+                                    ? const SizedBox(width: double.infinity)
+                                    : Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: Semantics(
+                                          liveRegion: true,
+                                          child: Text(
+                                            _error!,
+                                            textAlign: TextAlign.center,
+                                            style: KText.caption.copyWith(color: c.danger),
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                            ],
                           ),
-                        ],
-                        AnimatedSize(
-                          duration: KMotion.base,
-                          curve: KMotion.easeOut,
-                          child: _error == null
-                              ? const SizedBox(width: double.infinity)
-                              : Padding(
-                                  padding: const EdgeInsets.only(top: 8),
-                                  child: Text(
-                                    _error!,
-                                    textAlign: TextAlign.center,
-                                    style: KText.caption.copyWith(color: c.danger),
+                        ),
+                      ),
+                    )
+                  : null,
+              body: Stack(
+                children: [
+                  CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Stack(
+                          children: [
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              height: collageH,
+                              child: _Collage(
+                                onClose: () {
+                                  if (!_crowned) Navigator.of(context).pop(premium.isPremium);
+                                },
+                                closeLabel: s.close,
+                              ),
+                            ),
+                            // A soft gold wash behind the plans (static).
+                            Positioned(
+                              top: collageH * 0.89,
+                              left: 0,
+                              right: 0,
+                              height: 420,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: RadialGradient(
+                                      center: const Alignment(0.6, 0),
+                                      radius: 0.75,
+                                      colors: [
+                                        c.gold.withValues(alpha: c.isLight ? 0.22 : 0.08),
+                                        c.gold.withAlpha(0),
+                                      ],
+                                    ),
                                   ),
                                 ),
+                              ),
+                            ),
+                            KContentWidth(
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  20,
+                                  collageH * 0.81,
+                                  20,
+                                  premium.available ? 20 : 28 + bottom,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    _Eyebrow(text: s.kahaniPremium),
+                                    const SizedBox(height: 4),
+                                    Semantics(
+                                      header: true,
+                                      child: KDisplayText(
+                                        premium.isPremium && !_crowned ? s.youArePremium : s.premiumHeadline,
+                                        maxLines: 2,
+                                        style: KText.marquee.copyWith(color: c.ink),
+                                      ),
+                                    ),
+                                    const Align(alignment: AlignmentDirectional.centerStart, child: _Underline()),
+                                    const SizedBox(height: 8),
+                                    for (final (i, perk) in [
+                                      s.perkAllParts,
+                                      s.perkNoAds,
+                                      s.perkExclusive,
+                                      s.perkOffline,
+                                    ].indexed)
+                                      StaggerIn(
+                                        index: i,
+                                        onceKey: 'premium-perk',
+                                        step: const Duration(milliseconds: 50),
+                                        child: _Perk(text: perk),
+                                      ),
+                                    if (premium.available && !premium.isPremium) ...[
+                                      const SizedBox(height: 22),
+                                      for (final p in plans) ...[
+                                        _PlanCard(
+                                          name: p.isYearly ? s.planYearly : s.planMonthly,
+                                          note: p.isYearly
+                                              ? (trialOf(p) > 0 ? s.trialThenYearly(trialOf(p)) : s.billedYearly)
+                                              : s.flexible,
+                                          price: priceOf(p),
+                                          perMonth: perMonthOf(p),
+                                          tab: p.isYearly ? s.bestValueSave(saveOf(p)) : null,
+                                          selected: p.period == selected?.period,
+                                          loading: _loadingPrices && p.price == null,
+                                          onTap: () {
+                                            if (_selected == p.period) return;
+                                            KHaptics.selection();
+                                            setState(() => _selected = p.period);
+                                          },
+                                        ),
+                                        const SizedBox(height: 14),
+                                      ],
+                                      if (storeMissing && !_loadingPrices)
+                                        _InlineNote(
+                                          text: s.pricesUnavailable,
+                                          action: s.retry,
+                                          onAction: _refreshPrices,
+                                        ),
+                                    ],
+                                    if (!premium.available) ...[
+                                      const SizedBox(height: 16),
+                                      _InlineNote(text: s.premiumUnavailable),
+                                    ],
+                                    if (premium.isDemo) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        s.demoPremiumNote,
+                                        textAlign: TextAlign.center,
+                                        style: KText.caption.copyWith(color: c.inkMuted),
+                                      ),
+                                    ],
+                                    if (premium.available)
+                                      Center(
+                                        child: _TextLink(
+                                          label: s.restorePurchases,
+                                          busy: _restoring,
+                                          onTap: busy ? null : _restore,
+                                          strong: true,
+                                        ),
+                                      ),
+                                    Text(
+                                      s.autoRenewNote,
+                                      textAlign: TextAlign.center,
+                                      style: KText.forText(
+                                        KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                                        s.autoRenewNote,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Flexible(
+                                          child: _TextLink(label: s.termsShort, onTap: () => _open(AppConfig.termsUrl)),
+                                        ),
+                                        ExcludeSemantics(child: KStar(size: 8, color: c.inkMuted)),
+                                        Flexible(
+                                          child: _TextLink(
+                                            label: s.privacyShort,
+                                            onTap: () => _open(AppConfig.privacyUrl),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
+                    ],
+                  ),
+                  // The scroll fades into the pinned CTA (no hard edge).
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 24,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [c.bg.withAlpha(0), c.bg],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                )
-              : null,
-          body: CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: _Collage(onClose: () => Navigator.of(context).pop(premium.isPremium), closeLabel: s.close),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(20, 20, 20, premium.available ? 20 : 28 + bottom),
-                sliver: SliverList.list(
-                  children: [
-                    _Eyebrow(text: s.kahaniPremium),
-                    const SizedBox(height: 4),
-                    Text(
-                      premium.isPremium ? s.youArePremium : s.premiumHeadline,
-                      style: KText.display.copyWith(fontSize: 24, height: 32 / 24, color: c.ink),
-                    ),
-                    const SizedBox(height: 14),
-                    for (final perk in [s.perkAllParts, s.perkNoAds, s.perkExclusive, s.perkOffline]) ...[
-                      _Perk(text: perk),
-                      const SizedBox(height: 10),
-                    ],
-                    if (premium.available && !premium.isPremium) ...[
-                      const SizedBox(height: 4),
-                      for (final p in plans) ...[
-                        _PlanCard(
-                          name: p.isYearly ? s.planYearly : s.planMonthly,
-                          note: p.isYearly ? s.bestValueSave(p.savePercent) : s.flexible,
-                          price: priceOf(p),
-                          selected: p.period == selected?.period,
-                          loading: _loadingPrices && p.price == null,
-                          onTap: () => setState(() => _selected = p.period),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                      if (storeMissing && !_loadingPrices)
-                        _InlineNote(text: s.pricesUnavailable, action: s.retry, onAction: _refreshPrices),
-                      const SizedBox(height: 4),
-                    ],
-                    if (!premium.available) _InlineNote(text: s.premiumUnavailable),
-                    if (premium.isDemo) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        s.demoPremiumNote,
-                        textAlign: TextAlign.center,
-                        style: KText.caption.copyWith(fontSize: 12, color: c.inkMuted),
-                      ),
-                    ],
-                    if (premium.available) ...[
-                      const SizedBox(height: 6),
-                      Center(
-                        child: _TextLink(
-                          label: s.restorePurchases,
-                          busy: _restoring,
-                          onTap: busy ? null : _restore,
-                          strong: true,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    Text(
-                      s.autoRenewNote,
-                      textAlign: TextAlign.center,
-                      style: KText.caption.copyWith(
-                        fontSize: 11,
-                        height: 16 / 11,
-                        fontWeight: FontWeight.w400,
-                        color: c.inkMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          child: _TextLink(label: s.termsShort, onTap: () => _open(AppConfig.termsUrl)),
-                        ),
-                        Text('·', style: KText.caption.copyWith(color: c.inkMuted)),
-                        Flexible(
-                          child: _TextLink(label: s.privacyShort, onTap: () => _open(AppConfig.privacyUrl)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 250-high near-black header with three tilted posters and a close button.
-class _Collage extends StatelessWidget {
-  const _Collage({required this.onClose, required this.closeLabel});
-
-  final VoidCallback onClose;
-  final String closeLabel;
-
-  static const _left = 'asset:assets/art/ramayan_lanka.webp';
-  static const _right = 'asset:assets/art/motivation_summit.webp';
-  static const _center = 'asset:assets/art/mythology_chariot.webp';
-
-  @override
-  Widget build(BuildContext context) {
-    final top = MediaQuery.paddingOf(context).top;
-    // Design: 250 high including a 44 px status bar.
-    final extra = (top - 44).clamp(0.0, 40.0);
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    Widget poster(String src, double w, double h, double r, {List<BoxShadow>? shadow}) => Container(
-      width: w,
-      height: h,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(r), boxShadow: shadow),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(r),
-        child: KImage(src, cacheWidth: (w * dpr).round()),
-      ),
-    );
-    return SizedBox(
-      height: 250 + extra,
-      child: ColoredBox(
-        color: const Color(0xFF111113),
-        child: Stack(
-          clipBehavior: Clip.hardEdge,
-          children: [
-            Positioned(
-              left: 24,
-              top: 70 + extra,
-              child: Transform.rotate(angle: -0.1396, child: poster(_left, 110, 180, 14)),
-            ),
-            Positioned(
-              right: 24,
-              top: 70 + extra,
-              child: Transform.rotate(angle: 0.1396, child: poster(_right, 110, 180, 14)),
-            ),
-            Positioned(
-              top: 44 + extra,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: poster(
-                  _center,
-                  130,
-                  210,
-                  16,
-                  shadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 24, offset: Offset(0, 8))],
-                ),
+                ],
               ),
             ),
-            Positioned(
-              top: top,
-              right: 8,
-              // 48x48 hit area around the 40 translucent circle (same visual spot).
-              child: Pressable(
-                onTap: onClose,
-                semanticLabel: closeLabel,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Center(
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: const BoxDecoration(color: Color(0x26FFFFFF), shape: BoxShape.circle),
-                      alignment: Alignment.center,
-                      child: const Icon(Icons.close_rounded, size: 22, color: Colors.white),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            const Positioned.fill(child: IgnorePointer(child: KGrain())),
           ],
         ),
       ),
@@ -372,6 +460,178 @@ class _Collage extends StatelessWidget {
   }
 }
 
+/// The living collage: three columns of real series posters, the group
+/// tilted -4°, melting into the page. With ambient motion on, the columns
+/// drift (middle up, outer down) for at most two slow cycles, then hold.
+class _Collage extends StatefulWidget {
+  const _Collage({required this.onClose, required this.closeLabel});
+
+  final VoidCallback onClose;
+  final String closeLabel;
+
+  @override
+  State<_Collage> createState() => _CollageState();
+}
+
+class _CollageState extends State<_Collage> with SingleTickerProviderStateMixin {
+  /// Two 24 s drift cycles on one controller, then it holds at rest.
+  AnimationController? _drift;
+
+  static const _fallback = [
+    'asset:assets/art/ramayan_lanka.webp',
+    'asset:assets/art/mythology_chariot.webp',
+    'asset:assets/art/motivation_summit.webp',
+  ];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_drift != null || !KPerf.ambient(context)) return;
+    _drift = AnimationController(vsync: this, duration: const Duration(seconds: 48))..forward();
+  }
+
+  @override
+  void dispose() {
+    _drift?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final top = MediaQuery.paddingOf(context).top;
+    final posters = [
+      for (final se in context.read<Catalog>().series)
+        if (se.poster.isNotEmpty) se.poster,
+    ];
+    final list = posters.isEmpty ? _fallback : posters;
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
+      children: [
+        RepaintBoundary(
+          child: ClipRect(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final w = box.maxWidth;
+                final groupW = w * 1.13;
+                final colW = (groupW - 16) / 3;
+                final ph = colW * 1.71;
+                final cacheW = KImage.cacheWidthFor(context, colW);
+                // Column start (in poster heights) and drift (dp, + = down).
+                const starts = [-0.544, -0.859, -0.419];
+                const drift = [26.0, -34.0, 20.0];
+                Widget column(int j) {
+                  return Column(
+                    children: [
+                      for (var k = 0; k < 4; k++)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox(
+                              width: colW,
+                              height: ph,
+                              child: KImage(list[(j + k * 3) % list.length], cacheWidth: cacheW),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                }
+
+                final d = _drift;
+                return OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minWidth: groupW,
+                  maxWidth: groupW,
+                  minHeight: 0,
+                  maxHeight: double.infinity,
+                  child: Transform.rotate(
+                    angle: -4 * math.pi / 180,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var j = 0; j < 3; j++) ...[
+                          if (j > 0) const SizedBox(width: 8),
+                          d == null
+                              ? Transform.translate(offset: Offset(0, starts[j] * ph), child: column(j))
+                              : AnimatedBuilder(
+                                  animation: d,
+                                  builder: (context, child) {
+                                    // 0 → 1 → 0, twice, smooth at both ends.
+                                    final wave = (1 - math.cos(d.value * 4 * math.pi)) / 2;
+                                    return Transform.translate(
+                                      offset: Offset(0, starts[j] * ph + drift[j] * wave),
+                                      child: child,
+                                    );
+                                  },
+                                  child: column(j),
+                                ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        // Dark at the very top (status bar, close), then the art melts into
+        // the page. It reaches 2 dp past the posters' clip edge, so the
+        // anti-aliased last pixel row never shows as a hairline.
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: -2,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    const Color(0x660B0A09),
+                    const Color(0x000B0A09),
+                    c.bg.withAlpha(0),
+                    c.bg.withValues(alpha: 0.82),
+                    c.bg,
+                    c.bg,
+                  ],
+                  stops: const [0, 0.22, 0.42, 0.7, 0.93, 1],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: top + 4,
+          right: 12,
+          child: Pressable(
+            onTap: widget.onClose,
+            semanticLabel: widget.closeLabel,
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: const BoxDecoration(color: Color(0x66000000), shape: BoxShape.circle),
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.close_rounded, size: 24, color: Colors.white),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Crown + "KAHANI PREMIUM" (gold text: #8A6100 on paper).
 class _Eyebrow extends StatelessWidget {
   const _Eyebrow({required this.text});
 
@@ -380,29 +640,69 @@ class _Eyebrow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final color = dark ? c.gold : const Color(0xFFC2570D);
     return Row(
       children: [
-        CrownIcon(size: 16, color: c.goldBorder),
+        CrownIcon(size: 16, color: c.goldText),
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            text,
+            text.toUpperCase(),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: KText.label.copyWith(
-              fontSize: 12,
-              height: 16 / 12,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.72,
-              color: color,
+            style: KText.forText(
+              KText.kicker.copyWith(color: c.goldText, letterSpacing: KText.hasDevanagari(text) ? 0 : null),
+              text,
+              minHeight: 1.45,
             ),
           ),
         ),
       ],
     );
   }
+}
+
+/// The hand-drawn saffron underline under the headline.
+class _Underline extends StatelessWidget {
+  const _Underline();
+
+  @override
+  Widget build(BuildContext context) => const ExcludeSemantics(
+    child: CustomPaint(size: Size(132, 12), painter: _UnderlinePainter()),
+  );
+}
+
+class _UnderlinePainter extends CustomPainter {
+  const _UnderlinePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final main = Path()
+      ..moveTo(2, 8.2)
+      ..cubicTo(24, 3.6, 52, 2.4, 78, 4.2)
+      ..cubicTo(104, 6, 118, 7.6, 130, 3.6);
+    canvas.drawPath(
+      main,
+      Paint()
+        ..color = const Color(0xFFF08A3C)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
+    );
+    final thin = Path()
+      ..moveTo(14, 10.2)
+      ..quadraticBezierTo(60, 6.6, 104, 8.4);
+    canvas.drawPath(
+      thin,
+      Paint()
+        ..color = const Color(0xB3F4A23E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_UnderlinePainter old) => false;
 }
 
 class _Perk extends StatelessWidget {
@@ -413,32 +713,43 @@ class _Perk extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Row(
-      children: [
-        Container(
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
-          alignment: Alignment.center,
-          child: Icon(Icons.check_rounded, size: 14, color: c.primary),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            text,
-            style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.ink),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(color: c.goldSoft, shape: BoxShape.circle),
+            alignment: Alignment.center,
+            child: Icon(Icons.check_rounded, size: 15, color: c.goldText),
           ),
-        ),
-      ],
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: KText.forText(KText.body.copyWith(color: c.ink), text),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
+/// A plan: 76 dp (min), radius 24. Selected = goldSoft + 2 dp gold border +
+/// a gold glow on paper; unselected = white with a soft shadow on paper
+/// (surface + hairline on dark). The yearly "Best value" tab slides out from
+/// behind the card's top edge on first view.
 class _PlanCard extends StatelessWidget {
   const _PlanCard({
     required this.name,
     required this.note,
     required this.price,
+    required this.perMonth,
+    required this.tab,
     required this.selected,
     required this.loading,
     required this.onTap,
@@ -447,109 +758,198 @@ class _PlanCard extends StatelessWidget {
   final String name;
   final String note;
   final String price;
+  final String? perMonth;
+  final String? tab;
   final bool selected;
   final bool loading;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final s = S.of(context);
     final c = context.colors;
+    final light = c.isLight;
+    final label = [name, note, if (price.isNotEmpty) price, ?perMonth, ?tab].join('. ');
+    final card = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: KMotion.easeOut,
+      constraints: const BoxConstraints(minHeight: 76),
+      padding: EdgeInsets.fromLTRB(18, tab == null ? 12 : 16, 18, 12),
+      decoration: BoxDecoration(
+        color: selected ? c.goldSoft : (light ? c.surfaceRaised : c.surface),
+        borderRadius: BorderRadius.circular(KRadius.xl),
+        border: selected
+            ? Border.all(color: c.goldBorder, width: 2)
+            : (light ? Border.all(color: Colors.transparent, width: 2) : Border.all(color: c.border)),
+        boxShadow: !light
+            ? null
+            : selected
+            ? const [BoxShadow(color: Color(0xB3C89614), blurRadius: 30, spreadRadius: -20, offset: Offset(0, 18))]
+            : KShadows.soft,
+      ),
+      child: Row(
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            width: 22,
+            height: 22,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: selected ? c.goldBorder : c.border, width: 2),
+            ),
+            child: PopIn(
+              visible: selected,
+              duration: const Duration(milliseconds: 220),
+              child: Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: c.goldBorder, shape: BoxShape.circle),
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.forText(KText.button.copyWith(color: c.ink), name),
+                ),
+                Text(
+                  note,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.forText(KText.caption.copyWith(color: c.inkMuted), note),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          if (loading)
+            const Shimmer(child: Skeleton(width: 84, height: 18, radius: 6))
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    price.isEmpty ? s.priceInStore : price,
+                    maxLines: price.isEmpty ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: price.isEmpty
+                        ? KText.caption.copyWith(color: c.inkMuted)
+                        : KText.forText(
+                            KText.heading.copyWith(
+                              fontSize: 17,
+                              height: 22 / 17,
+                              fontWeight: FontWeight.w700,
+                              color: c.ink,
+                            ),
+                            price,
+                          ),
+                  ),
+                  if (perMonth != null && price.isNotEmpty)
+                    Text(
+                      perMonth!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.forText(KText.caption.copyWith(color: c.inkMuted), perMonth!),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
     return Semantics(
       inMutuallyExclusiveGroup: true,
       checked: selected,
       child: Pressable(
         onTap: onTap,
-        semanticLabel: price.isEmpty ? '$name. $note' : '$name. $note. $price',
-        child: AnimatedContainer(
-          duration: KMotion.base,
-          curve: KMotion.easeOut,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: selected ? c.goldSoft : c.bg,
-            borderRadius: BorderRadius.circular(KRadius.md),
-            border: Border.all(color: selected ? c.goldBorder : c.border, width: 1.5),
-          ),
-          child: Row(
-            children: [
-              AnimatedContainer(
-                duration: KMotion.base,
-                curve: KMotion.easeOut,
-                width: 20,
-                height: 20,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: selected ? c.goldBorder : c.inkMuted, width: selected ? 6 : 1.5),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        haptic: false,
+        scale: KMotion.cardPressScale,
+        semanticLabel: label,
+        child: tab == null
+            ? card
+            : Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Stack(
+                  clipBehavior: Clip.none,
                   children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.bodyStrong.copyWith(color: c.ink),
-                    ),
-                    Text(
-                      note,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.caption.copyWith(
-                        fontSize: 12,
-                        height: 16 / 12,
-                        fontWeight: FontWeight.w400,
-                        color: c.inkMuted,
+                    card,
+                    Positioned(
+                      top: -12,
+                      left: 16,
+                      right: 16,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: _SlideUp(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                            decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(10)),
+                            child: Text(
+                              tab!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
+                              style: KText.forText(
+                                KText.badge.copyWith(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: c.onGold),
+                                tab!,
+                                minHeight: 1.3,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              if (loading) ...[
-                const SizedBox(width: 10),
-                const Shimmer(child: Skeleton(width: 84, height: 18, radius: 6)),
-              ] else if (price.isNotEmpty) ...[
-                const SizedBox(width: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 140),
-                  child: Text(
-                    price,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: KText.bodyStrong.copyWith(fontWeight: FontWeight.w700, color: c.ink),
-                  ),
-                ),
-              ] else ...[
-                // No store price (demo, web, offline): a quiet neutral token
-                // keeps the card balanced instead of an empty right side.
-                const SizedBox(width: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 120),
-                  child: Text(
-                    S.of(context).priceInStore,
-                    maxLines: 2,
-                    textAlign: TextAlign.end,
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w500, color: c.inkMuted),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
       ),
     );
   }
 }
 
-/// Gold 52-high CTA, 16/700 label, no crown (matches the design).
+/// The "Best value" tab rising from behind the card edge (translateY 12 → 0,
+/// 300 ms) on first build. It is clipped at its own bottom, so it looks
+/// tucked under the card while it rises.
+class _SlideUp extends StatelessWidget {
+  const _SlideUp({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.reduceMotion) return child;
+    return ClipRect(
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 1, end: 0),
+        duration: const Duration(milliseconds: 300),
+        curve: KMotion.emphasized,
+        builder: (context, t, child) =>
+            t == 0 ? child! : FractionalTranslation(translation: Offset(0, t * 0.5), child: child),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// The 56 dp gold pill CTA (gold gradient + glow on paper), with up to three
+/// sheens. [crown] runs the crowning: a 40 dp crown drops onto the CTA.
 class _GoldCta extends StatefulWidget {
-  const _GoldCta({required this.label, required this.busy, required this.onTap});
+  const _GoldCta({required this.label, required this.busy, required this.onTap, this.crown, required this.crownKey});
 
   final String label;
   final bool busy;
   final VoidCallback? onTap;
+  final Animation<double>? crown;
+  final GlobalKey crownKey;
 
   @override
   State<_GoldCta> createState() => _GoldCtaState();
@@ -590,27 +990,88 @@ class _GoldCtaState extends State<_GoldCta> with SingleTickerProviderStateMixin 
   Widget build(BuildContext context) {
     final c = context.colors;
     final enabled = widget.onTap != null;
-    return Pressable(
-      onTap: widget.busy ? null : widget.onTap,
-      semanticLabel: widget.label,
-      child: AnimatedOpacity(
-        duration: KMotion.base,
-        opacity: enabled || widget.busy ? 1 : 0.5,
-        child: Container(
-          height: KSize.buttonHeight,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(KRadius.md)),
-          alignment: Alignment.center,
-          child: FadeTransition(
-            opacity: Tween<double>(begin: 1, end: 0.45).animate(_pulse),
-            child: Text(
-              widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: KText.bodyStrong.copyWith(fontSize: 16, fontWeight: FontWeight.w700, color: c.onGold),
-            ),
+    final crowning = widget.crown != null;
+    const radius = BorderRadius.all(Radius.circular(KRadius.full));
+    Widget pill = Container(
+      constraints: const BoxConstraints(minHeight: KSize.ctaHeight),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      decoration: BoxDecoration(
+        color: c.isLight ? null : c.gold,
+        gradient: c.isLight ? KGradients.gold : null,
+        borderRadius: radius,
+        boxShadow: c.isLight && (enabled || crowning) ? KShadows.gold : null,
+      ),
+      foregroundDecoration: const BoxDecoration(
+        borderRadius: radius,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x80FFFFFF), Color(0x00FFFFFF)],
+          stops: [0, 0.08],
+        ),
+      ),
+      alignment: Alignment.center,
+      child: FadeTransition(
+        opacity: Tween<double>(begin: 1, end: 0.45).animate(_pulse),
+        child: AnimatedSwitcher(
+          duration: KMotion.base,
+          child: Text(
+            widget.label,
+            key: ValueKey(widget.label),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: KText.forText(KText.button.copyWith(color: c.onGold), widget.label),
           ),
         ),
+      ),
+    );
+    if (widget.busy) {
+      pill = ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            pill,
+            const Positioned(left: 0, right: 0, bottom: 0, child: EmberSweep(height: 3)),
+          ],
+        ),
+      );
+    }
+    pill = Sheen(borderRadius: radius, maxRuns: 3, child: pill);
+    final crown = widget.crown;
+    return Pressable(
+      onTap: widget.busy || crowning ? null : widget.onTap,
+      strongHaptic: true,
+      scale: KMotion.cardPressScale,
+      semanticLabel: widget.label,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          AnimatedOpacity(duration: KMotion.base, opacity: enabled || widget.busy || crowning ? 1 : 0.5, child: pill),
+          if (crown != null)
+            Positioned(
+              top: -22,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: AnimatedBuilder(
+                  animation: crown,
+                  builder: (context, child) {
+                    // Drops from -40 dp with overshoot over the first 300 ms.
+                    final t = (crown.value * 1400 / 300).clamp(0.0, 1.0);
+                    final y = -40 * (1 - KMotion.overshoot.transform(t));
+                    return Transform.translate(
+                      offset: Offset(0, y),
+                      child: FadeTransition(opacity: AlwaysStoppedAnimation(math.min(1.0, t * 3)), child: child),
+                    );
+                  },
+                  child: ExcludeSemantics(
+                    child: CrownIcon(key: widget.crownKey, size: 40, color: c.goldBorder),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -629,7 +1090,7 @@ class _InlineNote extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.md)),
+      decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.lg)),
       child: Row(
         children: [
           Expanded(
@@ -674,7 +1135,6 @@ class _TextLink extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: KText.caption.copyWith(
-                  fontSize: strong ? 13 : 12,
                   fontWeight: strong ? FontWeight.w600 : FontWeight.w500,
                   color: primary ? c.primary : (strong ? c.ink : c.inkMuted),
                 ),
