@@ -12,22 +12,36 @@ const _shareGreen = KAccent.shareGreen;
 /// One Shorts clip: video (poster until ready), double-tap like, tap to
 /// pause, right rail, series line, title, caption, "Watch full story" CTA.
 class _ClipPage extends StatefulWidget {
-  const _ClipPage({super.key, required this.short, required this.active});
+  const _ClipPage({super.key, required this.short, required this.active, this.warm = false, this.onHealthy});
 
   final Short short;
 
   /// Current page and the screen is visible: play.
   final bool active;
 
+  /// The pool is loading this clip ahead: show its first frame when ready.
+  /// Pages that are neither active nor warm never create a player.
+  final bool warm;
+
+  /// Called once per visit when the clip plays well (first frame + ~2 s):
+  /// the screen then loads the next clip.
+  final VoidCallback? onHealthy;
+
   @override
   State<_ClipPage> createState() => _ClipPageState();
 }
 
 class _ClipPageState extends State<_ClipPage> {
+  late final VideoPool _pool = context.read<VideoPool>();
   VideoPlayerController? _controller;
   bool _failed = false;
   bool _userPaused = false;
   int _token = 0;
+  int _autoRetries = 0;
+  bool _healthy = false;
+
+  /// The video was ready when the page appeared: no fade from the poster.
+  bool _instant = false;
   final _bursts = <_Burst>[];
   int _burstId = 0;
   Offset? _doubleTapAt;
@@ -37,23 +51,60 @@ class _ClipPageState extends State<_ClipPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    // Preloaded: take it now (no async gap, no poster flash).
+    final pre = _pool.peek(_key);
+    if (pre != null && pre.value.isInitialized && !pre.value.hasError) {
+      _attach(pre);
+      _instant = true;
+    }
+    if (widget.active) {
+      _apply();
+    } else if (widget.warm) {
+      unawaited(_attachWhenReady());
+    }
   }
 
   @override
   void didUpdateWidget(covariant _ClipPage old) {
     super.didUpdateWidget(old);
     if (old.short.id != widget.short.id) {
-      _controller = null;
+      // Never leave the old clip playing unseen.
+      final c = _controller;
+      if (c != null && identical(_pool.peek(VideoPool.shortKey(old.short.id)), c) && c.value.isPlaying) {
+        unawaited(c.pause());
+      }
+      _detach();
       _failed = false;
       _userPaused = false;
-      unawaited(_load());
+      _instant = false;
+      _healthy = false;
+      if (widget.active) unawaited(_load());
       return;
     }
+    if (widget.warm && !old.warm && _controller == null) unawaited(_attachWhenReady());
     if (old.active != widget.active) {
       if (!widget.active) _userPaused = false;
+      if (widget.active) _healthy = false;
       _apply();
     }
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    PlaybackWakelock.set(this, false);
+    super.dispose();
+  }
+
+  void _attach(VideoPlayerController c) {
+    if (identical(c, _controller)) return;
+    _controller?.removeListener(_onValue);
+    _controller = c..addListener(_onValue);
+  }
+
+  void _detach() {
+    _controller?.removeListener(_onValue);
+    _controller = null;
   }
 
   /// The controller is still the pool's live one (it may have been evicted
@@ -61,36 +112,79 @@ class _ClipPageState extends State<_ClipPage> {
   bool get _valid {
     final c = _controller;
     if (c == null || !mounted) return false;
-    return identical(context.read<VideoPool>().peek(_key), c) && c.value.isInitialized;
+    return identical(_pool.peek(_key), c) && c.value.isInitialized;
+  }
+
+  /// Warm neighbour: show the first frame once the preload is ready.
+  Future<void> _attachWhenReady() async {
+    final token = _token;
+    final c = await _pool.whenReady(_key);
+    if (!mounted || c == null || token != _token || _controller != null) return;
+    setState(() => _attach(c));
+    _apply();
   }
 
   Future<void> _load() async {
     if (QaScreens.posterOnly) return;
     final token = ++_token;
-    final pool = context.read<VideoPool>();
     try {
-      final c = await pool.short(widget.short);
+      final c = await _pool.short(widget.short);
       if (!mounted || token != _token) return;
       setState(() {
-        _controller = c;
+        _attach(c);
         _failed = false;
       });
       _apply();
+    } on VideoReleased {
+      // Released while loading (fast swipes / tab switch): ask again if
+      // this clip is still the one on screen.
+      if (mounted && token == _token && widget.active) {
+        _controller = null;
+        unawaited(_load());
+      }
     } catch (_) {
       if (mounted && token == _token) setState(() => _failed = true);
+    }
+  }
+
+  /// Errors after the start (network drop, expired token, codec lost):
+  /// drop the player and retry once on its own; then show Retry.
+  void _onValue() {
+    final c = _controller;
+    if (c == null || !mounted) return;
+    final v = c.value;
+    if (v.hasError) {
+      _detach();
+      PlaybackWakelock.set(this, false);
+      if (identical(_pool.peek(_key), c)) _pool.release(_key);
+      if (widget.active && _autoRetries++ < 1) {
+        setState(() {});
+        unawaited(_load());
+      } else {
+        setState(() => _failed = true);
+      }
+      return;
+    }
+    if (!_healthy && widget.active && v.isPlaying && v.position >= const Duration(seconds: 2)) {
+      _healthy = true;
+      _autoRetries = 0;
+      widget.onHealthy?.call();
     }
   }
 
   void _apply() {
     final c = _controller;
     if (!_valid || c == null) {
+      PlaybackWakelock.set(this, false);
       if (widget.active && !_failed) {
-        _controller = null;
+        _detach();
         unawaited(_load());
       }
       return;
     }
-    if (widget.active && !_userPaused) {
+    final play = widget.active && !_userPaused;
+    PlaybackWakelock.set(this, play);
+    if (play) {
       if (!c.value.isPlaying) unawaited(c.play());
     } else if (c.value.isPlaying) {
       unawaited(c.pause());
@@ -104,6 +198,7 @@ class _ClipPageState extends State<_ClipPage> {
   }
 
   void _retry() {
+    _autoRetries = 0;
     setState(() => _failed = false);
     unawaited(_load());
   }
@@ -142,26 +237,44 @@ class _ClipPageState extends State<_ClipPage> {
     final saved = context.select<UserPrefs, bool>((p) => p.inMyList(short.seriesId));
     final c = _valid ? _controller : null;
     final reduce = context.reduceMotion;
+    final top = MediaQuery.paddingOf(context).top;
 
     return LayoutBuilder(
       builder: (context, box) {
         final size = box.biggest;
+        // Tablets / unfolded foldables: the whole clip over a blurred poster.
+        final whole = showWholeVideo(size);
         return Stack(
           fit: StackFit.expand,
           children: [
+            if (whole)
+              VideoBackdrop(
+                child: KImage(short.poster, seed: short.seriesId, placeholderColor: Colors.black, cacheWidth: 360),
+              ),
             // Poster until the first frame, then the looping video.
-            KImage(short.poster, seed: short.seriesId, placeholderColor: Colors.black),
+            KImage(
+              short.poster,
+              seed: short.seriesId,
+              placeholderColor: Colors.black,
+              fit: whole ? BoxFit.contain : BoxFit.cover,
+            ),
             // FLAG_SECURE / capture blur / watermark while this clip is on screen.
             SecureVideoGuard(
               active: widget.active,
-              watermark: c != null && context.read<VideoPool>().watermarkOf(_key),
+              watermark: c != null && _pool.watermarkOf(_key),
               userId: context.select<AuthService?, String?>((a) => a?.userId),
               child: c == null
                   ? const SizedBox.expand()
-                  : AnimatedOpacity(
-                      opacity: c.value.isInitialized ? 1 : 0,
+                  // Poster → first frame without a hard cut (instant when
+                  // the clip was ready before the page appeared).
+                  : TweenAnimationBuilder<double>(
+                      key: ObjectKey(c),
+                      tween: Tween(begin: _instant || reduce ? 1 : 0, end: 1),
                       duration: KMotion.imageFade,
-                      child: RepaintBoundary(child: _VideoCover(controller: c)),
+                      builder: (context, o, child) => o >= 1 ? child! : Opacity(opacity: o, child: child),
+                      child: RepaintBoundary(
+                        child: _VideoCover(controller: c, whole: whole),
+                      ),
                     ),
             ),
 
@@ -226,11 +339,13 @@ class _ClipPageState extends State<_ClipPage> {
                 ),
               ),
 
-            // Right rail.
+            // Right rail: below the header's search button, above the
+            // captions, whatever the phone height and text size.
             Positioned(
               right: 0,
+              top: top + 56,
               bottom: 178,
-              child: Column(
+              child: VideoRail(
                 children: [
                   _RailButton(
                     icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
@@ -240,7 +355,6 @@ class _ClipPageState extends State<_ClipPage> {
                     pop: liked,
                     onTap: () => unawaited(_toggleLike()),
                   ),
-                  const SizedBox(height: railGap),
                   _RailButton(
                     icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
                     label: saved ? s.saved : s.save,
@@ -248,7 +362,6 @@ class _ClipPageState extends State<_ClipPage> {
                     pop: saved,
                     onTap: () => unawaited(_toggleSave(s)),
                   ),
-                  const SizedBox(height: railGap),
                   _RailButton(
                     icon: Icons.ios_share_rounded,
                     background: _shareGreen,
@@ -350,17 +463,19 @@ class _Burst {
   final Offset at;
 }
 
-/// Fills the page with the video, cropped like `object-fit: cover`.
+/// Fills the page with the video, cropped like `object-fit: cover`; on
+/// tablets ([whole]) the whole clip shows (contain).
 class _VideoCover extends StatelessWidget {
-  const _VideoCover({required this.controller});
+  const _VideoCover({required this.controller, this.whole = false});
   final VideoPlayerController controller;
+  final bool whole;
 
   @override
   Widget build(BuildContext context) {
     final v = controller.value.size;
     if (v.width <= 0 || v.height <= 0) return const SizedBox.expand();
     return FittedBox(
-      fit: BoxFit.cover,
+      fit: whole ? BoxFit.contain : BoxFit.cover,
       clipBehavior: Clip.hardEdge,
       child: SizedBox(width: v.width, height: v.height, child: VideoPlayer(controller)),
     );

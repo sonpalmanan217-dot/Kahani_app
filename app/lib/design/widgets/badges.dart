@@ -33,11 +33,14 @@ enum KBadgeTone {
 
 /// Small upper-case label: badges and duration chips. 11/14 semibold.
 class KBadge extends StatelessWidget {
-  const KBadge(this.text, {super.key, this.tone = KBadgeTone.dark, this.icon, this.uppercase = false});
+  const KBadge(this.text, {super.key, this.tone = KBadgeTone.dark, this.icon, this.leading, this.uppercase = false});
 
   final String text;
   final KBadgeTone tone;
   final IconData? icon;
+
+  /// Drawn glyph in place of [icon] (e.g. the crown).
+  final Widget? leading;
 
   /// Upper-cases the text.
   final bool uppercase;
@@ -63,7 +66,13 @@ class KBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[Icon(icon, size: 12, color: fg), const SizedBox(width: 3)],
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: 3),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 12, color: fg),
+            const SizedBox(width: 3),
+          ],
           Flexible(
             child: Text(
               label,
@@ -76,6 +85,22 @@ class KBadge extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Gold badge with a crown for Premium-only (exclusive) series
+/// ("PREMIUM" on cards, "PREMIUM EXCLUSIVE" on the series page).
+class ExclusiveBadge extends StatelessWidget {
+  const ExclusiveBadge(this.text, {super.key});
+
+  /// Already localised, e.g. `S.of(context).premiumBadge`.
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => KBadge(
+    text,
+    tone: KBadgeTone.gold,
+    leading: CrownIcon(size: 12, color: context.colors.onGold),
+  );
 }
 
 /// Filter pill (Home genre row, trending searches). Draws 36 high inside a
@@ -316,39 +341,27 @@ class _CrownPainter extends CustomPainter {
   bool shouldRepaint(_CrownPainter old) => old.color != color;
 }
 
-/// The Kahani mark: saffron arch with a white play triangle.
+/// The Kahani mark: a diya whose flame holds a play button (same art as
+/// the app icon, `assets/brand/diya_mark.png`, 562 x 600).
 class KahaniLogo extends StatelessWidget {
   const KahaniLogo({super.key, this.height = 30, this.color});
   final double height;
+
+  /// Unused: the mark keeps its own saffron-to-gold colours. Kept so older
+  /// call sites still compile.
   final Color? color;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(size: Size(height * 112 / 128, height), painter: _LogoPainter(color ?? KAccent.saffron));
-}
-
-class _LogoPainter extends CustomPainter {
-  _LogoPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size s) {
-    final k = s.width / 112;
-    final arch = Path()
-      ..moveTo(0, 128 * k)
-      ..lineTo(0, 56 * k)
-      ..arcToPoint(Offset(112 * k, 56 * k), radius: Radius.circular(56 * k))
-      ..lineTo(112 * k, 128 * k)
-      ..close();
-    canvas.drawPath(arch, Paint()..color = color);
-    final play = Path()
-      ..moveTo(44 * k, 58 * k)
-      ..lineTo(76 * k, 78 * k)
-      ..lineTo(44 * k, 98 * k)
-      ..close();
-    canvas.drawPath(play, Paint()..color = Colors.white);
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return Image.asset(
+      'assets/brand/diya_mark.png',
+      height: height,
+      width: height * 562 / 600,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
+      cacheHeight: (height * dpr).round(),
+      excludeFromSemantics: true,
+    );
   }
-
-  @override
-  bool shouldRepaint(_LogoPainter old) => old.color != color;
 }

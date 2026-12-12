@@ -10,11 +10,13 @@ import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
+import '../insta/reel_code.dart';
 import 'onboarding_widgets.dart';
 
 /// 03 Interests (design `Interests`), step 1 of 2. A 3-column grid of genre
 /// art tiles; pick at least [_minPicks] to continue (→ Login), or Skip
-/// (finishes setup straight to Home).
+/// (finishes setup straight to Home). "Came from Instagram?" opens the part
+/// for a reel code instead.
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key});
 
@@ -118,6 +120,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
             trailing: canPop ? null : OnboardingTextAction(label: s.skip, onTap: _skip),
           ),
         ),
+        const RiseIn(delay: Duration(milliseconds: 60), child: ReelCodePrompt()),
         _Grid(topics: topics, picked: _picked, onToggle: _toggle),
       ],
     );

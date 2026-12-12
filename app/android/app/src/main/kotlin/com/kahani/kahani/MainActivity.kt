@@ -12,6 +12,8 @@ import io.flutter.plugin.common.MethodChannel
  *  - setSecure(bool): adds/clears FLAG_SECURE while story video is on screen
  *    (Player, Shorts), so screenshots, screen recordings, casting to
  *    non-secure displays and the recents thumbnail show black.
+ *
+ * Channel `kahani/install`: the Play Install Referrer, see InstallReferrer.kt.
  */
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -30,6 +32,12 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "isCaptured" -> result.success(false)
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kahani/install").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "installReferrer" -> InstallReferrer.handle(this, result)
                 else -> result.notImplemented()
             }
         }

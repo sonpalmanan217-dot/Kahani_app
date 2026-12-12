@@ -53,7 +53,10 @@ class FromInstaScreen extends StatelessWidget {
       value: SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent),
       child: Scaffold(
         backgroundColor: c.bg,
-        body: AnimatedSwitcher(duration: KMotion.base, child: body),
+        // Tablets / foldables: a centred phone-width column.
+        body: KContentWidth(
+          child: AnimatedSwitcher(duration: KMotion.base, child: body),
+        ),
       ),
     );
   }
@@ -111,7 +114,7 @@ class _ContentState extends State<_Content> {
     final catalog = context.watch<Catalog>();
     final access = context.watch<AccessController>();
     final prefs = context.read<UserPrefs>();
-    final newViewer = context.select<UserPrefs, bool>((p) => p.history.isEmpty);
+    final newViewer = context.select<UserPrefs, bool>((p) => !p.hasHistory);
     final series = catalog.seriesOf(episode);
     final genre = series == null ? null : catalog.genreOfSeries(series);
     final part = episode.partLabelFor(l);

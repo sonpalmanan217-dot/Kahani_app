@@ -1,11 +1,14 @@
 // admob-ssv: AdMob calls this after a rewarded ad finishes; we verify Google's
-// signature and record ad_unlocks(user, episode). AdMob > app > ad unit > "Server-side
-// verification" callback URL = https://<project>.supabase.co/functions/v1/admob-ssv
+// signature and record ad_unlocks(user, episode) for the episode and the next 'ad'
+// parts of its series (AD_UNLOCK_EPISODES in total, see _shared/ad_unlocks.ts).
+// AdMob > app > ad unit > "Server-side verification" callback URL =
+// https://<project>.supabase.co/functions/v1/admob-ssv
 //
 // Google signs callbacks for EVERY AdMob publisher with the same keys, so a valid
 // signature alone proves nothing about whose ad was watched. We also require the
 // callback's ad_unit to be one of Kahani's own rewarded ad units (ADMOB_AD_UNIT_IDS)
 // and the callback to be recent (ADMOB_SSV_MAX_AGE_SEC, default 6 h).
+import { adUnlockCount, recordAdUnlocks } from "../_shared/ad_unlocks.ts";
 import { json } from "../_shared/cors.ts";
 import { type EnvGet, intEnv } from "../_shared/env.ts";
 import { type Rest, RestError } from "../_shared/rest.ts";
@@ -84,20 +87,21 @@ export function createSsvHandler(deps: SsvDeps): (req: Request) => Promise<Respo
         console.warn("admob-ssv: unusable custom_data");
         return json({ ok: true, ignored: "custom_data" });
       }
-      // Unlock first (idempotent), then remember the transaction. If the unlock fails,
-      // AdMob retries and the retry is NOT treated as a duplicate.
+      // Unlock first, then remember the transaction. If the unlock fails, AdMob retries
+      // and the retry is NOT treated as a duplicate. The batch is taken at the time the
+      // ad was watched (the signed timestamp), so a retry or duplicate delivery unlocks
+      // the same parts, never ones released in between.
+      const watchedAt = new Date(Math.min(ts, now().getTime()));
+      let unlocked: string[] | null;
       try {
-        await rest.insert("ad_unlocks", { user_id: target.userId, episode_id: target.episodeId, source: "ssv" }, {
-          onConflict: "user_id,episode_id",
-          mode: "ignore",
-          returning: false,
-        });
+        unlocked = await recordAdUnlocks(rest, target.userId, target.episodeId, "ssv", adUnlockCount(env), watchedAt);
       } catch (e) {
         if (e instanceof RestError && (e.status === 409 || e.body.includes("23503"))) {
           return json({ ok: true, ignored: "unknown user or episode" });
         }
         throw e;
       }
+      if (!unlocked) return json({ ok: true, ignored: "unknown user or episode" });
       const fresh = await rest.insert("admob_ssv_log", {
         transaction_id: transactionId,
         user_id: target.userId,
@@ -105,7 +109,7 @@ export function createSsvHandler(deps: SsvDeps): (req: Request) => Promise<Respo
         ad_unit: p.get("ad_unit"),
       }, { onConflict: "transaction_id", mode: "ignore" });
       if (fresh.length === 0) return json({ ok: true, duplicate: true });
-      return json({ ok: true, user_id: target.userId, episode_id: target.episodeId });
+      return json({ ok: true, user_id: target.userId, episode_id: target.episodeId, unlocked });
     } catch (e) {
       console.error("admob-ssv error", e instanceof Error ? e.message : e);
       return json({ error: "internal" }, 500);

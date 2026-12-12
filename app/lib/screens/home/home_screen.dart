@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:google_mobile_ads/google_mobile_ads.dart' show AdRequest, AdSize, BannerAd, BannerAdListener;
 import 'package:material_ui/material_ui.dart' hide Thumb;
 import 'package:provider/provider.dart';
@@ -13,6 +15,7 @@ import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
+import '../insta/reel_code.dart';
 
 /// Screen 05 · Home (tab body; the shell draws the tab bar).
 ///
@@ -66,24 +69,30 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final catalog = context.watch<Catalog>();
+    // Only content changes rebuild the page (not the loading flag).
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
+    final ready = context.select<Catalog, bool>((x) => x.isReady);
+    final offline = context.select<Catalog, bool>((x) => x.offline);
     final onHomeTab = context.select<ShellController, bool>((s) => s.tab == AppTab.home);
     _onReselect(context.select<ShellController, int>((s) => s.reselectCount));
+    // New viewers (nothing watched yet) get the reel-code entry under search.
+    final newViewer = context.select<UserPrefs, bool>((p) => !p.hasHistory);
 
-    final ready = catalog.isReady;
     final empty = ready && catalog.series.isEmpty;
     // A genre chip may vanish after a refresh.
     final genreId = (_genreId != null && catalog.byGenre(_genreId!).isNotEmpty) ? _genreId : null;
+    final tags = _HeroTagBook();
 
     final Widget body;
     if (!ready) {
       body = const _HomeSkeleton(key: ValueKey('skeleton'));
     } else if (empty) {
-      body = _EmptyState(key: const ValueKey('empty'), offline: catalog.offline);
+      body = _EmptyState(key: const ValueKey('empty'), offline: offline);
     } else if (genreId == null) {
-      body = const _ForYouSections(key: ValueKey('for-you'));
+      body = _ForYouSections(key: const ValueKey('for-you'), tags: tags);
     } else {
-      body = _GenreSections(key: ValueKey('genre-$genreId'), genreId: genreId);
+      body = _GenreSections(key: ValueKey('genre-$genreId'), genreId: genreId, tags: tags);
     }
 
     return HeroMode(
@@ -92,45 +101,62 @@ class _HomeScreenState extends State<HomeScreen> {
         color: c.bg,
         child: SafeArea(
           bottom: false,
-          child: RefreshIndicator.adaptive(
-            color: c.primary,
-            backgroundColor: c.bg,
-            displacement: 24,
-            onRefresh: catalog.refresh,
-            child: CustomScrollView(
-              controller: _scroll,
-              physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-              slivers: [
-                const SliverToBoxAdapter(child: _Header()),
-                const SliverToBoxAdapter(child: SizedBox(height: 18)),
-                const SliverToBoxAdapter(child: _SearchField()),
-                // Chips draw 36 high in a 48 dp row: 6 of the 18 gap is inside it.
-                const SliverToBoxAdapter(child: SizedBox(height: 18 - _chipSlop)),
-                SliverToBoxAdapter(
-                  child: ready && !empty
-                      ? _GenreChips(selected: genreId, onSelect: _selectGenre)
-                      : const _ChipsSkeleton(),
-                ),
-                if (catalog.offline && !empty)
-                  const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.only(top: 18 - _chipSlop),
-                      child: _OfflineBanner(),
+          // Tablets / foldables: a centred phone-width column.
+          child: KContentWidth(
+            child: RefreshIndicator.adaptive(
+              color: c.primary,
+              backgroundColor: c.bg,
+              displacement: 24,
+              onRefresh: catalog.refresh,
+              child: CustomScrollView(
+                controller: _scroll,
+                physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                slivers: [
+                  const SliverToBoxAdapter(child: _Header()),
+                  const SliverToBoxAdapter(child: SizedBox(height: 18)),
+                  const SliverToBoxAdapter(child: _SearchField()),
+                  if (newViewer)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(KSpace.gutter, 12, KSpace.gutter, 0),
+                        child: ReelCodePrompt(),
+                      ),
+                    ),
+                  // Chips draw 36 high in a 48 dp row: 6 of the 18 gap is inside it.
+                  const SliverToBoxAdapter(child: SizedBox(height: 18 - _chipSlop)),
+                  SliverToBoxAdapter(
+                    child: ready && !empty
+                        ? _GenreChips(selected: genreId, onSelect: _selectGenre)
+                        : const _ChipsSkeleton(),
+                  ),
+                  if (offline && !empty)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.only(top: 18 - _chipSlop),
+                        child: _OfflineBanner(),
+                      ),
+                    ),
+                  SliverToBoxAdapter(child: SizedBox(height: offline && !empty ? 18 : 18 - _chipSlop)),
+                  SliverToBoxAdapter(
+                    child: AnimatedSwitcher(
+                      duration: KMotion.base,
+                      switchInCurve: KMotion.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      layoutBuilder: (current, previous) =>
+                          Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                      child: body,
                     ),
                   ),
-                SliverToBoxAdapter(child: SizedBox(height: catalog.offline && !empty ? 18 : 18 - _chipSlop)),
-                SliverToBoxAdapter(
-                  child: AnimatedSwitcher(
-                    duration: KMotion.base,
-                    switchInCurve: KMotion.easeOut,
-                    switchOutCurve: Curves.easeIn,
-                    layoutBuilder: (current, previous) =>
-                        Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-                    child: body,
-                  ),
-                ),
-                const SliverToBoxAdapter(child: SizedBox(height: KSpace.s8)),
-              ],
+                  // Genre page: the series grid builds (and decodes) only the rows on screen.
+                  if (ready && !empty && genreId != null) ...[
+                    _SeriesGridSliver(series: catalog.byGenre(genreId)),
+                    SliverToBoxAdapter(
+                      child: _GenreLatest(key: ValueKey('genre-latest-$genreId'), genreId: genreId, tags: tags),
+                    ),
+                  ],
+                  const SliverToBoxAdapter(child: SizedBox(height: KSpace.s8)),
+                ],
+              ),
             ),
           ),
         ),
@@ -256,32 +282,95 @@ class _CodeHintBadge extends StatelessWidget {
 /// Half the difference between the 48 dp chip row and the 36 high chips.
 const _chipSlop = (KSize.tapTarget - KSize.chipHeight) / 2;
 
-class _GenreChips extends StatelessWidget {
+/// Genre chips. The selected chip glides to the middle of the row (or as far
+/// as the row can scroll), so it is never left cut off at the screen edge.
+class _GenreChips extends StatefulWidget {
   const _GenreChips({required this.selected, required this.onSelect});
 
   final String? selected;
   final ValueChanged<String?> onSelect;
 
   @override
+  State<_GenreChips> createState() => _GenreChipsState();
+}
+
+class _GenreChipsState extends State<_GenreChips> {
+  final _scroll = ScrollController();
+  final _keys = <String, GlobalKey>{};
+
+  // '' stands for "For you".
+  GlobalKey _keyFor(String? id) => _keys.putIfAbsent(id ?? '', GlobalKey.new);
+
+  @override
+  void didUpdateWidget(_GenreChips old) {
+    super.didUpdateWidget(old);
+    if (old.selected != widget.selected) _centerSelected();
+  }
+
+  void _centerSelected() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final chip = _keys[widget.selected ?? '']?.currentContext;
+      if (chip == null) {
+        // Not built (scrolled far away): "For you" is always at the start.
+        if (widget.selected == null) _scroll.animateTo(0, duration: KMotion.slow, curve: KMotion.easeOut);
+        return;
+      }
+      final box = chip.findRenderObject() as RenderBox?;
+      final row = context.findRenderObject() as RenderBox?;
+      if (box == null || row == null || !box.attached) return;
+      final chipLeft = box.localToGlobal(Offset.zero, ancestor: row).dx;
+      final target = (_scroll.offset + chipLeft + box.size.width / 2 - row.size.width / 2).clamp(
+        _scroll.position.minScrollExtent,
+        _scroll.position.maxScrollExtent,
+      );
+      if (context.reduceMotion) {
+        _scroll.jumpTo(target);
+      } else {
+        _scroll.animateTo(target, duration: KMotion.slow, curve: KMotion.easeOut);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final catalog = context.watch<Catalog>();
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
     final interests = context.select<UserPrefs, String>((p) => p.interests.join(',')).split(',');
     final genres = _orderedGenres(catalog, interests);
+    final selected = widget.selected;
     return SizedBox(
       // Full 48 dp hit area for each 36 high chip.
       height: KSize.tapTarget,
       child: ListView.separated(
+        controller: _scroll,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
         itemCount: genres.length + 1,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, i) {
           if (i == 0) {
-            return KChip(label: s.forYou, selected: selected == null, onTap: () => onSelect(null));
+            return KChip(
+              key: _keyFor(null),
+              label: s.forYou,
+              selected: selected == null,
+              onTap: () => widget.onSelect(null),
+            );
           }
           final g = genres[i - 1];
-          return KChip(label: g.titleFor(s.lang), selected: selected == g.id, onTap: () => onSelect(g.id));
+          return KChip(
+            key: _keyFor(g.id),
+            label: g.titleFor(s.lang),
+            selected: selected == g.id,
+            onTap: () => widget.onSelect(g.id),
+          );
         },
       ),
     );
@@ -308,23 +397,26 @@ List<Genre> _orderedGenres(Catalog catalog, List<String> interests) {
 // "For you" page
 // =============================================================================
 
-/// Hands out each Hero tag once per page (the same episode can show in
-/// several rows; duplicate Hero tags in one route are an error).
+/// Hands out each Hero tag to one row per page (the same episode can show in
+/// several rows; duplicate Hero tags in one route are an error). A row that
+/// rebuilds on its own gets its own tags back.
 class _HeroTagBook {
-  final _used = <Object>{};
-  Object? take(Object tag) => _used.add(tag) ? tag : null;
+  final _owner = <Object, String>{};
+  Object? take(Object tag, String row) => _owner.putIfAbsent(tag, () => row) == row ? tag : null;
 }
 
 class _ForYouSections extends StatelessWidget {
-  const _ForYouSections({super.key});
+  const _ForYouSections({super.key, required this.tags});
+
+  final _HeroTagBook tags;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final catalog = context.watch<Catalog>();
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
     final interests = context.select<UserPrefs, String>((p) => p.interests.join(',')).split(',')
       ..removeWhere((e) => e.isEmpty);
-    final tags = _HeroTagBook();
 
     final pick = catalog.todaysPick(interests);
     final insta = catalog.fromInstagram;
@@ -340,7 +432,7 @@ class _ForYouSections extends StatelessWidget {
     }
     final shelfIds = {for (final g in shelfGenres) g.id};
     final moreSeries = catalog.forYou(interests).where((x) => !shelfIds.contains(x.genre)).toList();
-    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id));
+    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id), 'pick');
 
     var i = 0;
     Widget rise(Widget child) => _Rise(index: i++, child: child);
@@ -376,25 +468,28 @@ class _ForYouSections extends StatelessWidget {
 // Genre-filtered page
 // =============================================================================
 
+/// Top of a genre page; the series grid and New episodes follow as slivers
+/// ([_SeriesGridSliver], [_GenreLatest]).
 class _GenreSections extends StatelessWidget {
-  const _GenreSections({super.key, required this.genreId});
+  const _GenreSections({super.key, required this.genreId, required this.tags});
 
   final String genreId;
+  final _HeroTagBook tags;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final catalog = context.watch<Catalog>();
+    final c = context.colors;
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
     final genre = catalog.genreById(genreId);
-    final seriesIds = {for (final x in catalog.byGenre(genreId)) x.id};
-    bool inGenre(Episode e) => seriesIds.contains(e.seriesId);
-    final tags = _HeroTagBook();
+    final inGenre = _inGenre(catalog, genreId);
 
     final latest = catalog.latest.where(inGenre).toList();
     final pick = latest.isEmpty ? null : latest.first;
     final insta = catalog.fromInstagram.where(inGenre).toList();
     final genreTitle = genre?.titleFor(s.lang) ?? s.genreName(genreId);
-    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id));
+    final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id), 'pick');
 
     var i = 0;
     Widget rise(Widget child) => _Rise(index: i++, child: child);
@@ -417,12 +512,48 @@ class _GenreSections extends StatelessWidget {
         ],
         _ContinueWatchingRow(tags: tags, leadingGap: 18, filter: inGenre),
         const SizedBox(height: 18),
-        rise(_SeriesGrid(title: s.popularIn(genreTitle), series: catalog.byGenre(genreId))),
-        if (latest.length > 1) ...[
-          const SizedBox(height: 18),
-          rise(_EpisodeShelf(title: s.newEpisodes, episodes: latest.skip(1).take(12).toList(), tags: tags)),
-        ],
+        rise(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
+            child: Text(
+              s.popularIn(genreTitle),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: KText.heading.copyWith(color: c.ink),
+            ),
+          ),
+        ),
+        const SizedBox(height: _rowGap),
       ],
+    );
+  }
+}
+
+bool Function(Episode e) _inGenre(Catalog catalog, String genreId) {
+  final ids = {for (final x in catalog.byGenre(genreId)) x.id};
+  return (e) => ids.contains(e.seriesId);
+}
+
+/// "New episodes" under the genre grid (the newest one is the hero card).
+class _GenreLatest extends StatelessWidget {
+  const _GenreLatest({super.key, required this.genreId, required this.tags});
+
+  final String genreId;
+  final _HeroTagBook tags;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
+    final latest = catalog.latest.where(_inGenre(catalog, genreId)).skip(1).take(12).toList();
+    if (latest.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: _Rise(
+        index: 4,
+        child: _EpisodeShelf(title: s.newEpisodes, episodes: latest, tags: tags, row: 'latest'),
+      ),
     );
   }
 }
@@ -470,7 +601,7 @@ class _TodaysPickCard extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(KRadius.md),
             child: SizedBox(
-              height: 210,
+              height: _heroHeight(context),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -533,6 +664,12 @@ class _TodaysPickCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 210 on phones; taller on tablets so the art is not a thin strip.
+double _heroHeight(BuildContext context) {
+  final w = math.min(MediaQuery.sizeOf(context).width, KContentWidth.maxWidth) - 2 * KSpace.gutter;
+  return (w * 0.56).clamp(210.0, 360.0);
 }
 
 /// 48 px saffron circle with a white play glyph.
@@ -624,7 +761,7 @@ class _FromInstagramRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final heroTags = [for (final e in episodes) tags.take(HeroTags.episode(e.id))];
+    final heroTags = [for (final e in episodes) tags.take(HeroTags.episode(e.id), 'insta')];
     return _Shelf(
       title: s.fromInstagramRow,
       actionLabel: s.seeAll,
@@ -717,11 +854,12 @@ class _ContinueWatchingRow extends StatelessWidget {
       (p) => p.inProgressIds.map((id) => '$id:${p.positionOf(id).inSeconds ~/ 5}').join(','),
     );
     final prefs = context.read<UserPrefs>();
-    final catalog = context.watch<Catalog>();
+    final catalog = context.read<Catalog>();
+    context.select<Catalog, int>((x) => x.version);
     var list = catalog.continueWatching(prefs);
     if (filter != null) list = list.where(filter!).toList();
     if (list.isEmpty) return const SizedBox.shrink();
-    final heroTags = [for (final e in list) tags.take(HeroTags.episode(e.id))];
+    final heroTags = [for (final e in list) tags.take(HeroTags.episode(e.id), 'continue')];
 
     return Padding(
       padding: EdgeInsets.only(top: leadingGap),
@@ -787,6 +925,7 @@ class _SeriesShelf extends StatelessWidget {
           // Series names run long ("Untold Tales of the Mahabharat"); the tall tile fits 3 lines.
           maxTitleLines: 3,
           subtitle: s.episodesCount(catalog.episodeCount(x)),
+          topLeft: x.exclusive ? ExclusiveBadge(s.premiumBadge) : null,
           heroTag: HeroTags.series(x.id),
           onTap: () => AppNav.openSeries(context, x.id),
         );
@@ -795,72 +934,58 @@ class _SeriesShelf extends StatelessWidget {
   }
 }
 
-class _SeriesGrid extends StatelessWidget {
-  const _SeriesGrid({required this.title, required this.series});
+/// Genre page grid: a lazy sliver, so a genre with many series only builds
+/// and decodes the rows on screen (tiles decode at their cell width).
+class _SeriesGridSliver extends StatelessWidget {
+  const _SeriesGridSliver({required this.series});
 
-  final String title;
   final List<Series> series;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final c = context.colors;
     final catalog = context.read<Catalog>();
-    return Padding(
+    return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: KText.heading.copyWith(color: c.ink),
-          ),
-          const SizedBox(height: _rowGap),
-          GridView.builder(
-            shrinkWrap: true,
-            primary: false,
-            physics: const NeverScrollableScrollPhysics(),
-            padding: EdgeInsets.zero,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 112 / 196,
-            ),
-            itemCount: series.length,
-            itemBuilder: (context, i) {
-              final x = series[i];
-              return Thumb(
-                image: x.poster,
-                seed: x.id,
-                title: x.titleFor(s.lang),
-                maxTitleLines: 3,
-                subtitle: s.episodesCount(catalog.episodeCount(x)),
-                heroTag: HeroTags.series(x.id),
-                onTap: () => AppNav.openSeries(context, x.id),
-              );
-            },
-          ),
-        ],
+      sliver: SliverGrid.builder(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 112 / 196,
+        ),
+        itemCount: series.length,
+        itemBuilder: (context, i) {
+          final x = series[i];
+          return Thumb(
+            image: x.poster,
+            seed: x.id,
+            title: x.titleFor(s.lang),
+            maxTitleLines: 3,
+            subtitle: s.episodesCount(catalog.episodeCount(x)),
+            topLeft: x.exclusive ? ExclusiveBadge(s.premiumBadge) : null,
+            heroTag: HeroTags.series(x.id),
+            onTap: () => AppNav.openSeries(context, x.id),
+          );
+        },
       ),
     );
   }
 }
 
 class _EpisodeShelf extends StatelessWidget {
-  const _EpisodeShelf({required this.title, required this.episodes, required this.tags});
+  const _EpisodeShelf({required this.title, required this.episodes, required this.tags, this.row = 'latest'});
 
   final String title;
   final List<Episode> episodes;
   final _HeroTagBook tags;
+  final String row;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final catalog = context.read<Catalog>();
-    final heroTags = [for (final e in episodes) tags.take(HeroTags.episode(e.id))];
+    final heroTags = [for (final e in episodes) tags.take(HeroTags.episode(e.id), row)];
     return _Shelf(
       title: title,
       height: 196,
@@ -1109,9 +1234,9 @@ class _HomeSkeleton extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: KSpace.gutter),
-            child: Skeleton(height: 210),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
+            child: Skeleton(height: _heroHeight(context)),
           ),
           const SizedBox(height: 22),
           header,
@@ -1131,9 +1256,10 @@ class _HomeSkeleton extends StatelessWidget {
 // Motion
 // =============================================================================
 
-/// Entrance: rise 14 px + fade, 500 ms ease-out, staggered by [index]
-/// (design `.thumb{animation:up .5s cubic-bezier(.2,.8,.2,1)}`). Plays once.
-/// Reduce motion → short fade only.
+/// Entrance: rise 14 px, 500 ms ease-out, staggered by [index] (design
+/// `.thumb{animation:up .5s cubic-bezier(.2,.8,.2,1)}`). Plays once. No
+/// fade per section: the page switcher already fades the page in, and
+/// stacked opacity layers are slow on low-end GPUs. Reduce motion → none.
 class _Rise extends StatefulWidget {
   const _Rise({required this.index, required this.child});
 
@@ -1177,16 +1303,11 @@ class _RiseState extends State<_Rise> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final reduce = context.reduceMotion;
-    return FadeTransition(
-      opacity: _t,
-      child: reduce
-          ? widget.child
-          : AnimatedBuilder(
-              animation: _t,
-              child: widget.child,
-              builder: (context, child) => Transform.translate(offset: Offset(0, 14 * (1 - _t.value)), child: child),
-            ),
+    if (context.reduceMotion) return widget.child;
+    return AnimatedBuilder(
+      animation: _t,
+      child: widget.child,
+      builder: (context, child) => Transform.translate(offset: Offset(0, 14 * (1 - _t.value)), child: child),
     );
   }
 }

@@ -87,6 +87,9 @@ import UIKit
       }
     case "googleClientId":
       result(googleClientId())
+    case "hasFirebaseConfig":
+      // lib/services/crash_reporting.dart: Firebase crashes at start-up without this file.
+      result(Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil)
     default:
       result(FlutterMethodNotImplemented)
     }

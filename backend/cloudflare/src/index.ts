@@ -4,12 +4,14 @@
 //   GET /p/...                      public posters/art, immutable
 //   GET /v/<ep>/<ver>/...?t=        token-protected HLS (episodes)
 //   GET /s/<short>/<ver>/...?t=     token-protected HLS (shorts)
-//   GET /k/<id>/<ver>/key.bin?t=    AES-128 key, token-protected, never cached
+//   GET /k/<id>/<ver>/key.bin?t=    AES-128 key, token-protected; the Worker keeps it a few
+//                                   minutes (memory + edge cache), clients never cache it
 //   GET /healthz                    liveness
 //
 // Segments and raw playlists are cached at the edge keyed by PATH ONLY (the
 // token is checked first, then stripped), so 100k viewers of one episode hit
-// R2 once per data centre. Playlists are rewritten per request so every URI
+// R2 once per data centre. A cache miss streams to the viewer while it fills
+// the cache. Playlists are rewritten per request so every URI
 // (segments, child playlists, EXT-X-KEY, EXT-X-MAP) carries the same token.
 
 import { rewritePlaylist } from "./playlist";
@@ -28,8 +30,11 @@ const IMMUTABLE = "public, max-age=31536000, immutable";
 /** What we store in the edge cache for versioned media (paths change when content changes). */
 const EDGE_MEDIA_CACHE = "public, max-age=31536000, immutable";
 /** What the player sees for segments: private, it may cache for the token lifetime. */
-const CLIENT_SEGMENT_CACHE = "private, max-age=14400";
+const CLIENT_SEGMENT_CACHE = "private, max-age=14400, immutable";
 const NO_STORE = "private, no-store";
+/** How long the Worker keeps a key.bin (keys never change for a <ver>). */
+const KEY_TTL_SEC = 300;
+const KEY_MEMORY_MAX = 500;
 /** Objects larger than this are never buffered/cached by the Worker (legacy mp4s). */
 const MAX_EDGE_OBJECT = 50 * 1024 * 1024;
 
@@ -165,7 +170,7 @@ function cacheKeyFor(url: URL, key: string): Request {
 }
 
 interface Loaded {
-  /** Cache hits are streamed (no buffering in the Worker); misses are buffered once to fill the cache. */
+  /** Streamed when possible; buffered for Range requests and playlists. */
   body: ReadableStream | ArrayBuffer | null;
   size: number;
   etag: string;
@@ -181,6 +186,8 @@ async function bytes(l: Loaded): Promise<ArrayBuffer> {
 /**
  * Returns the object's bytes from the edge cache or R2 (and fills the cache),
  * or a Response when the object is missing/too large to buffer.
+ * `buffer`: read the whole object (Range requests, playlists); otherwise a miss
+ * is streamed to the viewer while a copy fills the cache.
  */
 async function loadCached(
   key: string,
@@ -189,6 +196,7 @@ async function loadCached(
   ctx: ExecutionContext,
   edgeCacheControl: string,
   req: Request,
+  buffer: boolean,
 ): Promise<Loaded | Response> {
   const cache = caches.default;
   const ck = cacheKeyFor(url, key);
@@ -209,16 +217,69 @@ async function loadCached(
     await obj.body.cancel();
     return streamFromR2(key, env, req);
   }
-  const buf = await obj.arrayBuffer();
   const type = contentType(key, obj.httpMetadata?.contentType);
   const h = new Headers({
     "Content-Type": type,
     ETag: obj.httpEtag,
     "Cache-Control": edgeCacheControl,
-    "Content-Length": String(buf.byteLength),
+    "Content-Length": String(obj.size),
   });
+  if (!buffer) {
+    // First byte goes out at once instead of after the whole R2 read.
+    const [toViewer, toCache] = obj.body.tee();
+    ctx.waitUntil(cache.put(ck, new Response(toCache, { headers: h })));
+    return { body: toViewer, size: obj.size, etag: obj.httpEtag, type, hit: false };
+  }
+  const buf = await obj.arrayBuffer();
   ctx.waitUntil(cache.put(ck, new Response(buf.slice(0), { headers: h })));
   return { body: buf, size: buf.byteLength, etag: obj.httpEtag, type, hit: false };
+}
+
+// ------------------------------------------------------------------ keys ----
+
+/** Keys this isolate has read recently (the player asks for one on every start). */
+const keyMemory = new Map<string, { bytes: ArrayBuffer; until: number }>();
+
+/** For tests. */
+export function clearKeyMemory(): void {
+  keyMemory.clear();
+}
+
+/** Edge-cache entry for a key: a path the Worker never serves, so only this code reads it. */
+function keyCacheRequest(url: URL, key: string): Request {
+  return new Request(`${url.origin}/__key-cache/${key}`, { method: "GET" });
+}
+
+/**
+ * key.bin bytes from isolate memory, the edge cache (short TTL) or R2, or null.
+ * Only called after the token check.
+ */
+async function loadKey(key: string, url: URL, env: Env, ctx: ExecutionContext): Promise<ArrayBuffer | null> {
+  const now = Date.now();
+  const mem = keyMemory.get(key);
+  if (mem && mem.until > now) return mem.bytes;
+  keyMemory.delete(key);
+  const remember = (bytes: ArrayBuffer) => {
+    if (keyMemory.size >= KEY_MEMORY_MAX) keyMemory.delete(keyMemory.keys().next().value as string);
+    keyMemory.set(key, { bytes, until: now + KEY_TTL_SEC * 1000 });
+    return bytes;
+  };
+  const cache = caches.default;
+  const ck = keyCacheRequest(url, key);
+  const hit = await cache.match(ck);
+  if (hit) return remember(await hit.arrayBuffer());
+  const obj = await env.MEDIA.get(key);
+  if (!obj) return null;
+  const bytes = await obj.arrayBuffer();
+  ctx.waitUntil(
+    cache.put(
+      ck,
+      new Response(bytes.slice(0), {
+        headers: { "Content-Type": "application/octet-stream", "Cache-Control": `public, max-age=${KEY_TTL_SEC}` },
+      }),
+    ),
+  );
+  return remember(bytes);
 }
 
 async function streamFromR2(key: string, env: Env, req: Request): Promise<Response> {
@@ -259,7 +320,7 @@ async function servePublic(
   ctx: ExecutionContext,
   cacheControl: string,
 ): Promise<Response> {
-  const loaded = await loadCached(key, url, env, ctx, cacheControl, req);
+  const loaded = await loadCached(key, url, env, ctx, cacheControl, req, req.headers.has("Range"));
   if (loaded instanceof Response) return finish(loaded, req, env);
   const h = new Headers({ "Content-Type": loaded.type, "Cache-Control": cacheControl, ETag: loaded.etag });
   const state = loaded.hit ? "HIT" : "MISS";
@@ -277,9 +338,8 @@ async function serveProtected(key: string, url: URL, req: Request, env: Env, ctx
   if (!check.ok) return finish(error(403, check.reason), req, env);
 
   if (key.startsWith("k/")) {
-    const obj = await env.MEDIA.get(key);
-    if (!obj) return finish(error(404, "not_found"), req, env);
-    const buf = await obj.arrayBuffer();
+    const buf = await loadKey(key, url, env, ctx);
+    if (!buf) return finish(error(404, "not_found"), req, env);
     return finish(
       new Response(buf, {
         headers: {
@@ -293,11 +353,12 @@ async function serveProtected(key: string, url: URL, req: Request, env: Env, ctx
     );
   }
 
-  const loaded = await loadCached(key, url, env, ctx, EDGE_MEDIA_CACHE, req);
+  const playlist = key.endsWith(".m3u8");
+  const loaded = await loadCached(key, url, env, ctx, EDGE_MEDIA_CACHE, req, playlist || req.headers.has("Range"));
   if (loaded instanceof Response) return finish(loaded, req, env);
   const state = loaded.hit ? "HIT" : "MISS";
 
-  if (key.endsWith(".m3u8")) {
+  if (playlist) {
     const [, id, ver] = key.split("/");
     const text = rewritePlaylist(new TextDecoder().decode(await bytes(loaded)), {
       token: token as string,

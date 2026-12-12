@@ -1,5 +1,6 @@
 const P: Record<string, string> = {
   dashboard: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z',
+  chart: 'M4 20V10M10 20V4M16 20v-8M22 20H2',
   genres: 'M4 6h16M4 12h16M4 18h10',
   series: 'M4 5h11v14H4zM17 7h3v10h-3',
   episodes: 'M5 4l14 8-14 8z',

@@ -60,20 +60,22 @@ class OnboardingPage extends StatelessWidget {
           ? _StickyFooterPage(top: top, bottom: math.max(24, pad.bottom + 12), gap: gap, list: list, footer: footer!)
           : Scaffold(
               backgroundColor: c.bg,
-              body: CustomScrollView(
-                physics: const ClampingScrollPhysics(),
-                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                slivers: [
-                  SliverPadding(padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0), sliver: list),
-                  if (footer != null)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
-                        child: Align(alignment: Alignment.bottomCenter, child: footer),
+              body: KContentWidth(
+                child: CustomScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    SliverPadding(padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0), sliver: list),
+                    if (footer != null)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
+                          child: Align(alignment: Alignment.bottomCenter, child: footer),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
     );
@@ -120,13 +122,17 @@ class _StickyFooterPageState extends State<_StickyFooterPage> {
     final c = context.colors;
     return Scaffold(
       backgroundColor: c.bg,
-      body: NotificationListener<ScrollMetricsNotification>(
-        onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
-        child: NotificationListener<ScrollNotification>(
+      body: KContentWidth(
+        child: NotificationListener<ScrollMetricsNotification>(
           onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
-          child: CustomScrollView(
-            physics: const ClampingScrollPhysics(),
-            slivers: [SliverPadding(padding: EdgeInsets.fromLTRB(20, widget.top, 20, widget.gap), sliver: widget.list)],
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
+            child: CustomScrollView(
+              physics: const ClampingScrollPhysics(),
+              slivers: [
+                SliverPadding(padding: EdgeInsets.fromLTRB(20, widget.top, 20, widget.gap), sliver: widget.list),
+              ],
+            ),
           ),
         ),
       ),
@@ -144,7 +150,9 @@ class _StickyFooterPageState extends State<_StickyFooterPage> {
                 child: SizedBox(height: 1, child: ColoredBox(color: c.border)),
               ),
             ),
-            Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, widget.bottom), child: widget.footer),
+            KContentWidth(
+              child: Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, widget.bottom), child: widget.footer),
+            ),
           ],
         ),
       ),

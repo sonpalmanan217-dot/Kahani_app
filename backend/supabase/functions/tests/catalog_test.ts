@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "./assert.ts";
-import { buildCatalog } from "../publish-catalog/catalog.ts";
+import { buildCatalog, contentHash } from "../publish-catalog/catalog.ts";
 import { CATALOG_CACHE_CONTROL, createPublishHandler, loadCatalogInput } from "../publish-catalog/handler.ts";
 import { envOf, fakeRest, SERVICE_KEY } from "./fakes.ts";
 
@@ -113,8 +113,8 @@ Deno.test("catalog: filters, orders and strips media URLs", async () => {
   assertEquals(c.series.map((s) => s.id), ["s1"], "hidden series dropped");
   assertEquals(
     c.episodes.map((e) => e.id),
-    ["s1-01", "s1-02", "s1-03"],
-    "published, <=24h ahead, has video, visible series",
+    ["s1-01", "s1-02"],
+    "published, out now (no early window), has video, visible series",
   );
   assertEquals(c.shorts.map((s) => s.id), ["sh1"]);
   const json = JSON.stringify(c);
@@ -140,6 +140,16 @@ Deno.test("catalog: filters, orders and strips media URLs", async () => {
   assertEquals(c.version.length, 16);
   const again = await buildCatalog(DATA, new Date(NOW.getTime() + 1000));
   assertEquals(again.version, c.version, "version depends on content only");
+});
+
+Deno.test("catalog: series.exclusive (Premium-only series) is published", async () => {
+  const data = structuredClone(DATA);
+  (data.series[0] as Record<string, unknown>).exclusive = true;
+  const c = await buildCatalog(data, NOW);
+  assertEquals(c.series[0].exclusive, true);
+  const plain = await buildCatalog(DATA, NOW);
+  assertEquals("exclusive" in plain.series[0], false, "absent column stays absent (app reads it as false)");
+  assert(c.version !== plain.version, "flipping exclusive changes the catalog version");
 });
 
 function setup(r2Status = 200) {
@@ -175,21 +185,23 @@ Deno.test("publish-catalog: service key uploads to R2 with cache headers and log
   const res = await handler(post(`Bearer ${SERVICE_KEY}`, { trigger: "hermes" }));
   assertEquals(res.status, 200);
   const j = await res.json();
-  assertEquals(j.counts, { genres: 2, series: 1, episodes: 3, shorts: 1 });
-  assertEquals(r2Calls.length, 1);
-  const put = r2Calls[0];
-  assertEquals(put.method, "PUT");
+  assertEquals(j.counts, { genres: 2, series: 1, episodes: 2, shorts: 1 });
+  assertEquals(r2Calls.map((r) => r.method), ["HEAD", "PUT"]);
+  const put = r2Calls[1];
   assertEquals(put.url, "https://acc.r2.cloudflarestorage.com/kahani-media/catalog/v1.json");
   assertEquals(put.headers.get("cache-control"), CATALOG_CACHE_CONTROL);
   assert(put.headers.get("authorization")!.startsWith("AWS4-HMAC-SHA256 "));
+  assert(r2Calls[0].headers.get("authorization")!.startsWith("AWS4-HMAC-SHA256 "));
   const uploaded = JSON.parse(await put.text());
   assertEquals(uploaded.version, j.version);
+  assertEquals(put.headers.get("x-amz-meta-version"), j.version);
+  assertEquals(put.headers.get("x-amz-meta-content-hash"), await contentHash(uploaded));
   const log = calls.find((c) => c.path === "/rest/v1/catalog_publish_log")!;
   assertEquals((log.body as { ok: boolean; trigger: string }).ok, true);
   assertEquals((log.body as { trigger: string }).trigger, "hermes");
   const epQuery = calls.find((c) => c.path === "/rest/v1/episodes")!.query;
   assert(
-    epQuery.includes("status=eq.published") && epQuery.includes("publish_at=lte.2026-12-06T12:00:00.000Z"),
+    epQuery.includes("status=eq.published") && epQuery.includes("publish_at=lte.2026-12-05T12:00:00.000Z"),
     epQuery,
   );
 });
@@ -237,4 +249,90 @@ Deno.test("publish-catalog: pages past PostgREST max_rows (1000) so no episode i
   assertEquals(input.episodes.length, total);
   assertEquals(calls.filter((c) => c.path === "/rest/v1/episodes").length, 3);
   assert(calls.every((c) => c.query.includes("order=") && c.query.includes("id.asc")), "stable order");
+});
+
+/** Tiny in-memory R2 for HEAD/PUT of the catalog (keeps meta headers and Last-Modified). */
+function fakeR2(clock: () => Date) {
+  let stored: { headers: Headers; body: string; at: Date } | null = null;
+  const methods: string[] = [];
+  const fetchFn = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    methods.push(req.method);
+    if (req.method === "PUT") {
+      stored = { headers: req.headers, body: await req.text(), at: clock() };
+      return new Response("", { status: 200 });
+    }
+    if (!stored) return new Response(null, { status: 404 });
+    const h = new Headers({ "last-modified": stored.at.toUTCString() });
+    for (const [k, v] of stored.headers) if (k.startsWith("x-amz-meta-")) h.set(k, v);
+    return new Response(null, { status: 200, headers: h });
+  };
+  return { fetchFn: fetchFn as typeof fetch, methods, body: () => stored?.body };
+}
+
+Deno.test("publish-catalog: unchanged content is not re-uploaded (stable ETag), counters refresh later", async () => {
+  let now = new Date(NOW);
+  const data = structuredClone(DATA);
+  const { rest, calls } = fakeRest((c) => {
+    const key = c.path.replace("/rest/v1/", "") as keyof typeof DATA;
+    if (c.method === "GET" && key in data) return data[key];
+    return [];
+  });
+  const r2 = fakeR2(() => now);
+  const env = envOf({
+    SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+    R2_ACCOUNT_ID: "acc",
+    R2_ACCESS_KEY_ID: "AK",
+    R2_SECRET_ACCESS_KEY: "SK",
+  });
+  const handler = createPublishHandler({ rest, env, fetchFn: r2.fetchFn, now: () => now });
+  const run = async (body: unknown = { trigger: "cron" }) =>
+    await (await handler(post(`Bearer ${SERVICE_KEY}`, body))).json();
+
+  const first = await run();
+  assertEquals(first.unchanged, undefined);
+  assertEquals(r2.methods, ["HEAD", "PUT"]);
+  const firstBody = r2.body();
+
+  // 15 min later, only views/likes moved: no upload, same version, still logged ok
+  now = new Date(NOW.getTime() + 15 * 60_000);
+  (data.episodes[0] as Record<string, unknown>).views = 999_999;
+  (data.episodes[0] as Record<string, unknown>).likes = 4242;
+  (data.series[0] as Record<string, unknown>).views = 123_456;
+  const second = await run();
+  assertEquals(second.unchanged, true);
+  assertEquals(second.version, first.version);
+  assertEquals(second.published_at, new Date(NOW).toISOString().replace(/\.\d{3}Z$/, ".000Z"));
+  assertEquals(r2.methods, ["HEAD", "PUT", "HEAD"]);
+  assertEquals(r2.body(), firstBody);
+  const log = calls.filter((c) => c.path === "/rest/v1/catalog_publish_log").at(-1)!.body as Record<string, unknown>;
+  assertEquals([log.ok, log.version, log.trigger], [true, first.version, "cron"]);
+
+  // a real content change uploads at once
+  (data.episodes[0] as Record<string, unknown>).title = "Naya title";
+  const third = await run();
+  assertEquals(third.unchanged, undefined);
+  assert(third.version !== first.version);
+  assertEquals(r2.methods.slice(-2), ["HEAD", "PUT"]);
+
+  // counters only, but the stored copy is older than CATALOG_COUNTS_REFRESH_MIN (6 h): upload
+  now = new Date(now.getTime() + 6 * 3600_000 + 1000);
+  (data.episodes[0] as Record<string, unknown>).views = 1_000_001;
+  assertEquals((await run()).unchanged, undefined);
+  assertEquals(r2.methods.at(-1), "PUT");
+
+  // force always uploads
+  assertEquals((await run({ force: true })).unchanged, undefined);
+  assertEquals(r2.methods.slice(-1), ["PUT"], "force skips the HEAD");
+});
+
+Deno.test("catalog contentHash ignores views/likes and generated_at only", async () => {
+  const a = await buildCatalog(DATA, NOW);
+  const data = structuredClone(DATA);
+  (data.episodes[0] as Record<string, unknown>).views = 77;
+  (data.shorts[0] as Record<string, unknown>).likes = 5;
+  const b = await buildCatalog(data, new Date(NOW.getTime() + 60_000));
+  assertEquals(await contentHash(a), await contentHash(b));
+  (data.episodes[0] as Record<string, unknown>).access = "ad";
+  assert(await contentHash(await buildCatalog(data, NOW)) !== await contentHash(a));
 });

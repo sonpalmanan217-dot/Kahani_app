@@ -2,7 +2,7 @@ import { assert, assertEquals } from "./assert.ts";
 import { derToRaw, importGoogleKeys, parseCustomData, splitSignedQuery, verifySsv } from "../admob-ssv/ssv.ts";
 import { createSsvHandler } from "../admob-ssv/handler.ts";
 import { b64urlEncode } from "../_shared/encoding.ts";
-import { envOf, fakeRest } from "./fakes.ts";
+import { type Call, envOf, fakeRest } from "./fakes.ts";
 
 const UID = "00000000-0000-0000-0000-000000000003";
 
@@ -87,10 +87,30 @@ Deno.test("ssv: custom_data formats", () => {
 
 const SSV_ENV = { ADMOB_AD_UNIT_IDS: "ca-app-pub-0000000000000000/1234567890, 555" };
 const SSV_NOW = () => new Date(1765000000000 + 60_000);
+const BATCH = ["mahabharat-untold-11", "mahabharat-untold-12", "mahabharat-untold-14"];
+
+/** episodes table: 11 (tapped), then 12 and 14 are 'ad' parts (13 is free, so the query skips it). */
+function episodes(c: Call): unknown {
+  if (c.query.includes("id=eq.mahabharat-untold-11")) {
+    return [{ id: "mahabharat-untold-11", series_id: "mahabharat-untold", episode_number: 11 }];
+  }
+  if (c.query.includes("series_id=eq.mahabharat-untold")) {
+    return [12, 14].map((n) => ({
+      id: `mahabharat-untold-${n}`,
+      episode_number: n,
+      access: "ad",
+      status: "published",
+      publish_at: "2025-12-01T00:00:00Z",
+      media_path: `v/mahabharat-untold-${n}/1/master.m3u8`,
+    }));
+  }
+  return [];
+}
 
 function ssvRoute() {
   const seen = new Set<string>();
   return fakeRest((c) => {
+    if (c.path === "/rest/v1/episodes") return episodes(c);
     if (c.path === "/rest/v1/admob_ssv_log") {
       const id = (c.body as { transaction_id: string }).transaction_id;
       if (seen.has(id)) return [];
@@ -109,9 +129,15 @@ Deno.test("ssv handler: records unlock once, rejects bad signature", async () =>
   const url = `https://fn/admob-ssv?${msg}&signature=${await sign(msg)}&key_id=3335741209`;
   let res = await h(new Request(url));
   assertEquals(res.status, 200);
-  assertEquals(await res.json(), { ok: true, user_id: UID, episode_id: "mahabharat-untold-11" });
+  assertEquals(await res.json(), { ok: true, user_id: UID, episode_id: "mahabharat-untold-11", unlocked: BATCH });
   const unlock = calls.find((c) => c.path === "/rest/v1/ad_unlocks")!;
-  assertEquals(unlock.body, { user_id: UID, episode_id: "mahabharat-untold-11", source: "ssv" });
+  assertEquals(unlock.body, BATCH.map((e) => ({ user_id: UID, episode_id: e, source: "ssv" })));
+  assertEquals(unlock.prefer, "return=minimal,resolution=ignore-duplicates");
+  const next = calls.find((c) => c.query.includes("series_id=eq."))!;
+  assert(next.query.includes("episode_number=gt.11"), next.query);
+  assert(next.query.includes("access=eq.ad"), next.query);
+  assert(next.query.includes("order=episode_number.asc&limit=2"), next.query);
+  assert(next.query.includes("&or=(media_path.like._*,video_url.like._*)"), next.query);
   res = await h(new Request(url));
   assertEquals((await res.json()).duplicate, true, "replay ignored");
   res = await h(new Request(url.replace("reward_amount=1", "reward_amount=9")));
@@ -154,6 +180,7 @@ Deno.test("ssv handler: a failed unlock is retried by AdMob and then recorded", 
   let failUnlock = true;
   const seen = new Set<string>();
   const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/episodes") return episodes(c);
     if (c.path === "/rest/v1/ad_unlocks" && failUnlock) return new Response("busy", { status: 503 });
     if (c.path === "/rest/v1/admob_ssv_log") {
       const id = (c.body as { transaction_id: string }).transaction_id;
@@ -170,6 +197,49 @@ Deno.test("ssv handler: a failed unlock is retried by AdMob and then recorded", 
   assertEquals(seen.size, 0, "transaction not logged when the unlock failed");
   failUnlock = false;
   const res = await h(new Request(url));
-  assertEquals(await res.json(), { ok: true, user_id: UID, episode_id: "mahabharat-untold-11" });
-  assertEquals(calls.filter((c) => c.path === "/rest/v1/ad_unlocks").length, 2);
+  assertEquals(await res.json(), { ok: true, user_id: UID, episode_id: "mahabharat-untold-11", unlocked: BATCH });
+  const inserts = calls.filter((c) => c.path === "/rest/v1/ad_unlocks");
+  assertEquals(inserts.length, 2);
+  assertEquals(inserts[0].body, inserts[1].body, "the retry unlocks the same batch");
+});
+
+Deno.test("ssv handler: AD_UNLOCK_EPISODES sets the batch size; unknown episode is ignored", async () => {
+  const { keys, sign } = await setup();
+  const { rest, calls } = ssvRoute();
+  const one = createSsvHandler({
+    rest,
+    env: envOf({ ...SSV_ENV, AD_UNLOCK_EPISODES: "1" }),
+    loadKeys: () => Promise.resolve(keys),
+    now: SSV_NOW,
+  });
+  const msg = query(`${UID}:mahabharat-untold-11`);
+  const res = await one(new Request(`https://fn/admob-ssv?${msg}&signature=${await sign(msg)}&key_id=3335741209`));
+  assertEquals((await res.json()).unlocked, ["mahabharat-untold-11"]);
+  assertEquals(calls.filter((c) => c.query.includes("series_id=eq.")).length, 0, "no lookup for a batch of 1");
+
+  const h = createSsvHandler({ rest, env: envOf(SSV_ENV), loadKeys: () => Promise.resolve(keys), now: SSV_NOW });
+  const gone = query(`${UID}:deleted-ep`).replace("transaction_id=123456789", "transaction_id=55");
+  const r2 = await h(new Request(`https://fn/admob-ssv?${gone}&signature=${await sign(gone)}&key_id=3335741209`));
+  assertEquals(await r2.json(), { ok: true, ignored: "unknown user or episode" });
+  assertEquals(calls.filter((c) => c.path === "/rest/v1/admob_ssv_log").length, 1, "not logged");
+});
+
+Deno.test("ssv handler: the batch is taken at the ad's own time, so a later delivery unlocks the same parts", async () => {
+  const { keys, sign } = await setup();
+  const { rest, calls } = ssvRoute();
+  const msg = query(`${UID}:mahabharat-untold-11`);
+  const url = `https://fn/admob-ssv?${msg}&signature=${await sign(msg)}&key_id=3335741209`;
+  const watched = new Date(Number(new URLSearchParams(msg).get("timestamp"))).toISOString();
+  for (const late of [60_000, 3 * 3600 * 1000]) {
+    const h = createSsvHandler({
+      rest,
+      env: envOf(SSV_ENV),
+      loadKeys: () => Promise.resolve(keys),
+      now: () => new Date(1765000000000 + late),
+    });
+    await h(new Request(url));
+  }
+  const lookups = calls.filter((c) => c.query.includes("series_id=eq."));
+  assertEquals(lookups.length, 2);
+  for (const c of lookups) assert(c.query.includes(`publish_at=lte.${watched}`), c.query);
 });

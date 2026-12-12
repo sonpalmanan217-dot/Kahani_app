@@ -33,6 +33,10 @@ class AppConfig {
   static const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
   static bool get hasBackend => supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
 
+  /// Release builds refuse the bundled demo feed unless this is set
+  /// (--dart-define=ALLOW_DEMO_FEED=true, e.g. a local `flutter run --release`).
+  static const allowDemoFeed = bool.fromEnvironment('ALLOW_DEMO_FEED');
+
   // ---- Media (Cloudflare Worker in front of the private R2 bucket). ----
   /// e.g. https://media.kahani.app — serves `catalog/v1.json`, posters and
   /// token-protected HLS. Empty = no CDN catalog (Supabase REST / demo feed).
@@ -137,11 +141,16 @@ class AppConfig {
 
   /// True when any ad unit is still one of Google's TEST units.
   static bool get usesTestAdUnits =>
-      [interstitialUnitId, rewardedUnitId, nativeUnitId].any((id) => id.startsWith(testAdPublisher));
+      [bannerUnitId, interstitialUnitId, rewardedUnitId, nativeUnitId].any((id) => id.startsWith(testAdPublisher));
 
   /// Release builds refuse to run on TEST ad units (they earn nothing) unless
   /// --dart-define=ALLOW_TEST_ADS=true (e.g. a local `flutter run --release`).
   static const allowTestAds = bool.fromEnvironment('ALLOW_TEST_ADS');
+
+  /// One rewarded ad unlocks this many parts: the locked one the viewer
+  /// tapped plus the next ad-locked parts of the same series. Keep it the
+  /// same as AD_UNLOCK_EPISODES in the Edge Functions' secrets.
+  static const adUnlockEpisodes = int.fromEnvironment('AD_UNLOCK_EPISODES', defaultValue: 3);
 
   /// Full-screen ad break after this many completed episodes (never mid-story).
   static const interstitialEvery = int.fromEnvironment('INTERSTITIAL_EVERY', defaultValue: 3);
@@ -163,6 +172,24 @@ class AppConfig {
 
   /// Custom scheme that always opens the app: `kahani://episode/<id>`, `kahani://code/K482`.
   static const deepLinkScheme = 'kahani';
+
+  // ---- Stores / install handoff (share page: backend/cloudflare-links). ----
+  /// Android applicationId (android/app/build.gradle.kts). Same value as
+  /// ANDROID_PACKAGE in backend/cloudflare-links/wrangler.toml.
+  static const androidPackage = String.fromEnvironment('ANDROID_PACKAGE', defaultValue: 'com.kahani.kahani');
+
+  /// Play Store page. Defaults to the page for [androidPackage].
+  static const _playStoreUrl = String.fromEnvironment('PLAY_STORE_URL');
+  static String get playStoreUrl =>
+      _playStoreUrl.isNotEmpty ? _playStoreUrl : 'https://play.google.com/store/apps/details?id=$androidPackage';
+
+  /// App Store page, e.g. https://apps.apple.com/app/id1234567890 (empty until the app is live).
+  static const appStoreUrl = String.fromEnvironment('APP_STORE_URL');
+
+  /// First open after installing from a share link: open that part (Play
+  /// Install Referrer on Android, a clipboard marker on iPhone). Runs once,
+  /// for new viewers only. `--dart-define=INSTALL_HANDOFF=false` turns it off.
+  static const installHandoff = bool.fromEnvironment('INSTALL_HANDOFF', defaultValue: true);
 
   // ---- Support ----
   static const supportEmail = String.fromEnvironment('SUPPORT_EMAIL', defaultValue: 'help@kahani.app');

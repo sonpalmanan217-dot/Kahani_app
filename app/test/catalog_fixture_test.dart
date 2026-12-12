@@ -30,7 +30,7 @@ void main() {
     final data = await repo().fetch();
     expect(data.genres.map((g) => g.id), ['mythology', 'suspense']);
     expect(data.series.map((s) => s.id), ['mahabharat-untold']);
-    expect(data.episodes.map((e) => e.id), ['mahabharat-untold-08', 'mahabharat-untold-09', 'mahabharat-untold-10']);
+    expect(data.episodes.map((e) => e.id), ['mahabharat-untold-08', 'mahabharat-untold-09']);
     expect(data.shorts.map((s) => s.id), ['short-karna-1']);
 
     // R2 image paths become Worker URLs; full URLs stay.
@@ -38,6 +38,7 @@ void main() {
     expect(data.series.single.poster, 'https://media.example/p/series/mahabharat-untold/0f1e2d3c.webp');
     expect(data.series.single.titleEn, 'Mahabharat Untold');
     expect(data.series.single.appOnly, isTrue);
+    expect(data.series.single.exclusive, isFalse);
     expect(data.shorts.single.poster, 'https://media.example/p/short/short-karna-1/9f8e7d6c.webp');
 
     final ep = data.episodes.firstWhere((e) => e.id == 'mahabharat-untold-09');
@@ -56,12 +57,11 @@ void main() {
     expect(data.episodes.firstWhere((e) => e.id == 'mahabharat-untold-08').appCode, isEmpty);
   });
 
-  test('Home rows from the published flags; early-window episode is visible', () async {
+  test('Home rows from the published flags', () async {
     final catalog = Catalog(repository: repo(), clock: () => now);
     await catalog.load();
     expect(catalog.todaysPick(const ['suspense'])?.id, 'mahabharat-untold-09');
     expect(catalog.fromInstagram.map((e) => e.id), ['mahabharat-untold-09']);
-    expect(catalog.comingEarly.map((e) => e.id), ['mahabharat-untold-10']);
     expect(catalog.byCode('k482')?.id, 'mahabharat-untold-09');
   });
 

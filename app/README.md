@@ -76,7 +76,7 @@ flutter test        # 82 tests (incl. test/catalog_fixture_test.dart: the publis
 | Test file | What it covers |
 |---|---|
 | `test/models_test.dart` | demo feed parse, artwork exists, JSON round-trip, catalog: app codes, search, ordering, From Instagram row, For you |
-| `test/rules_test.dart` | lock rules (free / ad / premium / a day early), streak maths, ad-break policy, Shorts ad slots, retry backoff, deep-link parsing |
+| `test/rules_test.dart` | lock rules (free / ad / premium / not out yet = hidden), streak maths, ad-break policy, Shorts ad slots, retry backoff, deep-link parsing |
 | `test/services_test.dart` | AccessController (ad unlocks persist, Premium opens all), UserPrefs (streak, progress, history, settings), download limit (free vs Premium, in-flight counting, failures), AdService gating, DeepLinkController |
 | `test/flows_test.dart` | widget tests: onboarding → Home (Later, and demo OTP), Home sections, Hindi + dark + 1.3× text, Search app-code match, My List tabs, Profile toggles and language |
 | `test/phase2_test.dart` | video-token cache (10-min refresh, joined calls, 401 refresh, 403 denial, ad-claim retry, legacy fallback, demo direct), catalog fallback order CDN → REST → cache + ETag/304 + poster paths, HLS playlist rewrite, key vault, loopback server path token / file allow-list / ranges, encrypted HLS download + 7-day grace, watermark visibility rules, FLAG_SECURE holds + iOS capture blur, anonymous sign-in → phone upgrade, token refresh, account sync + bump_view |

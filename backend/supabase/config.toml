@@ -72,3 +72,7 @@ verify_jwt = false
 # The app after signing in to an existing account (needs both sessions' tokens).
 [functions.merge-guest]
 verify_jwt = false
+
+# The app's analytics batches (admin panel › Analytics); checks the user's JWT itself.
+[functions.track]
+verify_jwt = false

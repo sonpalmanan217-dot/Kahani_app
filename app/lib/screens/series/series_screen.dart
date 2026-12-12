@@ -185,7 +185,8 @@ class _SeriesScreenState extends State<SeriesScreen> {
       backgroundColor: c.bg,
       body: Stack(
         children: [
-          Positioned.fill(child: body),
+          // Tablets / foldables: a centred phone-width column.
+          Positioned.fill(child: KContentWidth(child: body)),
           Positioned(
             left: 0,
             right: 0,
@@ -247,13 +248,14 @@ class _SeriesScreenState extends State<SeriesScreen> {
           padding: const EdgeInsets.fromLTRB(KSpace.gutter, KSpace.s4, KSpace.gutter, 0),
           sliver: SliverList.list(
             children: [
-              if (series.appOnly || series.newEpDaily)
+              if (series.exclusive || series.appOnly || series.newEpDaily)
                 Padding(
                   padding: const EdgeInsets.only(bottom: KSpace.s3),
                   child: Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
+                      if (series.exclusive) ExclusiveBadge(s.premiumExclusiveBadge),
                       // Same App-only treatment as the Search code-match card.
                       if (series.appOnly) KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
                       if (series.newEpDaily) KBadge(s.newEpDailyBadge, tone: KBadgeTone.surface),
@@ -271,6 +273,13 @@ class _SeriesScreenState extends State<SeriesScreen> {
                 s.dotJoin([s.episodesCount(catalog.episodeCount(series)), s.minEach, s.viewsCount(series.views)]),
                 style: KText.caption.copyWith(color: c.inkMuted, fontWeight: FontWeight.w400, height: 19.5 / 13),
               ),
+              if (series.exclusive && !access.isPremium) ...[
+                const SizedBox(height: KSpace.s1),
+                Text(
+                  s.exclusiveSeriesNote,
+                  style: KText.caption.copyWith(color: c.ink, fontWeight: FontWeight.w600, height: 19.5 / 13),
+                ),
+              ],
               if (description.isNotEmpty) ...[const SizedBox(height: KSpace.s3), _Synopsis(text: description)],
               const SizedBox(height: KSpace.s3),
               if (ctaEp != null)
@@ -481,6 +490,8 @@ class _Header extends StatelessWidget {
         children: [
           Hero(
             tag: HeroTags.series(series.id),
+            // Flies the shelf thumbnail (already decoded), not a loading box.
+            flightShuttleBuilder: thumbFlightShuttle,
             child: KImage(
               series.poster,
               seed: series.id,

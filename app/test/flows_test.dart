@@ -171,10 +171,9 @@ void main() {
     await advance(tester);
     expect(prefs.autoplay, isFalse);
 
-    expect(prefs.reminder, isTrue);
-    await tester.tap(find.text(s.dailyReminder));
-    await advance(tester);
+    // No push yet: the reminder row stays hidden and the setting is off.
     expect(prefs.reminder, isFalse);
+    expect(find.text(s.dailyReminder), findsNothing);
 
     await tester.tap(find.text(s.darkMode));
     await advance(tester);

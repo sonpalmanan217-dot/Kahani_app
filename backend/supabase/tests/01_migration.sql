@@ -1,8 +1,8 @@
 -- v3 data survives the v4 upgrade (schema.sql was applied twice), seed loaded.
 begin;
 
-select t.ok((select title_en = 'Old Story' and views = 77 from public.series where id = 'legacy-series'),
-            'v3 series row kept');
+select t.ok((select title_en = 'Old Story' and views = 77 and exclusive = false from public.series where id = 'legacy-series'),
+            'v3 series row kept, exclusive defaults to false');
 select t.ok((select app_code = 'K901' and access = 'ad' and likes = 5 and video_url like 'https://cdn.example.com/%'
                and media_path is null and featured = false and instagram_part2 = false and views = 0
                from public.episodes where id = 'legacy-ep-01'),
@@ -24,7 +24,7 @@ select t.ok((select count(*) from public.episodes where instagram_part2) >= 1, '
 select t.ok((select count(*) from public.episodes where todays_pick_date = (now() at time zone 'Asia/Kolkata')::date) = 1,
             'one todays pick');
 select t.ok((select count(*) from public.episodes where source = 'demo' and publish_at > now()) = 1,
-            'one demo episode scheduled in the future (premium early access)');
+            'one demo episode scheduled in the future (hidden until then)');
 select t.ok((select bool_and(publish_at <= now() + interval '1 day') from public.episodes where source = 'demo'),
             'demo dates shifted to now');
 

@@ -23,6 +23,7 @@ import '../screens/player/player_screen.dart';
 import '../screens/search/search_screen.dart';
 import '../screens/series/series_screen.dart';
 import '../screens/share/share_sheet.dart' as share;
+import '../services/analytics.dart';
 import '../state/access.dart';
 import '../state/catalog.dart';
 import '../state/user_prefs.dart';
@@ -137,7 +138,8 @@ class AppNav {
     final catalog = context.read<Catalog>();
     final links = context.read<DeepLinkController>();
     final nav = _nav(context);
-    await catalog.whenReady();
+    // A new install may bring its link via the install referrer / clipboard.
+    await Future.wait([catalog.whenReady(), links.startupChecks]);
     links.splashDone = true;
     final target = links.pending;
     // The cached catalog may predate the linked episode/series (Part 2 is
@@ -150,6 +152,7 @@ class AppNav {
       if (!prefs.onboardingDone) await prefs.completeOnboarding();
       unawaited(nav.pushNamedAndRemoveUntil(Routes.shell, (_) => false));
       if (episodeId != null) {
+        Analytics.I.fromInstaOpen('link');
         unawaited(nav.pushNamed(Routes.fromInsta, arguments: episodeId));
       } else {
         unawaited(nav.pushNamed(Routes.series, arguments: seriesId));
@@ -241,7 +244,32 @@ class AppNav {
   static bool openByCode(BuildContext context, String code) {
     final ep = context.read<Catalog>().byCode(code);
     if (ep == null) return false;
+    Analytics.I.searchCodeUsed();
     unawaited(openPlayer(context, ep.id));
+    return true;
+  }
+
+  /// "Came from Instagram?" code entry: opens FromInsta for the episode with
+  /// [code] (refreshing the catalog once if it is not known yet). During
+  /// setup it finishes setup first, like a link does. False if unknown.
+  static Future<bool> openReelCode(BuildContext context, String code) async {
+    final catalog = context.read<Catalog>();
+    final prefs = context.read<UserPrefs>();
+    final nav = _nav(context);
+    var ep = catalog.byCode(code);
+    if (ep == null) {
+      await catalog.refresh().timeout(const Duration(seconds: 6), onTimeout: () {});
+      ep = catalog.byCode(code);
+    }
+    if (ep == null) return false;
+    Analytics.I
+      ..searchCodeUsed()
+      ..fromInstaOpen('code');
+    if (!prefs.onboardingDone) {
+      await prefs.completeOnboarding();
+      unawaited(nav.pushNamedAndRemoveUntil(Routes.shell, (_) => false));
+    }
+    unawaited(nav.pushNamed(Routes.fromInsta, arguments: ep.id));
     return true;
   }
 
@@ -260,6 +288,7 @@ class AppNav {
     }
     final id = _episodeForLink(catalog, target);
     if (id == null) return false;
+    Analytics.I.fromInstaOpen('link');
     unawaited(nav.pushNamed(Routes.fromInsta, arguments: id));
     return true;
   }

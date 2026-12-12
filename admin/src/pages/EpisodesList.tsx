@@ -31,6 +31,7 @@ export default function EpisodesList() {
     setParams(p, { replace: true });
   };
   const sTitle = (id: string) => series.data?.find((s) => s.id === id)?.title_en || id;
+  const sExclusive = (id: string) => !!series.data?.find((s) => s.id === id)?.exclusive;
 
   return (
     <>
@@ -100,7 +101,7 @@ export default function EpisodesList() {
                     </td>
                     <td>{e.app_code ? <span className="kcode">{e.app_code}</span> : <span className="muted hide-sm">—</span>}</td>
                     <td>
-                      <AccessBadge access={e.access} />
+                      <AccessBadge access={e.access} exclusive={sExclusive(e.series_id)} />
                     </td>
                     <td>
                       <StatusBadge status={e.status} publishAt={e.publish_at} />

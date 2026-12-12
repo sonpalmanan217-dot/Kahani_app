@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../app/qa_screens.dart';
 import '../../app/routes.dart';
@@ -14,6 +13,7 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/ad_service.dart';
+import '../../services/analytics.dart';
 import '../../services/auth_service.dart';
 import '../../services/user_sync.dart';
 import '../../services/video_pool.dart';
@@ -60,13 +60,13 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
   bool _gating = false;
   bool _navBusy = false;
   final Set<String> _touched = {};
+  String? _pinned;
   ModalRoute<dynamic>? _route;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(WakelockPlus.enable().catchError((Object _) {}));
   }
 
   @override
@@ -95,7 +95,6 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
   void dispose() {
     routeObserver.unsubscribe(this);
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(WakelockPlus.disable().catchError((Object _) {}));
     _pager?.dispose();
     // Pages (children) have saved their progress by now.
     for (final id in _touched) {
@@ -122,11 +121,13 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
 
   Episode? _at(int i) => (i >= 0 && i < _episodes.length) ? _episodes[i] : null;
 
-  /// Keep prev/current/next alive and warm up the next one.
+  /// Keeps prev/current/next alive (current/next on low-RAM phones), pins
+  /// the current one and fetches the next one's token. Its video loads
+  /// later, once the current one plays well ([_preloadNext]).
   void _afterPageSettled(int i) {
     final access = context.read<AccessController>();
     final keep = <String>{};
-    for (final e in [_at(i - 1), _at(i), _at(i + 1)]) {
+    for (final e in [if (!_pool.lowMemory) _at(i - 1), _at(i), _at(i + 1)]) {
       if (e != null) keep.add(e.id);
     }
     for (final id in _touched.where((id) => !keep.contains(id)).toList()) {
@@ -134,13 +135,39 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
       _touched.remove(id);
     }
     _touched.addAll(keep);
+    final cur = _at(i);
+    if (_pinned != null && _pinned != cur?.id) _pool.unpin(_pinned!);
+    _pinned = cur?.id;
+    if (cur != null) _pool.pin(cur.id);
     final next = _at(i + 1);
     if (next != null && access.canPlay(next)) {
-      _pool.preloadEpisode(next, startAt: context.read<UserPrefs>().positionOf(next.id));
+      _pool.prefetchEpisode(next);
+      final poster = KImage.provider(next.poster, cacheWidth: _posterCacheWidth);
+      if (poster != null) unawaited(precacheImage(poster, context, onError: (_, _) {}));
     }
   }
 
-  Future<void> _onPageChanged(int i) async {
+  /// The current page plays well: now load the next part's video.
+  void _preloadNext(int i) {
+    if (i != _index || !mounted) return;
+    final next = _at(i + 1);
+    if (next == null || !context.read<AccessController>().canPlay(next)) return;
+    _pool.preloadEpisode(next, startAt: context.read<UserPrefs>().positionOf(next.id));
+  }
+
+  /// Page switches run once the swipe has settled, never mid-drag (no
+  /// player release / create or play / pause while the finger moves).
+  bool _onScroll(ScrollNotification n) {
+    final pager = _pager;
+    if (n is! ScrollEndNotification || n.depth != 0 || pager == null || !pager.hasClients) return false;
+    final page = pager.page;
+    if (page == null || (page - page.round()).abs() > 0.01) return false;
+    final i = page.round();
+    if (i != _index) unawaited(_onPageSettled(i));
+    return false;
+  }
+
+  Future<void> _onPageSettled(int i) async {
     final from = _index;
     setState(() => _index = i);
     _afterPageSettled(i);
@@ -257,33 +284,36 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     } else {
       final series = catalog.seriesById(_episodes.first.seriesId);
       final total = series == null ? _episodes.length : catalog.episodeCount(series);
-      body = PageView.builder(
-        controller: pager,
-        scrollDirection: Axis.vertical,
-        itemCount: _episodes.length,
-        onPageChanged: _onPageChanged,
-        itemBuilder: (context, i) {
-          final ep = _episodes[i];
-          final next = _at(i + 1);
-          return _EpisodePage(
-            key: ValueKey(ep.id),
-            episode: ep,
-            series: series,
-            next: next,
-            total: total,
-            locked: access.gate(ep) != Gate.open,
-            current: i == _index,
-            active: i == _index && !_covered && !_backgrounded,
-            heroTag: ep.id == widget.episodeId ? HeroTags.episode(ep.id) : null,
-            onClose: _close,
-            onSeries: () => _openSeries(ep.seriesId),
-            onPlayNext: () => _goTo(i + 1),
-            onEpisodes: _showEpisodes,
-            onUnlock: () async {
-              await _unlock(ep);
-            },
-          );
-        },
+      body = NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: PageView.builder(
+          controller: pager,
+          scrollDirection: Axis.vertical,
+          itemCount: _episodes.length,
+          itemBuilder: (context, i) {
+            final ep = _episodes[i];
+            final next = _at(i + 1);
+            return _EpisodePage(
+              key: ValueKey(ep.id),
+              episode: ep,
+              series: series,
+              next: next,
+              total: total,
+              locked: access.gate(ep) != Gate.open,
+              current: i == _index,
+              active: i == _index && !_covered && !_backgrounded,
+              heroTag: ep.id == widget.episodeId ? HeroTags.episode(ep.id) : null,
+              onClose: _close,
+              onSeries: () => _openSeries(ep.seriesId),
+              onPlayNext: () => _goTo(i + 1),
+              onEpisodes: _showEpisodes,
+              onUnlock: () async {
+                await _unlock(ep);
+              },
+              onReadyForPreload: () => _preloadNext(i),
+            );
+          },
+        ),
       );
     }
 
@@ -324,6 +354,7 @@ class _EpisodePage extends StatefulWidget {
     required this.onPlayNext,
     required this.onEpisodes,
     required this.onUnlock,
+    required this.onReadyForPreload,
   });
 
   final Episode episode;
@@ -343,6 +374,9 @@ class _EpisodePage extends StatefulWidget {
   final VoidCallback onPlayNext;
   final VoidCallback onEpisodes;
   final VoidCallback onUnlock;
+
+  /// The current video plays well enough to start loading the next one.
+  final VoidCallback onReadyForPreload;
 
   @override
   State<_EpisodePage> createState() => _EpisodePageState();
@@ -379,6 +413,18 @@ class _EpisodePageState extends State<_EpisodePage> {
   final List<_Burst> _bursts = [];
   int _burstId = 0;
 
+  /// Automatic retries after a network error (1 s, then 3 s) before the
+  /// Retry button shows.
+  int _retries = 0;
+  Timer? _retryTimer;
+  int _releasedRetries = 0;
+
+  /// The next part was asked to preload during this visit.
+  bool _preloadAsked = false;
+
+  /// The video was ready when the page appeared (preloaded): no fade-in.
+  bool _instant = false;
+
   Episode get ep => widget.episode;
 
   @override
@@ -386,7 +432,10 @@ class _EpisodePageState extends State<_EpisodePage> {
     super.initState();
     // A preloaded controller shows its first frame even before we're active.
     final pre = _pool.peek(ep.id);
-    if (pre != null && pre.value.isInitialized) _attach(pre);
+    if (pre != null && pre.value.isInitialized && !pre.value.hasError) {
+      _attach(pre);
+      _instant = true;
+    }
     if (widget.active && !widget.locked) unawaited(_acquire());
   }
 
@@ -395,6 +444,7 @@ class _EpisodePageState extends State<_EpisodePage> {
     super.didUpdateWidget(old);
     // Swiped away from a finished episode: next visit starts it again.
     if (old.current && !widget.current && _ended) _restartFromEnd();
+    if (widget.current && !old.current) _preloadAsked = false;
     if (widget.active != old.active || widget.locked != old.locked) {
       if (widget.active && !widget.locked) {
         unawaited(_acquire());
@@ -407,6 +457,8 @@ class _EpisodePageState extends State<_EpisodePage> {
   @override
   void dispose() {
     _tick?.cancel();
+    _retryTimer?.cancel();
+    PlaybackWakelock.set(this, false);
     _c?.removeListener(_onValue);
     if (!_ended) _savePosition();
     super.dispose();
@@ -422,10 +474,16 @@ class _EpisodePageState extends State<_EpisodePage> {
     _c = c..addListener(_onValue);
   }
 
-  Future<void> _acquire() async {
+  /// Retry button: a fresh round of automatic retries.
+  void _manualRetry() {
+    _retries = 0;
+    unawaited(_acquire());
+  }
+
+  Future<void> _acquire({bool retry = false}) async {
     if (QaScreens.posterOnly) return;
     var resumeAt = _prefs.positionOf(ep.id);
-    final broken = _error || (_c?.value.hasError ?? false);
+    final broken = retry || _error || (_c?.value.hasError ?? false);
     if (broken) {
       // Retry after a failure (network drop, offline): throw the dead
       // controller away and start a fresh one where the viewer was.
@@ -446,6 +504,8 @@ class _EpisodePageState extends State<_EpisodePage> {
       return;
     }
     if (_loading) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     setState(() {
       _loading = true;
       _error = false;
@@ -456,16 +516,46 @@ class _EpisodePageState extends State<_EpisodePage> {
       if (!mounted) return;
       _attach(c);
       _loading = false;
+      _releasedRetries = 0;
       setState(() {});
       _sync();
+    } on VideoReleased {
+      if (!mounted) return;
+      _loading = false;
+      // Evicted / released while loading (fast swipes): ask again if this
+      // page is still the one on screen.
+      if (widget.active && !widget.locked && _releasedRetries++ < 3) {
+        unawaited(_acquire());
+      } else {
+        setState(() {});
+      }
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = true;
-        _denied = e is VideoAccessDenied;
-      });
+      _loading = false;
+      _failed(denied: e is VideoAccessDenied);
     }
+  }
+
+  /// A load or playback failure: network errors retry on their own (1 s,
+  /// then 3 s, resuming where the viewer was); after that, or when the
+  /// server refused the episode, the error + Retry shows.
+  void _failed({bool denied = false}) {
+    PlaybackWakelock.set(this, false);
+    if (!denied && _retries < 2 && widget.active && !widget.locked) {
+      final wait = Duration(seconds: _retries == 0 ? 1 : 3);
+      _retries++;
+      _retryTimer?.cancel();
+      _retryTimer = Timer(wait, () {
+        _retryTimer = null;
+        if (mounted && widget.active && !widget.locked) unawaited(_acquire(retry: true));
+      });
+      setState(() {});
+      return;
+    }
+    setState(() {
+      _error = true;
+      _denied = denied;
+    });
   }
 
   /// Play when active and not paused/ended; otherwise pause.
@@ -480,6 +570,7 @@ class _EpisodePageState extends State<_EpisodePage> {
         unawaited(c.seekTo(Duration.zero));
       }
       if (!v.isPlaying) unawaited(c.play());
+      PlaybackWakelock.set(this, true);
       _tick ??= Timer.periodic(const Duration(seconds: 1), (_) => _saveTick());
     } else {
       _pause();
@@ -489,6 +580,7 @@ class _EpisodePageState extends State<_EpisodePage> {
   void _pause() {
     _tick?.cancel();
     _tick = null;
+    PlaybackWakelock.set(this, false);
     final c = _c;
     if (c != null && _ours && c.value.isPlaying) {
       unawaited(c.pause());
@@ -511,11 +603,17 @@ class _EpisodePageState extends State<_EpisodePage> {
   void _saveTick() {
     final c = _c;
     if (c == null || !_ours || !c.value.isPlaying) return;
+    _retries = 0; // playing fine again
     _lastPos = c.value.position;
     _prefs.saveProgress(ep.id, _lastPos);
     if (!_viewReported && _lastPos >= const Duration(seconds: 5)) {
       _viewReported = true;
+      Analytics.I.episodeStart(ep);
       Provider.of<UserSyncService?>(context, listen: false)?.reportView(ep.id);
+    }
+    // NextUp's sponsored card loads in the last 30 s, so it never pops in.
+    if (widget.current && c.value.duration - _lastPos <= const Duration(seconds: 30)) {
+      context.read<AdService>().preloadNextUpAd();
     }
   }
 
@@ -523,10 +621,11 @@ class _EpisodePageState extends State<_EpisodePage> {
     final c = _c;
     if (c == null || !mounted) return;
     final v = c.value;
-    if (v.hasError && !_error) {
-      setState(() => _error = true);
+    if (v.hasError) {
+      if (!_error && _retryTimer == null && !_loading) _failed();
       return;
     }
+    if (v.isPlaying && !v.isBuffering) _maybePreloadNext(v);
     if (v.isBuffering != _buffering || v.isInitialized != _initialized) {
       setState(() {
         _buffering = v.isBuffering;
@@ -545,12 +644,27 @@ class _EpisodePageState extends State<_EpisodePage> {
     if (atEnd && !_ended && widget.active) _onEnded();
   }
 
+  /// Loads the next part only once this one plays smoothly, so both never
+  /// split a slow connection: after ~5 s of playback, or in the last 25 s
+  /// (low-RAM phones: only the last 25 s).
+  void _maybePreloadNext(VideoPlayerValue v) {
+    if (_preloadAsked || !widget.current || widget.next == null) return;
+    final remaining = v.duration - v.position;
+    final nearEnd = v.duration > Duration.zero && remaining <= const Duration(seconds: 25);
+    final warm = !_pool.lowMemory && v.position >= const Duration(seconds: 5);
+    if (!nearEnd && !warm) return;
+    _preloadAsked = true;
+    widget.onReadyForPreload();
+  }
+
   void _onEnded() {
     _armed = false;
+    PlaybackWakelock.set(this, false);
     _tick?.cancel();
     _tick = null;
     _lastPos = Duration.zero;
     unawaited(_prefs.markCompleted(ep.id));
+    Analytics.I.episodeComplete(ep);
     context.read<AdService>().onEpisodeCompleted();
     setState(() {
       _ended = true;
@@ -640,10 +754,40 @@ class _EpisodePageState extends State<_EpisodePage> {
     // soft pulse in the middle if it lasts), so slow phones never look frozen.
     final waiting = widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
 
-    Widget poster = KImage(ep.poster, seed: ep.id, placeholderColor: Colors.black);
-    if (widget.heroTag != null) poster = Hero(tag: widget.heroTag!, child: poster);
+    // Tablets / unfolded foldables: the whole video over a blurred poster.
+    final whole = showWholeVideo(media.size);
+    Widget poster = KImage(
+      ep.poster,
+      seed: ep.id,
+      placeholderColor: Colors.black,
+      cacheWidth: _posterCacheWidth,
+      fit: whole ? BoxFit.contain : BoxFit.cover,
+    );
+    // The flight shows the list thumbnail (already decoded), not a black box.
+    if (widget.heroTag != null) poster = Hero(tag: widget.heroTag!, flightShuttleBuilder: _thumbShuttle, child: poster);
+
+    Widget? video;
+    if (ready) {
+      video = RepaintBoundary(
+        child: _FittedVideo(controller: c, whole: whole),
+      );
+      // Poster → first frame without a hard cut (instant when preloaded).
+      video = TweenAnimationBuilder<double>(
+        key: ObjectKey(c),
+        tween: Tween(begin: _instant || context.reduceMotion ? 1 : 0, end: 1),
+        duration: KMotion.imageFade,
+        builder: (context, o, child) => o >= 1 ? child! : Opacity(opacity: o, child: child),
+        child: video,
+      );
+    }
 
     final layers = <Widget>[
+      if (whole)
+        Positioned.fill(
+          child: VideoBackdrop(
+            child: KImage(ep.poster, seed: ep.id, placeholderColor: Colors.black, cacheWidth: 360),
+          ),
+        ),
       Positioned.fill(child: poster),
       // Video + anti-piracy: FLAG_SECURE (Android) while this is the current
       // page, blur while the iOS screen is recorded, moving viewer watermark
@@ -653,7 +797,7 @@ class _EpisodePageState extends State<_EpisodePage> {
           active: widget.current && !widget.locked,
           watermark: ready && _pool.watermarkOf(ep.id),
           userId: context.select<AuthService?, String?>((a) => a?.userId),
-          child: ready ? RepaintBoundary(child: _FittedVideo(controller: c)) : const SizedBox.expand(),
+          child: video ?? const SizedBox.expand(),
         ),
       ),
       if (widget.locked) const Positioned.fill(child: ColoredBox(color: Color(0x99000000))),
@@ -713,7 +857,7 @@ class _EpisodePageState extends State<_EpisodePage> {
               errorText: _denied ? s.videoLocked : s.videoError,
               retryLabel: s.retry,
               onUnlock: widget.onUnlock,
-              onRetry: _acquire,
+              onRetry: _manualRetry,
               pauseLabel: s.pause,
               playLabel: s.play,
             ),
@@ -754,9 +898,11 @@ class _EpisodePageState extends State<_EpisodePage> {
           onSeries: widget.onSeries,
         ),
       ),
-      // Right rail.
+      // Right rail: between the top bar and the captions, whatever the
+      // phone height and text size.
       Positioned(
         right: 12,
+        top: media.padding.top + 60,
         bottom: bottom + 166,
         child: _Rail(episode: ep, onEpisodes: widget.onEpisodes),
       ),
@@ -833,11 +979,28 @@ class _Burst {
 
 // ==================================================================== video
 
-/// Fills the screen with a vertical video; wide (16:9) videos are
+/// Poster decode width shared by the page and the next-part precache.
+const _posterCacheWidth = 720;
+
+/// Hero flight: the thumbnail the viewer tapped (already in memory).
+Widget _thumbShuttle(
+  BuildContext flight,
+  Animation<double> animation,
+  HeroFlightDirection direction,
+  BuildContext from,
+  BuildContext to,
+) {
+  final hero = (direction == HeroFlightDirection.push ? from.widget : to.widget) as Hero;
+  return hero.child;
+}
+
+/// Fills the screen with a vertical video on phones; on tablets ([whole])
+/// it shows whole over the blurred poster. Wide (16:9) videos are
 /// letterboxed instead of cropped.
 class _FittedVideo extends StatelessWidget {
-  const _FittedVideo({required this.controller});
+  const _FittedVideo({required this.controller, this.whole = false});
   final VideoPlayerController controller;
+  final bool whole;
 
   @override
   Widget build(BuildContext context) {
@@ -847,7 +1010,7 @@ class _FittedVideo extends StatelessWidget {
       color: wide ? Colors.black : Colors.transparent,
       child: SizedBox.expand(
         child: FittedBox(
-          fit: wide ? BoxFit.contain : BoxFit.cover,
+          fit: wide || whole ? BoxFit.contain : BoxFit.cover,
           clipBehavior: Clip.hardEdge,
           child: SizedBox(width: 1000 * ar, height: 1000, child: VideoPlayer(controller)),
         ),
@@ -1002,8 +1165,7 @@ class _Rail extends StatelessWidget {
     final liked = context.select<UserPrefs, bool>((p) => p.isLiked(episode.id));
     final saved = context.select<UserPrefs, bool>((p) => p.inMyList(episode.seriesId));
     final prefs = context.read<UserPrefs>();
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+    return VideoRail(
       children: [
         _RailButton(
           label: s.compactCount(episode.likes + (liked ? 1 : 0)),
@@ -1015,7 +1177,6 @@ class _Rail extends StatelessWidget {
             color: liked ? _heartRed : Colors.white,
           ),
         ),
-        const SizedBox(height: railGap),
         _RailButton(
           label: saved ? s.saved : s.save,
           onTap: () async {
@@ -1028,14 +1189,12 @@ class _Rail extends StatelessWidget {
             color: Colors.white,
           ),
         ),
-        const SizedBox(height: railGap),
         _RailButton(
           label: s.share,
           bg: _shareGreen,
           onTap: () => AppNav.showShareSheet(context, episode.id),
           child: const Icon(Icons.ios_share_rounded, size: 24, color: Colors.white),
         ),
-        const SizedBox(height: railGap),
         _RailButton(
           label: s.episodes,
           onTap: onEpisodes,

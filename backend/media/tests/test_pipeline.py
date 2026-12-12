@@ -114,6 +114,73 @@ class FakeSupabase(http.server.BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "version": 2})
 
 
+def extinf(playlist: str) -> list:
+    return [round(float(ln.split(":", 1)[1].rstrip(","))) for ln in playlist.splitlines()
+            if ln.startswith("#EXTINF:")]
+
+
+def stream_infs(master: str) -> list:
+    """[(uri, resolution, bandwidth)] in playlist order."""
+    out, lines = [], [ln.strip() for ln in master.splitlines()]
+    for i, ln in enumerate(lines):
+        if ln.startswith("#EXT-X-STREAM-INF:"):
+            uri = next(x for x in lines[i + 1:] if x and not x.startswith("#"))
+            res = ln.split("RESOLUTION=", 1)[1].split(",", 1)[0]
+            bw = int(ln.split("BANDWIDTH=", 1)[1].split(",", 1)[0])
+            out.append((uri, res, bw))
+    return out
+
+
+class EncodeSettings(unittest.TestCase):
+    """The ffmpeg command itself (no ffmpeg needed)."""
+
+    def capture(self, kind="episode", has_audio=True):
+        cmds = []
+
+        def fake_run(cmd, timeout=3600):
+            cmds.append(cmd)
+            raise package_hls.PackageError("stop")
+
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            open(src, "wb").close()
+            orig = (package_hls.run, package_hls.probe, package_hls.need_tools)
+            package_hls.run = fake_run
+            package_hls.probe = lambda _p: {"duration": 60.0, "has_audio": has_audio, "width": 1080, "height": 1920}
+            package_hls.need_tools = lambda: None
+            try:
+                with self.assertRaises(package_hls.PackageError):
+                    package_hls.package(src, "x", kind, ver="v1", out_dir=os.path.join(d, "o"))
+            finally:
+                package_hls.run, package_hls.probe, package_hls.need_tools = orig
+        return cmds[0]
+
+    def test_capped_crf_per_rung_audio(self):
+        cmd = self.capture()
+        self.assertFalse(any(a.startswith("-b:v") for a in cmd), "no fixed video bitrate")
+        for i, (_n, _w, _h, crf, maxrate, buf, akbps) in enumerate(package_hls.RENDITIONS):
+            self.assertEqual(cmd[cmd.index(f"-crf:v:{i}") + 1], str(crf))
+            self.assertEqual(cmd[cmd.index(f"-maxrate:v:{i}") + 1], f"{maxrate}k")
+            self.assertEqual(cmd[cmd.index(f"-bufsize:v:{i}") + 1], f"{buf}k")
+            self.assertEqual(cmd[cmd.index(f"-b:a:{i}") + 1], f"{akbps}k")
+        vsm = cmd[cmd.index("-var_stream_map") + 1]
+        self.assertTrue(vsm.startswith("v:0,a:0,name:480p "), vsm)
+        self.assertEqual(cmd[cmd.index("-hls_time") + 1], "2")
+        self.assertNotIn("-b:a:0", self.capture(has_audio=False))
+
+    def test_low_rungs_for_weak_networks(self):
+        peak = {n: mx + a for n, _w, _h, _c, mx, _b, a in package_hls.RENDITIONS}
+        self.assertLessEqual(peak["240p"], 400)
+        self.assertLessEqual(peak["360p"], 700)
+        self.assertEqual(package_hls.RENDITIONS[0][0], "480p")
+
+    def test_keyframe_plan(self):
+        self.assertEqual(package_hls.keyframe_expr("short"), "expr:gte(t,n_forced*2)")
+        e = package_hls.keyframe_expr("episode")
+        self.assertEqual(e, "expr:if(lt(t,4),gte(t,n_forced*2),gte(t,4+(n_forced-2)*4))")
+        self.assertIn("-force_key_frames", self.capture("short"))
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
 class PackageHls(unittest.TestCase):
     def test_package_verify_and_layout(self):
@@ -125,15 +192,26 @@ class PackageHls(unittest.TestCase):
             self.assertEqual(pkg.media_path, "v/ep-test/v1/master.m3u8")
             self.assertEqual(pkg.key_path, "k/ep-test/v1/key.bin")
             self.assertEqual(pkg.duration_sec, 9)
-            with open(os.path.join(pkg.local_dir, "720p", "index.m3u8")) as f:
-                pl = f.read()
-            self.assertIn('#EXT-X-KEY:METHOD=AES-128,URI="/k/ep-test/v1/key.bin"', pl)
-            self.assertNotIn("KEY_URI_PLACEHOLDER", pl)
-            self.assertEqual(pl.count("#EXTINF"), 3)  # 9 s / 4 s segments
+            self.assertEqual(pkg.renditions, ["480p", "720p", "360p", "240p"])
+            for name in pkg.renditions:
+                with open(os.path.join(pkg.local_dir, name, "index.m3u8")) as f:
+                    pl = f.read()
+                self.assertIn('#EXT-X-KEY:METHOD=AES-128,URI="/k/ep-test/v1/key.bin"', pl)
+                self.assertNotIn("KEY_URI_PLACEHOLDER", pl)
+                # 2 s, 2 s, then 4 s: same cut points in every rendition (aligned keyframes)
+                self.assertEqual(extinf(pl), [2, 2, 4, 1], name)
+                self.assertIn("#EXT-X-TARGETDURATION:4", pl)
             with open(os.path.join(pkg.local_dir, "master.m3u8")) as f:
                 master = f.read()
-            self.assertIn("720p/index.m3u8", master)
-            self.assertIn("480p/index.m3u8", master)
+            variants = stream_infs(master)
+            # iPhones start on the first entry: a modest rung, not 720p
+            self.assertEqual([v[0] for v in variants],
+                             ["480p/index.m3u8", "720p/index.m3u8", "360p/index.m3u8", "240p/index.m3u8"])
+            self.assertEqual([v[1] for v in variants], ["480x854", "720x1280", "360x640", "240x426"])
+            bw = {v[0][:4]: v[2] for v in variants}
+            self.assertTrue(bw["240p"] < bw["360p"] < bw["480p"] < bw["720p"], bw)
+            self.assertLess(bw["240p"], 450_000)
+            self.assertLess(bw["360p"], 800_000)
             self.assertFalse(os.path.exists(os.path.join(pkg.local_dir, "key.bin")))
             self.assertEqual(os.path.getsize(pkg.key_file), 16)
             rep = package_hls.verify(pkg)
@@ -150,6 +228,9 @@ class PackageHls(unittest.TestCase):
             pkg = package_hls.package(src, "sh-test", "short", out_dir=os.path.join(d, "o"), make_clip=False)
             self.assertTrue(pkg.media_path.startswith("s/sh-test/"))
             self.assertFalse(pkg.has_audio)
+            for name in pkg.renditions:
+                with open(os.path.join(pkg.local_dir, name, "index.m3u8")) as f:
+                    self.assertEqual(extinf(f.read()), [2, 2], name)  # shorts: 2 s throughout
             package_hls.verify(pkg)
 
     def test_tampered_key_fails_verify(self):
@@ -173,12 +254,16 @@ class PackageHls(unittest.TestCase):
             self.assertIn(b"TUPLTYPE RGB_ALPHA", data)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 64  # upload() opens 8 connections at once; the default 5 resets some
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
 class IncomingWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.s3 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeS3)
-        cls.sb = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeSupabase)
+        cls.s3 = Server(("127.0.0.1", 0), FakeS3)
+        cls.sb = Server(("127.0.0.1", 0), FakeSupabase)
         for s in (cls.s3, cls.sb):
             threading.Thread(target=s.serve_forever, daemon=True).start()
         cls.r2 = r2.R2Client(FAKE_AK, FAKE_SK, "kahani-media",

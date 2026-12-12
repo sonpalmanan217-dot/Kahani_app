@@ -5,6 +5,7 @@ import { AuthUnavailableError } from "../_shared/rest.ts";
 import { envOf } from "./fakes.ts";
 import { fakeRest, USERS } from "./fakes.ts";
 import { supabaseVideoTokenDb } from "../video-token/db.ts";
+import { adUnlockBatch, type BatchEpisode } from "../_shared/ad_unlocks.ts";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 const NOW_S = NOW.getTime() / 1000;
@@ -55,7 +56,34 @@ const ROWS: Record<string, MediaRow> = {
     media_path: "v/pending/a/master.m3u8",
     video_url: "",
   },
+  ad7: {
+    id: "ad7",
+    status: "published",
+    publish_at: ago(5),
+    access: "ad",
+    media_path: "v/ad7/a1/master.m3u8",
+    video_url: "",
+  },
   sh: { id: "sh", status: "published", publish_at: ago(1), media_path: "s/sh/v1/master.m3u8", video_url: "" },
+  // Parts of an exclusive (Premium-only) series.
+  exFree: {
+    id: "exFree",
+    status: "published",
+    publish_at: ago(5),
+    access: "free",
+    media_path: "v/exFree/a1/master.m3u8",
+    video_url: "",
+    exclusive: true,
+  },
+  exAd: {
+    id: "exAd",
+    status: "published",
+    publish_at: ago(5),
+    access: "ad",
+    media_path: "v/exAd/a1/master.m3u8",
+    video_url: "",
+    exclusive: true,
+  },
   hiddenEp: {
     id: "hiddenEp",
     status: "published",
@@ -65,7 +93,75 @@ const ROWS: Record<string, MediaRow> = {
     video_url: "",
     series_hidden: true,
   },
+  soon: {
+    id: "soon",
+    status: "published",
+    publish_at: ago(-2),
+    access: "free",
+    media_path: "v/soon/a1/master.m3u8",
+    video_url: "",
+  },
 };
+
+// The series of "ad" (part 5): 6 is free, 7-9 need an ad, 10 is Premium, 11 is not out yet.
+const SERIES: BatchEpisode[] = [
+  {
+    id: "ad",
+    episode_number: 5,
+    access: "ad",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "free6",
+    episode_number: 6,
+    access: "free",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "ad7",
+    episode_number: 7,
+    access: "ad",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "ad8",
+    episode_number: 8,
+    access: "ad",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "ad9",
+    episode_number: 9,
+    access: "ad",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "prem10",
+    episode_number: 10,
+    access: "premium",
+    status: "published",
+    publish_at: ago(5),
+    media_path: "v/x/1/master.m3u8",
+  },
+  {
+    id: "ad11",
+    episode_number: 11,
+    access: "ad",
+    status: "published",
+    publish_at: ago(-5),
+    media_path: "v/x/1/master.m3u8",
+  },
+];
 
 function fakeDb(
   o: {
@@ -88,9 +184,11 @@ function fakeDb(
     getRow: (_k, id) => Promise.resolve(ROWS[id] ?? null),
     premiumUntil: () => Promise.resolve(o.premiumUntil ?? null),
     hasAdUnlock: (_u, e) => Promise.resolve((o.unlocked ?? false) || unlocks.includes(e)),
-    addAdUnlock: (_u, e) => {
-      unlocks.push(e);
-      return Promise.resolve();
+    addAdUnlocks: (_u, e, _s, count, now) => {
+      const tapped = SERIES.find((x) => x.id === e) ?? { id: e, episode_number: 0 };
+      const ids = adUnlockBatch(tapped, SERIES, count, now);
+      for (const id of ids) if (!unlocks.includes(id)) unlocks.push(id);
+      return Promise.resolve(ids);
     },
     rateLimit: (_u, bucket, _w, max) => {
       hits[bucket] = (hits[bucket] ?? 0) + 1;
@@ -155,17 +253,79 @@ Deno.test("video-token: ad episode locked, unlocks via SSV row or rate-limited c
   const f = fakeDb();
   res = await call(f.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", CLAIMS_ON);
   assertEquals(res.status, 200);
-  assertEquals(f.unlocks, ["ad"]);
+  assertEquals(f.unlocks, ["ad", "ad7", "ad8"], "one ad = the next 3 'ad' parts (free part 6 skipped)");
+  assertEquals(f.hits["ad_claim"], 1, "counted as one claim");
   // claims are capped per day (AD_CLAIMS_PER_DAY=2)
   const g = fakeDb();
   g.hits["ad_claim"] = 2;
   res = await call(g.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", CLAIMS_ON);
   assertEquals(res.status, 429);
-  // brand-new (throwaway anonymous) accounts cannot claim
+  // default: no account-age wait, a brand-new account unlocks right away
   const fresh = fakeDb({ createdAt: new Date(NOW.getTime() - 60_000).toISOString() });
   res = await call(fresh.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", CLAIMS_ON);
+  assertEquals(res.status, 200);
+  assertEquals(fresh.unlocks, ["ad", "ad7", "ad8"]);
+  // optional wait (AD_CLAIM_MIN_ACCOUNT_AGE_SEC > 0): too-new accounts cannot claim
+  const waitEnv = envOf({ ...ENV_VARS, ADMOB_SSV_REQUIRED: "false", AD_CLAIM_MIN_ACCOUNT_AGE_SEC: "600" });
+  const young = fakeDb({ createdAt: new Date(NOW.getTime() - 60_000).toISOString() });
+  res = await call(young.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", waitEnv);
   assertEquals(res.status, 403);
-  assertEquals(fresh.unlocks, []);
+  assertEquals(young.unlocks, []);
+  assertEquals(
+    (await call(fakeDb().db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", waitEnv)).status,
+    200,
+  );
+});
+
+Deno.test("video-token: one accepted ad claim opens the following parts without new claims", async () => {
+  const f = fakeDb();
+  assertEquals((await call(f.db, { kind: "episode", id: "ad7" })).status, 403);
+  const res = await call(f.db, { kind: "episode", id: "ad", ad_unlocked: true }, "Bearer good", CLAIMS_ON);
+  assertEquals(res.status, 200);
+  // The app sends ad_unlocked for every part it unlocked locally; those already
+  // recorded play without another claim.
+  assertEquals(
+    (await call(f.db, { kind: "episode", id: "ad7", ad_unlocked: true }, "Bearer good", CLAIMS_ON)).status,
+    200,
+  );
+  assertEquals(f.hits["ad_claim"], 1);
+
+  const one = fakeDb();
+  const env1 = envOf({ ...ENV_VARS, ADMOB_SSV_REQUIRED: "false", AD_UNLOCK_EPISODES: "1" });
+  assertEquals(
+    (await call(one.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", env1)).status,
+    200,
+  );
+  assertEquals(one.unlocks, ["ad"]);
+});
+
+Deno.test("ad batch: next 'ad' parts that are out, in order, tapped one first", () => {
+  const now = NOW;
+  const tapped = SERIES[0];
+  assertEquals(adUnlockBatch(tapped, SERIES, 3, now), ["ad", "ad7", "ad8"]);
+  assertEquals(adUnlockBatch(tapped, SERIES, 1, now), ["ad"]);
+  // Premium part 10 and unreleased 11 are never included.
+  assertEquals(adUnlockBatch(tapped, SERIES, 10, now), ["ad", "ad7", "ad8", "ad9"]);
+  assertEquals(adUnlockBatch(SERIES[4], SERIES, 3, now), ["ad9"], "last 'ad' part");
+  // Order comes from episode_number, not from the list order.
+  assertEquals(adUnlockBatch(tapped, [...SERIES].reverse(), 3, now), ["ad", "ad7", "ad8"]);
+  // Unpublished parts are skipped.
+  const pending = SERIES.map((e) => e.id === "ad7" ? { ...e, status: "pending_review" } : e);
+  assertEquals(adUnlockBatch(tapped, pending, 3, now), ["ad", "ad8", "ad9"]);
+  // Parts with no video yet are not in the catalog, so the app skips them too.
+  const noVideo = SERIES.map((e) => e.id === "ad7" ? { ...e, media_path: null, video_url: "" } : e);
+  assertEquals(adUnlockBatch(tapped, noVideo, 3, now), ["ad", "ad8", "ad9"]);
+  const legacy = SERIES.map((e) => e.id === "ad7" ? { ...e, media_path: null, video_url: "https://cdn/x.mp4" } : e);
+  assertEquals(adUnlockBatch(tapped, legacy, 3, now), ["ad", "ad7", "ad8"]);
+});
+
+Deno.test("ad batch: AD_UNLOCK_EPISODES (default 3, bad values fall back, capped)", async () => {
+  const { adUnlockCount } = await import("../_shared/ad_unlocks.ts");
+  assertEquals(adUnlockCount(envOf({})), 3);
+  assertEquals(adUnlockCount(envOf({ AD_UNLOCK_EPISODES: "5" })), 5);
+  assertEquals(adUnlockCount(envOf({ AD_UNLOCK_EPISODES: "0" })), 3);
+  assertEquals(adUnlockCount(envOf({ AD_UNLOCK_EPISODES: "abc" })), 3);
+  assertEquals(adUnlockCount(envOf({ AD_UNLOCK_EPISODES: "1000" })), 50);
 });
 
 Deno.test("video-token: premium episode + watermark; offline needs premium", async () => {
@@ -193,6 +353,31 @@ Deno.test("video-token: premium episode + watermark; offline needs premium", asy
   assertEquals((await r2.json()).reason, "offline_needs_premium");
 });
 
+Deno.test("video-token: exclusive series needs Premium, even with an ad claim or SSV unlock", async () => {
+  for (const id of ["exFree", "exAd"]) {
+    // Plain request, recorded SSV unlock, and an accepted-mode client claim: all refused.
+    for (
+      const [o, body, env] of [
+        [{}, { kind: "episode", id }, ENV],
+        [{ unlocked: true }, { kind: "episode", id }, ENV],
+        [{}, { kind: "episode", id, ad_completed: true }, CLAIMS_ON],
+        [{}, { kind: "episode", id, ad_unlocked: true, offline: true }, CLAIMS_ON],
+      ] as const
+    ) {
+      const f = fakeDb(o);
+      const res = await call(f.db, body, "Bearer good", env);
+      assertEquals(res.status, 403, id);
+      assertEquals(await res.json(), { error: "locked", reason: "needs_premium" });
+      assertEquals(f.unlocks, [], "no ad unlock recorded");
+      assertEquals(f.hits["ad_claim"], undefined, "no ad claim spent");
+    }
+    const ok = await call(fakeDb({ premiumUntil: "2027-01-01T00:00:00Z" }).db, { kind: "episode", id });
+    assertEquals(ok.status, 200);
+    assertEquals((await ok.json()).watermark, true);
+    assertEquals((await call(fakeDb({ admin: true }).db, { kind: "episode", id })).status, 200);
+  }
+});
+
 Deno.test("video-token: legacy rows return the public video_url; shorts work; admin previews", async () => {
   const j = await (await call(fakeDb().db, { kind: "episode", id: "legacy" })).json();
   assertEquals(j.url, "https://x/y.mp4");
@@ -205,6 +390,13 @@ Deno.test("video-token: legacy rows return the public video_url; shorts work; ad
 Deno.test("video-token: hidden series is invisible except to admins", async () => {
   assertEquals((await call(fakeDb().db, { kind: "episode", id: "hiddenEp" })).status, 404);
   assertEquals((await call(fakeDb({ admin: true }).db, { kind: "episode", id: "hiddenEp" })).status, 200);
+});
+
+Deno.test("video-token: not out yet is 404 for everyone, Premium included (no early access)", async () => {
+  const premiumUntil = new Date(NOW.getTime() + 30 * 86400_000).toISOString();
+  assertEquals((await call(fakeDb().db, { kind: "episode", id: "soon" })).status, 404);
+  assertEquals((await call(fakeDb({ premiumUntil }).db, { kind: "episode", id: "soon" })).status, 404);
+  assertEquals((await call(fakeDb({ admin: true }).db, { kind: "episode", id: "soon" })).status, 200, "admin preview");
 });
 
 Deno.test("video-token: Auth outage is 503 + Retry-After, not 401", async () => {
@@ -242,8 +434,23 @@ Deno.test("video-token: CORS preflight", async () => {
 
 Deno.test("video-token db: Supabase REST queries", async () => {
   const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/episodes" && c.query.includes("select=id,series_id,episode_number")) {
+      return [{ id: "ad", series_id: "s1", episode_number: 5 }];
+    }
+    if (c.path === "/rest/v1/episodes" && c.query.includes("series_id=eq.s1")) {
+      return [
+        {
+          id: "ad7",
+          episode_number: 7,
+          access: "ad",
+          status: "published",
+          publish_at: ago(5),
+          media_path: "v/a/1/m.m3u8",
+        },
+      ];
+    }
     if (c.path === "/rest/v1/episodes") {
-      return [{ ...ROWS.prem, series: { app_only: true, hidden: false } }];
+      return [{ ...ROWS.prem, series: { app_only: true, hidden: false, exclusive: true } }];
     }
     if (c.path === "/rest/v1/rpc/hit_rate_limit") return true;
     if (c.path === "/rest/v1/entitlements") return [{ premium_until: "2027-01-01T00:00:00Z" }];
@@ -255,13 +462,22 @@ Deno.test("video-token db: Supabase REST queries", async () => {
   const row = await db.getRow("episode", "prem");
   assertEquals(row?.app_only, true);
   assertEquals(row?.series_hidden, false);
-  assert(calls.at(-1)!.query.includes("series(app_only,hidden)"));
+  assertEquals(row?.exclusive, true);
+  assert(calls.at(-1)!.query.includes("series(app_only,hidden,exclusive)"));
   assertEquals(await db.premiumUntil("u"), "2027-01-01T00:00:00Z");
   assertEquals(await db.rateLimit("u", "video_token", 3600, 300), true);
   assertEquals(calls.at(-1)!.body, { p_user: "u", p_bucket: "video_token", p_window_seconds: 3600, p_max: 300 });
-  await db.addAdUnlock("u", "ad", "client");
+  assertEquals(await db.addAdUnlocks("u", "ad", "client", 3, NOW), ["ad", "ad7"]);
+  const next = calls.at(-2)!;
+  assert(next.query.includes("series_id=eq.s1&episode_number=gt.5&access=eq.ad&status=eq.published"), next.query);
+  assert(next.query.includes(`publish_at=lte.${NOW.toISOString()}&order=episode_number.asc&limit=2`), next.query);
+  assert(next.query.includes("&or=(media_path.like._*,video_url.like._*)"), next.query);
   assertEquals(calls.at(-1)!.prefer, "return=minimal,resolution=ignore-duplicates");
   assert(calls.at(-1)!.query.includes("on_conflict=user_id,episode_id"));
+  assertEquals(calls.at(-1)!.body, [
+    { user_id: "u", episode_id: "ad", source: "client" },
+    { user_id: "u", episode_id: "ad7", source: "client" },
+  ]);
   assertEquals(await db.isAdmin("00000000-0000-0000-0000-000000000002"), true);
 });
 
@@ -285,4 +501,50 @@ Deno.test("rest.getUser: 401 -> null, 5xx/429/network -> AuthUnavailableError", 
     netThrew = e instanceof AuthUnavailableError;
   }
   assert(netThrew, "network error");
+});
+
+Deno.test("video-token: rate limit + lookups run as one parallel round", async () => {
+  const started: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => release = r);
+  const base = fakeDb({ unlocked: true }).db;
+  const wrap = <A extends unknown[], R>(name: string, f: (...a: A) => Promise<R>) => async (...a: A) => {
+    started.push(name);
+    await gate;
+    return f(...a);
+  };
+  const db: VideoTokenDb = {
+    ...base,
+    rateLimit: wrap("rateLimit", base.rateLimit),
+    getRow: wrap("getRow", base.getRow),
+    isAdmin: wrap("isAdmin", base.isAdmin),
+    premiumUntil: wrap("premiumUntil", base.premiumUntil),
+    hasAdUnlock: wrap("hasAdUnlock", base.hasAdUnlock),
+  };
+  const pending = call(db, { kind: "episode", id: "ad" });
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(started.sort(), ["getRow", "hasAdUnlock", "isAdmin", "premiumUntil", "rateLimit"]);
+  release();
+  assertEquals((await pending).status, 200, "unlocked 'ad' part plays");
+
+  // Shorts never look up ad unlocks; an unlock row does not open a free/Premium decision.
+  started.length = 0;
+  assertEquals((await call(db, { kind: "short", id: "sh" })).status, 200);
+  assert(!started.includes("hasAdUnlock"));
+  assertEquals((await call(db, { kind: "episode", id: "prem" })).status, 403);
+  assertEquals((await call(db, { kind: "episode", id: "exAd" })).status, 403, "exclusive: unlock ignored");
+});
+
+Deno.test("video-token: rate limited wins even when a lookup fails", async () => {
+  const d = fakeDb({ limit: 0 });
+  const db: VideoTokenDb = { ...d.db, getRow: () => Promise.reject(new Error("db down")) };
+  const res = await call(db, { kind: "episode", id: "free" });
+  assertEquals(res.status, 429);
+  assert(res.headers.get("retry-after"));
+  // not rate limited: the failed lookup is a 500, as before
+  const ok = fakeDb();
+  assertEquals(
+    (await call({ ...ok.db, getRow: () => Promise.reject(new Error("x")) }, { kind: "episode", id: "free" })).status,
+    500,
+  );
 });

@@ -10,7 +10,7 @@
 --                                (The app signs every device in anonymously, so every
 --                                viewer is a "signed-in user" with a user id.)
 --   * Admins (table `admins`)  : read and write ALL content, incl. pending rows,
---                                media jobs and publish log. Owners manage admins.
+--                                media jobs, publish log and analytics. Owners manage admins.
 --   * Service role (servers)   : everything. Used by Edge Functions and Hermes only.
 --
 -- Field meanings: docs/CONTENT_CONTRACT.md.
@@ -102,6 +102,8 @@ alter table public.genres   add column if not exists updated_at timestamptz not 
 
 alter table public.series   add column if not exists hidden     boolean not null default false; -- true = only admins see it
 alter table public.series   add column if not exists updated_at timestamptz not null default now();
+-- true = Premium-only series: every episode needs Premium, ad unlocks never open it.
+alter table public.series   add column if not exists exclusive  boolean not null default false;
 
 -- Media on Cloudflare R2 (private, encrypted HLS): 'v/<episodeId>/<ver>/master.m3u8'.
 -- Played only through the video-token Edge Function. video_url stays for legacy/demo mp4.
@@ -250,6 +252,8 @@ $$;
 
 -- ---------------------------------------------------------------- ad unlocks
 -- One row = this user unlocked this 'ad' episode by finishing a rewarded ad.
+-- One ad inserts a batch: the episode plus the next 'ad' episodes of its series
+-- (AD_UNLOCK_EPISODES, default 3; found with episodes_series_idx).
 -- Inserted only by Edge Functions (admob-ssv, or video-token's rate-limited client claim).
 create table if not exists public.ad_unlocks (
   user_id     uuid not null references auth.users(id) on delete cascade,
@@ -577,17 +581,19 @@ create policy "public read genres" on public.genres for select using (true);
 drop policy if exists "public read series" on public.series;
 create policy "public read series" on public.series for select using (not hidden);
 
--- Published episodes up to 1 day early (Premium early access; the app locks the early window),
--- never from a hidden series. Legacy rows keep a PUBLIC mp4 link in video_url, which would
--- bypass video-token's premium / ad / early-access checks: those rows are listed publicly only
--- when they are free and already released (the CDN catalog never contains video_url; playback
--- goes through video-token). Re-package legacy premium/ad videos to HLS (media_path).
+-- Published episodes that are out now (scheduled ones stay hidden from everyone, Premium
+-- included), never from a hidden series. Legacy rows keep a PUBLIC mp4 link in video_url,
+-- which would bypass video-token's premium / ad checks: those rows are listed publicly only
+-- when they are free (the CDN catalog never contains video_url; playback goes through
+-- video-token). Re-package legacy premium/ad videos to HLS (media_path).
+-- Episodes of an exclusive (Premium-only) series never count as free here.
 drop policy if exists "public read published episodes" on public.episodes;
 create policy "public read published episodes" on public.episodes
   for select using (
-    status = 'published' and publish_at <= now() + interval '1 day'
+    status = 'published' and publish_at <= now()
     and exists (select 1 from public.series s where s.id = series_id and not s.hidden)
-    and (video_url = '' or (access = 'free' and publish_at <= now()))
+    and (video_url = '' or (access = 'free'
+      and not exists (select 1 from public.series x where x.id = series_id and x.exclusive)))
   );
 
 drop policy if exists "public read published shorts" on public.shorts;
@@ -670,6 +676,193 @@ drop policy if exists "admin read publish log" on public.catalog_publish_log;
 create policy "admin read publish log" on public.catalog_publish_log for select to authenticated
   using ((select public.is_admin()));
 
+-- ================================================================ analytics (daily counts, no raw events)
+-- Written only by the `track` Edge Function (the app's batched events) and by
+-- revenuecat-webhook, through analytics_ingest() (service role). Read by admins
+-- through admin_analytics() (admin panel > Analytics). Days are IST dates.
+-- Size stays small on the free tier: one row per (day, metric, dim) and one row
+-- per user (first/last active day, install source, funnel steps). Raw events
+-- are never stored; per-episode rows are pruned after 120 days, the rest after 400.
+create table if not exists public.analytics_daily (
+  day     date   not null,
+  metric  text   not null,                    -- 'dau', 'new_users', 'ad_unlock', 'episode_start', ...
+  dim     text   not null default '',         -- e.g. share target, install source, '<seriesId>#<part>'
+  count   bigint not null default 0,
+  primary key (day, metric, dim)
+);
+
+-- One row per viewer (anonymous ids included). Deleted with the account.
+create table if not exists public.analytics_users (
+  user_id     uuid primary key references auth.users (id) on delete cascade,
+  first_day   date not null,                  -- first day seen (IST)
+  last_day    date not null,                  -- last day counted as active
+  source      text,                           -- install source, once
+  funnel      smallint not null default 0,    -- bits: 1 insta, 2 part2, 4 ad, 8 premium
+  last_batch  text not null default ''        -- the app's last batch id (a retried batch counts once)
+);
+
+-- Adds n to one daily counter.
+create or replace function public.analytics_bump(p_day date, p_metric text, p_dim text, p_n bigint default 1)
+returns void language sql security definer set search_path = public as $$
+  insert into public.analytics_daily (day, metric, dim, count) values (p_day, p_metric, coalesce(p_dim, ''), p_n)
+  on conflict (day, metric, dim) do update set count = public.analytics_daily.count + excluded.count;
+$$;
+
+-- p_counts: [{"day":"2026-12-12","metric":"share","dim":"whatsappStatus","n":2}, ...] (summed already)
+-- p_days:   IST days the user was active in this batch, oldest first -> 'dau', 'ret_d1', 'ret_d7'
+-- p_source: install source (counted once per user, on their first day)
+-- p_steps:  [{"day":"…","step":"insta"|"part2"|"ad"|"premium"}] in order. A step counts once per
+--           user and only after the one before it (premium only needs part2).
+-- p_user null = server-side counts only (revenuecat-webhook).
+-- Returns 'ok', 'duplicate' (same batch id as last time) or 'limited' (600 batches a day).
+create or replace function public.analytics_ingest(
+  p_user uuid, p_batch text, p_counts jsonb,
+  p_days date[] default '{}', p_source text default null, p_steps jsonb default '[]')
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  v_today date := (now() at time zone 'Asia/Kolkata')::date;
+  v_steps constant text[] := array['insta', 'part2', 'ad', 'premium'];
+  u     public.analytics_users;
+  d     date;
+  st    jsonb;
+  v_i   int;
+  v_bit int;
+  v_need int;
+begin
+  if p_user is not null then
+    if not public.hit_rate_limit(p_user, 'track', 86400, 600) then return 'limited'; end if;
+    d := coalesce(p_days[1], v_today);
+    insert into public.analytics_users (user_id, first_day, last_day) values (p_user, d, d - 1)
+    on conflict (user_id) do nothing;
+    if found then perform public.analytics_bump(d, 'new_users', ''); end if;
+    select * into u from public.analytics_users where user_id = p_user for update;
+    if coalesce(p_batch, '') <> '' and u.last_batch = p_batch then return 'duplicate'; end if;
+
+    foreach d in array coalesce(p_days, '{}'::date[]) loop
+      if d > u.last_day and d <= v_today + 1 then
+        perform public.analytics_bump(d, 'dau', '');
+        if d = u.first_day + 1 then perform public.analytics_bump(u.first_day, 'ret_d1', ''); end if;
+        if d = u.first_day + 7 then perform public.analytics_bump(u.first_day, 'ret_d7', ''); end if;
+        u.last_day := d;
+      end if;
+    end loop;
+
+    if p_source is not null and u.source is null then
+      u.source := left(p_source, 20);
+      perform public.analytics_bump(u.first_day, 'install_source', u.source);
+    end if;
+
+    for st in select * from jsonb_array_elements(coalesce(p_steps, '[]'::jsonb)) loop
+      v_i := array_position(v_steps, st->>'step');
+      continue when v_i is null;
+      v_bit := 1 << (v_i - 1);
+      v_need := case v_i when 1 then 0 when 4 then 2 else 1 << (v_i - 2) end;
+      if u.funnel & v_bit = 0 and (v_need = 0 or u.funnel & v_need <> 0) then
+        u.funnel := u.funnel | v_bit;
+        perform public.analytics_bump((st->>'day')::date, 'funnel', st->>'step');
+      end if;
+    end loop;
+
+    update public.analytics_users
+       set last_day = u.last_day, source = u.source, funnel = u.funnel, last_batch = coalesce(p_batch, '')
+     where user_id = p_user;
+  end if;
+
+  insert into public.analytics_daily (day, metric, dim, count)
+  select (c->>'day')::date, left(c->>'metric', 40), left(coalesce(c->>'dim', ''), 100), sum((c->>'n')::bigint)
+    from jsonb_array_elements(coalesce(p_counts, '[]'::jsonb)) c
+   where (c->>'day')::date between v_today - 8 and v_today + 1 and (c->>'n')::bigint > 0
+   group by 1, 2, 3
+  on conflict (day, metric, dim) do update set count = public.analytics_daily.count + excluded.count;
+
+  -- Housekeeping now and then (no pg_cron needed).
+  if random() < 0.002 then
+    delete from public.analytics_daily
+     where day < v_today - 400
+        or (day < v_today - 120 and metric in ('episode_start', 'episode_complete', 'part2_start'));
+  end if;
+  return 'ok';
+end $$;
+
+-- Admin panel > Analytics: everything for the last p_days IST days (1-120) in one call.
+-- days:      [{day, dau, new_users, app_open, ad_unlock, ..., "premium_purchase:app": n}]
+-- sources / funnel / shares: {dim: total}
+-- retention: [{day, new_users, d1, d7}] per first day
+-- series:    [{id, title, parts: [{ep, starts, completes}]}] (top 12 by starts)
+create or replace function public.admin_analytics(p_days int default 30)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  v_today date := (now() at time zone 'Asia/Kolkata')::date;
+  v_from  date;
+  v_out   jsonb;
+begin
+  if not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
+  v_from := v_today - (least(greatest(coalesce(p_days, 30), 1), 120) - 1);
+  with d as (
+    select day, metric, dim, count from public.analytics_daily where day between v_from and v_today
+  ), per_day as (
+    select day, jsonb_object_agg(k, n) as vals from (
+      select day, case when metric = 'premium_purchase' then metric || ':' || dim else metric end as k,
+             sum(count) as n
+        from d where metric not in ('funnel', 'install_source', 'ret_d1', 'ret_d7')
+       group by 1, 2
+    ) x group by day
+  ), eps as (
+    select split_part(dim, '#', 1) as sid, split_part(dim, '#', 2)::int as ep,
+           sum(count) filter (where metric = 'episode_start') as starts,
+           sum(count) filter (where metric = 'episode_complete') as completes
+      from d where metric in ('episode_start', 'episode_complete') and dim ~ '^[^#]+#[0-9]{1,4}$'
+     group by 1, 2
+  ), top as (
+    select sid, sum(starts) as total from eps group by sid order by total desc nulls last limit 12
+  )
+  select jsonb_build_object(
+    'from', v_from,
+    'today', v_today,
+    'days', (select coalesce(jsonb_agg(jsonb_build_object('day', g.day) || coalesce(p.vals, '{}'::jsonb) order by g.day), '[]'::jsonb)
+               from (select generate_series(v_from, v_today, interval '1 day')::date as day) g
+               left join per_day p on p.day = g.day),
+    'sources', (select coalesce(jsonb_object_agg(dim, n), '{}'::jsonb)
+                  from (select dim, sum(count) n from d where metric = 'install_source' group by dim) x),
+    'funnel', (select coalesce(jsonb_object_agg(dim, n), '{}'::jsonb)
+                 from (select dim, sum(count) n from d where metric = 'funnel' group by dim) x),
+    'shares', (select coalesce(jsonb_object_agg(dim, n), '{}'::jsonb)
+                 from (select dim, sum(count) n from d where metric = 'share' group by dim) x),
+    'retention', (select coalesce(jsonb_agg(jsonb_build_object('day', day, 'new_users', nu, 'd1', d1, 'd7', d7)
+                                            order by day), '[]'::jsonb)
+                    from (select day,
+                                 coalesce(sum(count) filter (where metric = 'new_users'), 0) as nu,
+                                 coalesce(sum(count) filter (where metric = 'ret_d1'), 0) as d1,
+                                 coalesce(sum(count) filter (where metric = 'ret_d7'), 0) as d7
+                            from d where metric in ('new_users', 'ret_d1', 'ret_d7') group by day) r
+                   where nu > 0),
+    'series', (select coalesce(jsonb_agg(jsonb_build_object(
+                   'id', t.sid,
+                   'title', coalesce(nullif(s.title_en, ''), s.title, t.sid),
+                   'parts', (select jsonb_agg(jsonb_build_object('ep', e.ep, 'starts', coalesce(e.starts, 0),
+                                                                 'completes', coalesce(e.completes, 0)) order by e.ep)
+                               from eps e where e.sid = t.sid)) order by t.total desc nulls last), '[]'::jsonb)
+                 from top t left join public.series s on s.id = t.sid)
+  ) into v_out;
+  return v_out;
+end $$;
+
+revoke execute on function public.analytics_bump(date, text, text, bigint) from public, anon, authenticated;
+revoke execute on function public.analytics_ingest(uuid, text, jsonb, date[], text, jsonb) from public, anon, authenticated;
+revoke execute on function public.admin_analytics(int) from public, anon;
+grant execute on function public.analytics_bump(date, text, text, bigint),
+  public.analytics_ingest(uuid, text, jsonb, date[], text, jsonb) to service_role;
+grant execute on function public.admin_analytics(int) to authenticated, service_role;
+
+revoke all on public.analytics_daily, public.analytics_users from anon, authenticated;
+grant select on public.analytics_daily to authenticated;            -- RLS: admins only
+grant all on public.analytics_daily, public.analytics_users to service_role;
+alter table public.analytics_daily enable row level security;
+alter table public.analytics_users enable row level security;       -- no policies: service role only
+drop policy if exists "admin read analytics" on public.analytics_daily;
+create policy "admin read analytics" on public.analytics_daily for select to authenticated
+  using ((select public.is_admin()));
+
 -- ================================================================ legacy public storage bucket (v3)
 -- Kept for old mp4 uploads. New videos live on private Cloudflare R2.
 do $$ begin
@@ -693,8 +886,8 @@ insert into public.genres (id, title, title_en, sort_order) values
 on conflict (id) do nothing;
 
 -- ================================================================ REQUIRED at launch: re-publish the catalog every 15 min
--- The public catalog only lists episodes whose publish_at is within 24 h of the
--- moment it was built (shorts: already released). Scheduled content therefore
+-- The public catalog only lists episodes and shorts already released when it was
+-- built (no early window). Scheduled content therefore
 -- reaches the app only when the catalog is rebuilt. The admin panel re-publishes
 -- after every save, and this cron covers everything scheduled ahead of time.
 -- Step-by-step (docs/LAUNCH_CHECKLIST.md, step 4):

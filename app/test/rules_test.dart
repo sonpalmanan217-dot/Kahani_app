@@ -13,8 +13,56 @@ Episode ep({EpisodeAccess access = EpisodeAccess.free, required DateTime publish
   access: access,
 );
 
+Episode part(int n, {EpisodeAccess access = EpisodeAccess.ad, String series = 's', DateTime? publishAt}) => Episode(
+  id: '$series-$n',
+  seriesId: series,
+  episodeNumber: n,
+  title: 't',
+  videoUrl: 'https://x/v.mp4',
+  durationSec: 100,
+  publishAt: publishAt ?? DateTime.utc(2026, 1, 1),
+  access: access,
+);
+
 void main() {
   final now = DateTime.utc(2026, 12, 5, 12);
+
+  group('adUnlockBatch', () {
+    // 1-2 free, 3-5 ad, 6 free, 7 ad, 8 premium, 9 ad (out tomorrow); plus another series.
+    final eps = [
+      part(1, access: EpisodeAccess.free),
+      part(2, access: EpisodeAccess.free),
+      part(3),
+      part(4),
+      part(5),
+      part(6, access: EpisodeAccess.free),
+      part(7),
+      part(8, access: EpisodeAccess.premium),
+      part(9, publishAt: now.add(const Duration(hours: 5))),
+      part(4, series: 'other'),
+    ];
+    List<String> batch(int from, {int count = 3}) => adUnlockBatch(
+      eps.firstWhere((e) => e.id == 's-$from'),
+      eps.reversed, // order comes from the episode number
+      count: count,
+      now: now,
+    ).map((e) => e.id).toList();
+
+    test('the tapped part plus the next ad parts of the same series', () {
+      expect(batch(3), ['s-3', 's-4', 's-5']);
+      expect(batch(4), ['s-4', 's-5', 's-7'], reason: 'free part 6 is skipped and does not count');
+    });
+
+    test('never Premium parts or parts not out yet; fewer near the end', () {
+      expect(batch(5, count: 10), ['s-5', 's-7']);
+      expect(batch(7), ['s-7']);
+    });
+
+    test('count 1 (or less) unlocks only the tapped part', () {
+      expect(batch(3, count: 1), ['s-3']);
+      expect(batch(3, count: 0), ['s-3']);
+    });
+  });
 
   group('gate', () {
     Gate g(Episode e, {bool premium = false, bool ad = false, bool avail = true}) =>
@@ -39,11 +87,99 @@ void main() {
       expect(g(ep(publishAt: soon), avail: false), Gate.hidden);
     });
 
-    test('early window: premium a day early, otherwise hidden', () {
-      expect(g(ep(publishAt: soon)), Gate.premiumOnly);
-      expect(g(ep(publishAt: soon), ad: true), Gate.premiumOnly);
-      expect(g(ep(publishAt: soon), premium: true), Gate.open);
-      expect(g(ep(publishAt: far), premium: true), Gate.hidden);
+    group('exclusive series', () {
+      Gate x(Episode e, {bool premium = false, bool ad = false, bool avail = true}) =>
+          gateFor(e, now: now, isPremium: premium, unlockedByAd: ad, premiumAvailable: avail, exclusive: true);
+
+      test('every part is Premium-only, whatever its access', () {
+        for (final a in EpisodeAccess.values) {
+          expect(
+            x(ep(access: a, publishAt: past)),
+            Gate.premiumOnly,
+            reason: a.name,
+          );
+          expect(
+            x(ep(access: a, publishAt: past), premium: true),
+            Gate.open,
+            reason: a.name,
+          );
+        }
+      });
+
+      test('an ad unlock never opens it', () {
+        for (final a in EpisodeAccess.values) {
+          expect(
+            x(ep(access: a, publishAt: past), ad: true),
+            Gate.premiumOnly,
+            reason: a.name,
+          );
+        }
+      });
+
+      test('Premium switched off: hidden (the server never opens them without Premium)', () {
+        for (final a in EpisodeAccess.values) {
+          expect(
+            x(ep(access: a, publishAt: past), avail: false),
+            Gate.hidden,
+            reason: a.name,
+          );
+          expect(
+            x(ep(access: a, publishAt: past), avail: false, ad: true),
+            Gate.hidden,
+            reason: a.name,
+          );
+        }
+      });
+
+      test('not out yet: hidden, Premium included', () {
+        expect(x(ep(publishAt: soon)), Gate.hidden);
+        expect(x(ep(publishAt: soon), premium: true), Gate.hidden);
+        expect(x(ep(publishAt: soon), avail: false), Gate.hidden);
+        expect(x(ep(publishAt: far), premium: true), Gate.hidden);
+      });
+
+      test('not exclusive: unchanged (free stays free)', () {
+        expect(
+          gateFor(ep(publishAt: past), now: now, isPremium: false, unlockedByAd: false, premiumAvailable: true),
+          Gate.open,
+        );
+      });
+
+      test('effectiveAccess', () {
+        expect(effectiveAccess(ep(publishAt: past), exclusive: true), EpisodeAccess.premium);
+        expect(effectiveAccess(ep(access: EpisodeAccess.ad, publishAt: past), exclusive: false), EpisodeAccess.ad);
+      });
+    });
+
+    test('not out yet: hidden for everyone, Premium included (no early access)', () {
+      for (final a in EpisodeAccess.values) {
+        expect(
+          g(ep(access: a, publishAt: soon)),
+          Gate.hidden,
+          reason: a.name,
+        );
+        expect(
+          g(ep(access: a, publishAt: soon), ad: true),
+          Gate.hidden,
+          reason: a.name,
+        );
+        expect(
+          g(ep(access: a, publishAt: soon), premium: true),
+          Gate.hidden,
+          reason: a.name,
+        );
+        expect(
+          g(ep(access: a, publishAt: far), premium: true),
+          Gate.hidden,
+          reason: a.name,
+        );
+      }
+      final oneSecond = now.add(const Duration(seconds: 1));
+      expect(g(ep(publishAt: oneSecond), premium: true), Gate.hidden);
+      expect(isScheduled(ep(publishAt: oneSecond), now), isTrue);
+      // Out exactly now: plays.
+      expect(g(ep(publishAt: now)), Gate.open);
+      expect(isScheduled(ep(publishAt: now), now), isFalse);
     });
   });
 

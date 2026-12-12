@@ -11,6 +11,7 @@
 /// (`episode.titleFor(s.lang)`), not from here.
 library;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
 class S {
@@ -29,6 +30,9 @@ class S {
 
   bool get isHindi => lang == 'hi';
   String _t(String e, String h) => isHindi ? h : e;
+
+  /// Store wording follows the platform (Apple rejects "Play Store" on iPhone).
+  static bool get _ios => defaultTargetPlatform == TargetPlatform.iOS;
 
   // ---------------------------------------------------------------- general
   String get appName => _t('Kahani', 'कहानी');
@@ -172,6 +176,13 @@ class S {
   String epShort(int n) => _t('Ep $n', 'एपि. $n');
   String get appOnly => _t('App only', 'सिर्फ़ ऐप पर');
   String get appOnlyBadge => _t('APP ONLY', 'सिर्फ़ ऐप पर');
+
+  /// Premium-only (exclusive) series: gold card badge, series page badge,
+  /// search subtitle and the note under the series title.
+  String get premiumBadge => _t('PREMIUM', 'प्रीमियम');
+  String get premiumExclusiveBadge => _t('PREMIUM EXCLUSIVE', 'प्रीमियम एक्सक्लूसिव');
+  String get premiumExclusive => _t('Premium exclusive', 'प्रीमियम एक्सक्लूसिव');
+  String get exclusiveSeriesNote => _t('Only for Premium members', 'सिर्फ़ प्रीमियम सदस्यों के लिए');
   String get fromInstagramRow => _t('From Instagram · Part 2s', 'Instagram से आए? · भाग 2');
   String get seeAll => _t('See all', 'सभी देखें');
 
@@ -188,7 +199,6 @@ class S {
 
   String get newEpisodes => _t('New episodes', 'नए एपिसोड');
   String popularIn(String genre) => _t('Popular in $genre', '$genre में लोकप्रिय');
-  String get comingTomorrow => _t('Coming tomorrow · Premium early', 'कल आ रहा है · प्रीमियम में पहले');
 
   // ---------------------------------------------------------------- 06 series
   /// Series page: folded watched episodes above the next one.
@@ -223,7 +233,6 @@ class S {
   String get free => _t('Free', 'फ़्री');
   String get premiumOrAd => _t('Premium or watch 1 ad', 'प्रीमियम या 1 विज्ञापन देखें');
   String get premiumOnlyLabel => _t('Premium', 'प्रीमियम');
-  String get earlyAccess => _t('Premium · a day early', 'प्रीमियम · एक दिन पहले');
 
   /// "8. Secret of the Chakravyuh"
   String numberedTitle(int n, String title) => '$n. $title';
@@ -281,8 +290,8 @@ class S {
   /// "Playing in 3 sec"
   String playingIn(int sec) => _t('Playing in $sec sec', '$sec सेकंड में शुरू');
   String get playNow => _t('Play now', 'अभी चलाएँ');
-  String get lovedItStatus => _t('Loved it? Put it on your Status', 'पसंद आई? अपने स्टेटस पर लगाएँ');
-  String get statusTargets => 'WhatsApp Status · Instagram Story';
+  String get lovedItStatus => _t('Loved it? Share it', 'पसंद आई? शेयर करें');
+  String get statusTargets => _t('Status, Story or chat · any app', 'स्टेटस, स्टोरी या चैट · किसी भी ऐप पर');
   String get adBadge => _t('AD', 'विज्ञापन');
   String get sponsored => _t('SPONSORED', 'प्रायोजित');
 
@@ -305,15 +314,19 @@ class S {
     'The story gets intense from here. Choose how to keep watching.',
     'यहाँ से कहानी और रोचक होती है। आगे देखने का तरीका चुनें।',
   );
-  String get unlockEarlySub => _t(
-    'This new episode comes out tomorrow. Premium members watch it a day early.',
-    'यह नया एपिसोड कल आएगा। प्रीमियम सदस्य इसे एक दिन पहले देखते हैं।',
-  );
   String get unlockPremiumSub => _t('This episode is part of Premium.', 'यह एपिसोड प्रीमियम में है।');
+  String get unlockExclusiveSub => _t(
+    'This series is a Premium exclusive. Get Premium to watch every part.',
+    'यह सीरीज़ प्रीमियम एक्सक्लूसिव है। हर भाग देखने के लिए प्रीमियम लें।',
+  );
   String get watchShortAd => _t('Watch a short ad', 'एक छोटा विज्ञापन देखें');
 
   /// "Unlock episode 11 for free"
   String unlockEpisodeFree(int n) => _t('Unlock episode $n for free', 'एपिसोड $n मुफ़्त में अनलॉक करें');
+
+  /// One ad unlocks several parts: "Watch one ad" + "Unlock the next 3 parts for free".
+  String get watchOneAd => _t('Watch one ad', 'एक विज्ञापन देखें');
+  String unlockNextPartsFree(int n) => _t('Unlock the next $n parts for free', 'अगले $n भाग मुफ़्त में अनलॉक करें');
   String get freeBadge => _t('FREE', 'मुफ़्त');
   String get getPremium => _t('Get Premium', 'प्रीमियम लें');
   String get allEpisodesNoAds => _t('All episodes now · no ads', 'सभी एपिसोड अभी · कोई विज्ञापन नहीं');
@@ -329,23 +342,37 @@ class S {
     'अभी कोई विज्ञापन नहीं है। थोड़ी देर में फिर कोशिश करें।',
   );
   String get unlockedToast => _t('Unlocked! Enjoy the episode.', 'अनलॉक हो गया! एपिसोड का मज़ा लें।');
+
+  /// "Unlocked the next 3 parts! Enjoy."
+  String unlockedPartsToast(int n) => _t('Unlocked the next $n parts! Enjoy.', 'अगले $n भाग अनलॉक हो गए! मज़ा लें।');
   String get adNotFinished =>
       _t('Watch the full ad to unlock the episode.', 'एपिसोड अनलॉक करने के लिए पूरा विज्ञापन देखें।');
 
   // ---------------------------------------------------------------- 11 premium
-  String get autoRenewNote => _t(
-    'Subscriptions renew automatically unless cancelled at least 24 hours before the period ends. '
-        'Payment is charged to your Play Store / App Store account. Manage or cancel any time in your store settings.',
-    'सब्सक्रिप्शन अपने-आप रिन्यू होता है, जब तक अवधि ख़त्म होने से कम से कम 24 घंटे पहले रद्द न करें। '
-        'भुगतान आपके Play Store / App Store खाते से होगा। स्टोर सेटिंग्स में कभी भी बदलें या रद्द करें।',
-  );
+  String get autoRenewNote => _ios
+      ? _t(
+          'Payment will be charged to your Apple ID account at confirmation of purchase. '
+              'The subscription renews automatically unless it is cancelled at least 24 hours before the end of the current period. '
+              'Your account will be charged for renewal within 24 hours before the end of the current period. '
+              'Manage or cancel any time in your App Store account settings.',
+          'खरीदारी कन्फ़र्म होते ही भुगतान आपके Apple ID खाते से होगा। '
+              'सब्सक्रिप्शन अपने-आप रिन्यू होता है, जब तक मौजूदा अवधि ख़त्म होने से कम से कम 24 घंटे पहले रद्द न करें। '
+              'रिन्यूअल का शुल्क मौजूदा अवधि ख़त्म होने से पहले के 24 घंटों में लिया जाएगा। '
+              'App Store की अकाउंट सेटिंग्स में कभी भी बदलें या रद्द करें।',
+        )
+      : _t(
+          'Subscriptions renew automatically unless cancelled at least 24 hours before the period ends. '
+              'Payment is charged to your Google Play account. Manage or cancel any time in Google Play › Subscriptions.',
+          'सब्सक्रिप्शन अपने-आप रिन्यू होता है, जब तक अवधि ख़त्म होने से कम से कम 24 घंटे पहले रद्द न करें। '
+              'भुगतान आपके Google Play खाते से होगा। Google Play › सब्सक्रिप्शन में कभी भी बदलें या रद्द करें।',
+        );
   String get priceInStore => _t('Price in store', 'स्टोर में कीमत');
   String get pricesUnavailable => _t("Couldn't load prices from the store.", 'स्टोर से कीमतें लोड नहीं हो पाईं।');
   String get kahaniPremium => _t('KAHANI PREMIUM', 'कहानी प्रीमियम');
   String get premiumHeadline => _t('Every story. No ads.', 'हर कहानी। कोई विज्ञापन नहीं।');
+  String get perkAllParts => _t('Every part unlocked, no waiting', 'हर भाग अनलॉक, कोई इंतज़ार नहीं');
   String get perkNoAds => _t('No ads, ever', 'कभी कोई विज्ञापन नहीं');
-  String get perkAppOnly => _t('All app-only episodes, unlocked', 'सिर्फ़-ऐप वाले सभी एपिसोड अनलॉक');
-  String get perkEarly => _t('New episodes a day early', 'नए एपिसोड एक दिन पहले');
+  String get perkExclusive => _t('Exclusive series only for Premium', 'सिर्फ़ प्रीमियम के लिए एक्सक्लूसिव सीरीज़');
   String get perkOffline => _t('Download and watch offline', 'डाउनलोड करें और ऑफ़लाइन देखें');
   String get planYearly => _t('Yearly', 'सालाना');
   String get planMonthly => _t('Monthly', 'मासिक');
@@ -360,11 +387,10 @@ class S {
   String startTrial(int days) => _t('Start $days-day free trial', '$days दिन का फ़्री ट्रायल शुरू करें');
   String get subscribe => _t('Subscribe', 'सब्सक्राइब करें');
 
-  /// "Then ₹499/yr. Cancel anytime in Play Store / App Store."
-  String thenPrice(String price) => _t(
-    'Then $price. Cancel anytime in Play Store / App Store.',
-    'फिर $price। Play Store / App Store में कभी भी रद्द करें।',
-  );
+  /// "Then ₹499/yr. Cancel anytime in Google Play." (App Store on iPhone)
+  String thenPrice(String price) => _ios
+      ? _t('Then $price. Cancel anytime in App Store settings.', 'फिर $price। App Store सेटिंग्स में कभी भी रद्द करें।')
+      : _t('Then $price. Cancel anytime in Google Play.', 'फिर $price। Google Play में कभी भी रद्द करें।');
 
   /// Shown when the store has not returned a price.
   String get pricePlaceholder => '₹—';
@@ -499,9 +525,9 @@ class S {
   String get deleteAccountTitle => _t('Delete your account?', 'अपना अकाउंट डिलीट करें?');
   String get deleteAccountBody => _t(
     'This permanently deletes your Kahani account and what is saved with it: My List, likes, watch progress and unlocked episodes. '
-        'It does not cancel a Premium subscription: do that in your Play Store or App Store subscriptions. This cannot be undone.',
+        'It does not cancel a Premium subscription: do that in your ${_ios ? 'App Store' : 'Google Play'} subscriptions. This cannot be undone.',
     'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
-        'Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे Play Store या App Store की सब्सक्रिप्शन में रद्द करें। यह वापस नहीं हो सकता।',
+        'Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे ${_ios ? 'App Store' : 'Google Play'} की सब्सक्रिप्शन में रद्द करें। यह वापस नहीं हो सकता।',
   );
   String get accountDeleted => _t('Your account was deleted', 'आपका अकाउंट डिलीट हो गया');
   String get deleteAccountFailed => _t(
@@ -572,6 +598,17 @@ class S {
   /// "Part 3" when the episode has no part label of its own.
   String partN(int n) => _t('Part $n', 'भाग $n');
   String get episodeNotFound => _t("This episode isn't available yet.", 'यह एपिसोड अभी उपलब्ध नहीं है।');
+
+  // "Came from Instagram?" code entry (Interests, Home for new viewers).
+  String get cameFromInstagram => _t('Came from Instagram?', 'Instagram से आए हैं?');
+  String get enterReelCode => _t('Enter the code from the reel', 'रील वाला कोड डालें');
+  String get reelCodeSub => _t(
+    "It's in the reel or its caption, like K482. We'll open that part.",
+    'यह रील या उसके कैप्शन में होता है, जैसे K482। हम वही भाग खोलेंगे।',
+  );
+  String get reelCodeHint => _t('Code, e.g. K482', 'कोड, जैसे K482');
+  String get openStory => _t('Open the story', 'कहानी खोलें');
+  String get notACode => _t('Codes look like K482. Check and try again.', 'कोड K482 जैसा होता है। जाँचकर फिर डालें।');
 
   // ---------------------------------------------------------------- 17 share
   String get shareThisStory => _t('Share this story', 'यह कहानी शेयर करें');

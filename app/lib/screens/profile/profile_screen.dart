@@ -28,11 +28,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _scroll = ScrollController();
   int _lastReselect = 0;
   bool _privacyRequired = false;
+  late final AdService _ads = context.read<AdService>();
+  int _consentChecks = -1;
 
   @override
   void initState() {
     super.initState();
     _lastReselect = context.read<ShellController>().reselectCount;
+    _ads.addListener(_onAds);
+    _onAds();
+  }
+
+  /// Ads init can finish (or retry) after Profile was built: re-check then.
+  void _onAds() {
+    if (_ads.consentChecks == _consentChecks) return;
+    _consentChecks = _ads.consentChecks;
     _checkPrivacy();
   }
 
@@ -47,6 +57,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   void dispose() {
+    _ads.removeListener(_onAds);
     _scroll.dispose();
     super.dispose();
   }
@@ -194,111 +205,116 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return ColoredBox(
       color: pageBg,
-      child: ListView(
-        controller: _scroll,
-        padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, KSpace.s6),
-        children: [
-          _Header(auth: auth),
-          if (premium.isPremium || premium.available) ...[
+      // Tablets / foldables: a centred phone-width column.
+      child: KContentWidth(
+        child: ListView(
+          controller: _scroll,
+          padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, KSpace.s6),
+          children: [
+            _Header(auth: auth),
+            if (premium.isPremium || premium.available) ...[
+              const SizedBox(height: 14),
+              _PremiumCard(isPremium: premium.isPremium),
+            ],
             const SizedBox(height: 14),
-            _PremiumCard(isPremium: premium.isPremium),
+            const _StreakCard(),
+            const SizedBox(height: 14),
+            _Card(
+              children: [
+                // Hidden until reminders are really sent (no push yet).
+                if (UserPrefs.remindersAvailable)
+                  _Row(
+                    icon: Icons.notifications_none_rounded,
+                    label: s.dailyReminder,
+                    note: s.reminderNote,
+                    trailing: KToggle(value: reminder, onChanged: prefs.setReminder, semanticLabel: s.dailyReminder),
+                    onTap: () => prefs.setReminder(!reminder),
+                  ),
+                _Row(
+                  icon: Icons.play_arrow_outlined,
+                  label: s.autoplayNext,
+                  note: s.autoplayNote,
+                  trailing: KToggle(value: autoplay, onChanged: prefs.setAutoplay, semanticLabel: s.autoplayNext),
+                  onTap: () => prefs.setAutoplay(!autoplay),
+                ),
+                Builder(
+                  builder: (context) {
+                    final on = _isDark(context, themeMode);
+                    void set(bool v) => prefs.setThemeMode(v ? ThemeMode.dark : ThemeMode.light);
+                    final system = themeMode == ThemeMode.system;
+                    return _Row(
+                      icon: Icons.dark_mode_outlined,
+                      label: s.darkMode,
+                      note: system ? s.matchingDevice : s.darkModeNote,
+                      // A visible way back to the device schedule (long-press stays as a bonus).
+                      noteAction: system
+                          ? null
+                          : _InlineLink(label: s.useDeviceSetting, onTap: () => prefs.setThemeMode(ThemeMode.system)),
+                      trailing: KToggle(value: on, onChanged: set, semanticLabel: s.darkMode),
+                      onTap: () => set(!on),
+                      onLongPress: _pickTheme,
+                    );
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _Card(
+              children: [
+                _Row(
+                  icon: Icons.ios_share_rounded,
+                  iconColor: dark ? const Color(0xFF4ADE80) : KAccent.shareGreen,
+                  iconBg: dark ? const Color(0xFF12301F) : const Color(0xFFE3F5EA),
+                  label: s.inviteFriends,
+                  note: s.inviteNote,
+                  onTap: _invite,
+                ),
+                _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _Card(
+              children: [
+                if (_privacyRequired)
+                  _Row(
+                    icon: Icons.shield_outlined,
+                    label: s.privacySettings,
+                    onTap: () => context.read<AdService>().showPrivacyOptions().then((_) => _checkPrivacy()),
+                  ),
+                _Row(
+                  icon: Icons.description_outlined,
+                  label: s.termsOfUse,
+                  onTap: () => _launch(Uri.parse(AppConfig.termsUrl)),
+                ),
+                _Row(
+                  icon: Icons.privacy_tip_outlined,
+                  label: s.privacyPolicy,
+                  onTap: () => _launch(Uri.parse(AppConfig.privacyUrl)),
+                ),
+                if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
+                if (auth.isSignedIn)
+                  _Row(
+                    icon: Icons.person_remove_outlined,
+                    iconColor: c.danger,
+                    label: s.deleteAccount,
+                    trailing: _deleting
+                        ? SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
+                          )
+                        : null,
+                    onTap: _deleting ? null : _deleteAccount,
+                  ),
+              ],
+            ),
+            const SizedBox(height: KSpace.s5),
+            Text(
+              s.version(AppConfig.appVersion),
+              textAlign: TextAlign.center,
+              style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+            ),
           ],
-          const SizedBox(height: 14),
-          const _StreakCard(),
-          const SizedBox(height: 14),
-          _Card(
-            children: [
-              _Row(
-                icon: Icons.notifications_none_rounded,
-                label: s.dailyReminder,
-                note: s.reminderNote,
-                trailing: KToggle(value: reminder, onChanged: prefs.setReminder, semanticLabel: s.dailyReminder),
-                onTap: () => prefs.setReminder(!reminder),
-              ),
-              _Row(
-                icon: Icons.play_arrow_outlined,
-                label: s.autoplayNext,
-                note: s.autoplayNote,
-                trailing: KToggle(value: autoplay, onChanged: prefs.setAutoplay, semanticLabel: s.autoplayNext),
-                onTap: () => prefs.setAutoplay(!autoplay),
-              ),
-              Builder(
-                builder: (context) {
-                  final on = _isDark(context, themeMode);
-                  void set(bool v) => prefs.setThemeMode(v ? ThemeMode.dark : ThemeMode.light);
-                  final system = themeMode == ThemeMode.system;
-                  return _Row(
-                    icon: Icons.dark_mode_outlined,
-                    label: s.darkMode,
-                    note: system ? s.matchingDevice : s.darkModeNote,
-                    // A visible way back to the device schedule (long-press stays as a bonus).
-                    noteAction: system
-                        ? null
-                        : _InlineLink(label: s.useDeviceSetting, onTap: () => prefs.setThemeMode(ThemeMode.system)),
-                    trailing: KToggle(value: on, onChanged: set, semanticLabel: s.darkMode),
-                    onTap: () => set(!on),
-                    onLongPress: _pickTheme,
-                  );
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _Card(
-            children: [
-              _Row(
-                icon: Icons.ios_share_rounded,
-                iconColor: dark ? const Color(0xFF4ADE80) : KAccent.shareGreen,
-                iconBg: dark ? const Color(0xFF12301F) : const Color(0xFFE3F5EA),
-                label: s.inviteFriends,
-                note: s.inviteNote,
-                onTap: _invite,
-              ),
-              _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _Card(
-            children: [
-              if (_privacyRequired)
-                _Row(
-                  icon: Icons.shield_outlined,
-                  label: s.privacySettings,
-                  onTap: () => context.read<AdService>().showPrivacyOptions(),
-                ),
-              _Row(
-                icon: Icons.description_outlined,
-                label: s.termsOfUse,
-                onTap: () => _launch(Uri.parse(AppConfig.termsUrl)),
-              ),
-              _Row(
-                icon: Icons.privacy_tip_outlined,
-                label: s.privacyPolicy,
-                onTap: () => _launch(Uri.parse(AppConfig.privacyUrl)),
-              ),
-              if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
-              if (auth.isSignedIn)
-                _Row(
-                  icon: Icons.person_remove_outlined,
-                  iconColor: c.danger,
-                  label: s.deleteAccount,
-                  trailing: _deleting
-                      ? SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
-                        )
-                      : null,
-                  onTap: _deleting ? null : _deleteAccount,
-                ),
-            ],
-          ),
-          const SizedBox(height: KSpace.s5),
-          Text(
-            s.version(AppConfig.appVersion),
-            textAlign: TextAlign.center,
-            style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-          ),
-        ],
+        ),
       ),
     );
   }

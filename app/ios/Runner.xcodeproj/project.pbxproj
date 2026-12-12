@@ -201,12 +201,15 @@
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
 				5A55492F48CEFD1B58AF569F /* [CP] Check Pods Manifest.lock */,
+				4D3A9C2E1B7F40A6B2E5C801 /* Check AdMob App ID */,
 				9740EEB61CF901F6004384FC /* Run Script */,
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
+				A1F00D5E0C0FFEE000000001 /* Firebase Config (optional) */,
+				A1F00D5E0C0FFEE000000002 /* Crashlytics dSYM Upload (optional) */,
 			);
 			buildRules = (
 			);
@@ -284,6 +287,38 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		A1F00D5E0C0FFEE000000001 /* Firebase Config (optional) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Firebase Config (optional)";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Crashlytics (lib/services/crash_reporting.dart): only when ios/Runner/GoogleService-Info.plist exists.\n# Copies it into the app; without it the app never starts Firebase.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncp \"$SRC\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist\"\n";
+			showEnvVarsInLog = 0;
+		};
+		A1F00D5E0C0FFEE000000002 /* Crashlytics dSYM Upload (optional) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Crashlytics dSYM Upload (optional)";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Uploads debug symbols so iPhone crash reports are readable. Skipped without\n# ios/Runner/GoogleService-Info.plist and in Debug builds.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncase \"$CONFIGURATION\" in Debug*) exit 0 ;; esac\nRUN=\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nif [ ! -x \"$RUN\" ]; then\n  echo \"warning: Crashlytics run script not found; dSYMs not uploaded.\"\n  exit 0\nfi\n\"$RUN\" -gsp \"$SRC\"\n";
+			showEnvVarsInLog = 0;
+		};
 		3B06AD1E1E4923F5004D2608 /* Thin Binary */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -320,6 +355,22 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		4D3A9C2E1B7F40A6B2E5C801 /* Check AdMob App ID */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Check AdMob App ID";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Release builds must not ship Google's TEST AdMob app id (ads would not earn).\ncase \"$CONFIGURATION\" in Release*) ;; *) exit 0 ;; esac\ncase \"$ADMOB_APP_ID\" in *3940256099942544*) ;; *) exit 0 ;; esac\nallow=\"$ALLOW_TEST_ADS\"\nfor d in $(echo \"$DART_DEFINES\" | tr ',' ' '); do\n  [ \"$(echo \"$d\" | base64 --decode 2>/dev/null)\" = \"ALLOW_TEST_ADS=true\" ] && allow=1\ndone\nif [ \"$allow\" = \"1\" ] || [ \"$allow\" = \"true\" ]; then\n  echo \"warning: Release build uses Google's TEST AdMob app id (ALLOW_TEST_ADS is set).\"\n  exit 0\nfi\necho \"error: ios/Flutter/AdMob.xcconfig still has Google's TEST AdMob app id. Put your real iOS app id (ca-app-pub-...~...) there, or build with ALLOW_TEST_ADS=1 for a local test.\" >&2\nexit 1\n";
 			showEnvVarsInLog = 0;
 		};
 		9740EEB61CF901F6004384FC /* Run Script */ = {
@@ -458,7 +509,7 @@
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SUPPORTED_PLATFORMS = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Profile;
@@ -589,7 +640,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -643,7 +694,7 @@
 				SUPPORTED_PLATFORMS = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;

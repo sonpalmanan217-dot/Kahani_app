@@ -69,12 +69,100 @@ void main() {
       expect(again.unlockedByAd, {'a'});
     });
 
-    test('a day-early episode stays Premium-only even after an ad unlock', () async {
-      final early = _ep('early', publishAt: now.add(const Duration(hours: 3)));
-      await access.unlockWithAd('early');
-      expect(access.gate(early), Gate.premiumOnly);
-      expect(access.isEarly(early), isTrue);
-      expect(access.isEarly(_ep('old')), isFalse);
+    test('one rewarded ad unlocks the next ad parts of the series', () async {
+      Episode part(int n, EpisodeAccess a) => Episode(
+        id: 'p$n',
+        seriesId: 's',
+        episodeNumber: n,
+        title: 'p$n',
+        videoUrl: 'https://cdn.example/p$n.mp4',
+        durationSec: 100,
+        publishAt: DateTime.utc(2026, 1, 1),
+        access: a,
+      );
+      final parts = [
+        part(1, EpisodeAccess.free),
+        part(2, EpisodeAccess.ad),
+        part(3, EpisodeAccess.ad),
+        part(4, EpisodeAccess.free),
+        part(5, EpisodeAccess.ad),
+        part(6, EpisodeAccess.ad),
+        part(7, EpisodeAccess.premium),
+      ];
+      final batched = AccessController(
+        sp,
+        isPremium: () => false,
+        premiumAvailable: () => true,
+        clock: () => now,
+        seriesEpisodesOf: (_) => parts,
+        adUnlockCount: 3,
+      );
+      var notified = 0;
+      batched.addListener(() => notified++);
+      expect(batched.adBatch(parts[1]).map((e) => e.id), ['p2', 'p3', 'p5']);
+
+      expect(await batched.unlockWithAd('p2'), ['p2', 'p3', 'p5']);
+      expect(notified, 1);
+      // The player then plays through them without asking again.
+      for (final e in parts.take(5)) {
+        expect(batched.canPlay(e), isTrue, reason: e.id);
+      }
+      expect(batched.gate(parts[5]), Gate.adOrPremium);
+      expect(batched.gate(parts[6]), Gate.premiumOnly, reason: 'an ad never unlocks Premium parts');
+
+      // Near the end of the series the batch is smaller.
+      expect(await batched.unlockWithAd('p6'), ['p6']);
+      expect(batched.unlockedByAd, {'p2', 'p3', 'p5', 'p6'});
+      // Only the parts the ads were watched for send the claim at once; remembered.
+      final again = AccessController(sp, isPremium: () => false, premiumAvailable: () => true, clock: () => now);
+      expect(['p2', 'p3', 'p5', 'p6'].where(again.adWatchedFor), ['p2', 'p6']);
+    });
+
+    test('exclusive series: Premium-only, an ad unlock never opens it', () async {
+      final excl = AccessController(
+        sp,
+        isPremium: () => premium.value,
+        premiumAvailable: () => true,
+        premiumChanges: premium,
+        clock: () => now,
+        exclusiveOf: (e) => e.seriesId == 'x',
+      );
+      final free = Episode(
+        id: 'x1',
+        seriesId: 'x',
+        episodeNumber: 1,
+        title: 'x1',
+        videoUrl: 'https://cdn.example/x1.mp4',
+        durationSec: 100,
+        publishAt: DateTime.utc(2026, 1, 1),
+      );
+      expect(excl.isExclusive(free), isTrue);
+      expect(excl.isExclusive(_ep('a')), isFalse);
+      expect(excl.gate(free), Gate.premiumOnly);
+      expect(excl.canPlay(_ep('a')), isTrue, reason: 'other series unchanged');
+      await excl.unlockWithAd('x1');
+      expect(excl.gate(free), Gate.premiumOnly);
+      final xs = AccessController(
+        sp,
+        isPremium: () => false,
+        premiumAvailable: () => true,
+        clock: () => now,
+        exclusiveOf: (e) => e.seriesId == 'x',
+        seriesEpisodesOf: (_) => [free],
+        adUnlockCount: 3,
+      );
+      expect(xs.adBatch(free), isEmpty, reason: 'never in an ad batch');
+      expect(await xs.unlockWithAd('x1'), isEmpty);
+      premium.set(true);
+      expect(excl.canPlay(free), isTrue);
+    });
+
+    test('an episode not out yet stays hidden, even after an ad unlock', () async {
+      final soon = _ep('soon', publishAt: now.add(const Duration(hours: 3)));
+      await access.unlockWithAd('soon');
+      expect(access.gate(soon), Gate.hidden);
+      expect(access.canPlay(soon), isFalse);
+      expect(access.isLocked(soon), isFalse);
     });
 
     test('buying Premium opens everything and notifies listeners', () {
@@ -85,7 +173,11 @@ void main() {
       premium.set(true);
       expect(notified, 1);
       expect(access.canPlay(p), isTrue);
-      expect(access.canPlay(_ep('early', publishAt: now.add(const Duration(hours: 3)))), isTrue);
+      expect(
+        access.gate(_ep('soon', publishAt: now.add(const Duration(hours: 3)))),
+        Gate.hidden,
+        reason: 'no early access',
+      );
       expect(access.gate(_ep('far', publishAt: now.add(const Duration(days: 2)))), Gate.hidden);
     });
   });

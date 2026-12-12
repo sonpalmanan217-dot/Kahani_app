@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../app/qa_screens.dart';
 import '../../app/routes.dart';
@@ -37,12 +36,13 @@ class ShortsScreen extends StatefulWidget {
   State<ShortsScreen> createState() => _ShortsScreenState();
 }
 
-/// One page of the feed: a clip (index into the shorts list, wrapping) or a
-/// native ad. When an ad is dropped (far behind, or ads turned off) the page
-/// falls back to showing [clip].
+/// One page of the feed: a clip or a native ad. When an ad is dropped (far
+/// behind, or ads turned off) the page falls back to showing [clip]. The
+/// clip itself is stored, so a catalog refresh never swaps the clip under a
+/// page that is already built.
 class _FeedItem {
   _FeedItem(this.clip, {this.ad});
-  final int clip;
+  final Short clip;
   NativeAd? ad;
   bool get isAd => ad != null;
 }
@@ -67,10 +67,13 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   bool _routeVisible = true;
   bool _appVisible = true;
   bool _lastActive = false;
-  bool _wakelockOn = false;
 
   /// Pool keys this screen owns (prev / current / next clip).
   Set<String> _ownKeys = {};
+
+  /// Keys whose video the pool was asked to load ahead (pages attach to it).
+  final Set<String> _warm = {};
+  String? _pinned;
   VideoPool? _pool;
 
   @override
@@ -107,7 +110,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     }
     _readyAd?.dispose();
     _loadingAd?.dispose();
-    if (_wakelockOn) unawaited(WakelockPlus.disable());
     _pageController.dispose();
     super.dispose();
   }
@@ -127,25 +129,36 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (visible != _appVisible && mounted) setState(() => _appVisible = visible);
   }
 
+  /// Hidden (other tab, route on top, app in background): free every clip
+  /// but the current one (paused, poster covers a reload), and that one too
+  /// in the background. Shown again: the current clip loads, then the next.
   void _onActiveChanged(bool active) {
     if (!mounted) return;
+    final pool = _pool;
+    if (pool == null) return;
     if (active) {
       _syncPool();
-      if (!_wakelockOn) {
-        _wakelockOn = true;
-        unawaited(WakelockPlus.enable().catchError((Object _) {}));
-      }
-    } else if (_wakelockOn) {
-      _wakelockOn = false;
-      unawaited(WakelockPlus.disable().catchError((Object _) {}));
+      return;
     }
+    final current = _currentKey;
+    if (_pinned != null) pool.unpin(_pinned!);
+    _pinned = null;
+    for (final k in _ownKeys) {
+      if (k != current || !_appVisible) pool.release(k);
+    }
+    _ownKeys = {if (_appVisible && current != null) current};
+    _warm.clear();
+    setState(() {});
+  }
+
+  String? get _currentKey {
+    if (_index >= _feed.length || _feed[_index].isAd) return null;
+    return VideoPool.shortKey(_feed[_index].clip.id);
   }
 
   // ------------------------------------------------------------ feed
 
   bool get _adsOn => context.read<AdService>().enabled && AppConfig.shortsNativeAdEvery > 0;
-
-  Short _shortOf(_FeedItem item) => _shorts[item.clip % _shorts.length];
 
   /// Grows the feed so [index] + 2 exists. Decides ad slots as it goes.
   void _extendTo(int index) {
@@ -157,18 +170,18 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
         final ad = _readyAd;
         if (ad != null && _adsOn) {
           _readyAd = null;
-          _feed.add(_FeedItem(_nextClip, ad: ad));
+          _feed.add(_FeedItem(_shorts[_nextClip % _shorts.length], ad: ad));
           continue;
         }
         // No ad loaded: skip this slot, keep the clips flowing.
       }
-      _feed.add(_FeedItem(_nextClip++));
+      _feed.add(_FeedItem(_shorts[_nextClip++ % _shorts.length]));
       _clipsSinceAd++;
     }
-    _maybeLoadAd();
   }
 
-  /// Starts loading the next native ad a few clips before its slot.
+  /// Starts loading the next native ad a few clips before its slot. Called
+  /// after a page settles (never from build or mid-swipe).
   void _maybeLoadAd() {
     const every = AppConfig.shortsNativeAdEvery;
     if (!_adsOn || _readyAd != null || _loadingAd != null) return;
@@ -210,33 +223,79 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     }
   }
 
-  /// Keeps prev / current / next clip controllers; preloads the next clip.
+  /// The next clip after the current page (skipping an ad page).
+  Short? get _nextShort {
+    for (var i = _index + 1; i <= _index + 2 && i < _feed.length; i++) {
+      if (!_feed[i].isAd) return _feed[i].clip;
+    }
+    return null;
+  }
+
+  /// Keeps prev / current / next clip controllers (current / next on
+  /// low-RAM phones), pins the current one and fetches the next one's
+  /// token. The next video itself loads once the current one plays
+  /// ([_preloadNext]).
   void _syncPool() {
     final pool = _pool;
     if (pool == null || _shorts.isEmpty || _feed.isEmpty) return;
     final keys = <String>{};
-    Short? next;
-    for (var i = _index - 1; i <= _index + 2 && i < _feed.length; i++) {
-      if (i < 0 || _feed[i].isAd) continue;
-      final short = _shortOf(_feed[i]);
-      if (i > _index) {
-        if (next != null) continue;
-        next = short;
-      }
-      keys.add(VideoPool.shortKey(short.id));
+    if (!pool.lowMemory && _index > 0 && !_feed[_index - 1].isAd) {
+      keys.add(VideoPool.shortKey(_feed[_index - 1].clip.id));
     }
+    final current = _currentKey;
+    if (current != null) keys.add(current);
+    final next = _nextShort;
+    if (next != null) keys.add(VideoPool.shortKey(next.id));
     for (final k in _ownKeys.difference(keys)) {
       pool.release(k);
     }
     _ownKeys = keys;
-    pool.preloadShort(next);
+    _warm.removeWhere((k) => !keys.contains(k));
+    if (_pinned != null && _pinned != current) pool.unpin(_pinned!);
+    _pinned = current;
+    if (current != null) pool.pin(current);
+    if (current == null && next != null) {
+      // On an ad page: nothing competes, load the next clip now.
+      pool.preloadShort(next);
+      _warm.add(VideoPool.shortKey(next.id));
+    } else {
+      pool.prefetchShort(next);
+    }
   }
 
-  void _onPageChanged(int i) {
+  /// The current clip has started well: load the next one now.
+  void _preloadNext(Short from) {
+    final pool = _pool;
+    if (pool == null || !mounted || _currentKey != VideoPool.shortKey(from.id)) return;
+    final next = _nextShort;
+    if (next == null) return;
+    final key = VideoPool.shortKey(next.id);
+    pool.preloadShort(next);
+    if (_warm.add(key)) setState(() {});
+  }
+
+  /// PageView reports a new page half-way through the drag: only grow the
+  /// feed there. The switch itself waits for the swipe to settle.
+  void _onPageChanged(int i) => _extendTo(i);
+
+  bool _onScroll(ScrollNotification n) {
+    if (n is! ScrollEndNotification || n.depth != 0 || !_pageController.hasClients) return false;
+    final page = _pageController.page;
+    if (page == null || (page - page.round()).abs() > 0.01) return false;
+    final i = page.round();
+    if (i != _index) _onPageSettled(i);
+    return false;
+  }
+
+  void _onPageSettled(int i) {
     setState(() => _index = i);
     _extendTo(i);
     _dropAds(all: false);
     _syncPool();
+    // Ad request after the frame, off the swipe.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _maybeLoadAd();
+    });
   }
 
   void _syncShorts(List<Short> shorts) {
@@ -250,12 +309,13 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
       }
       if (same) return;
     }
-    final wasEmpty = _shorts.isEmpty;
     _shorts = shorts;
-    if (wasEmpty && shorts.isNotEmpty) {
-      _extendTo(0);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncPool());
-    }
+    if (shorts.isEmpty) return;
+    // Built pages keep their clips; new pages draw from the new list.
+    _extendTo(_index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncPool();
+    });
   }
 
   // ------------------------------------------------------------ build
@@ -280,18 +340,30 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     } else if (_shorts.isEmpty) {
       body = _ShortsEmpty(onRetry: catalog.loading ? null : () => unawaited(catalog.refresh()));
     } else {
-      body = PageView.builder(
-        controller: _pageController,
-        scrollDirection: Axis.vertical,
-        onPageChanged: _onPageChanged,
-        itemBuilder: (context, i) {
-          _extendTo(i);
-          final item = _feed[i];
-          final ad = item.ad;
-          if (ad != null) return _AdPage(key: ValueKey(ad), ad: ad);
-          final short = _shortOf(item);
-          return _ClipPage(key: ValueKey('clip-$i'), short: short, active: active && i == _index);
-        },
+      body = NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: PageView.builder(
+          controller: _pageController,
+          scrollDirection: Axis.vertical,
+          // Neighbour pages (and an ad's platform view) are built before
+          // the swipe reaches them, not during it.
+          allowImplicitScrolling: true,
+          onPageChanged: _onPageChanged,
+          itemBuilder: (context, i) {
+            _extendTo(i);
+            final item = _feed[i];
+            final ad = item.ad;
+            if (ad != null) return _AdPage(key: ValueKey(ad), ad: ad);
+            final short = item.clip;
+            return _ClipPage(
+              key: ValueKey('clip-$i'),
+              short: short,
+              active: active && i == _index,
+              warm: _warm.contains(VideoPool.shortKey(short.id)),
+              onHealthy: () => _preloadNext(short),
+            );
+          },
+        ),
       );
     }
 

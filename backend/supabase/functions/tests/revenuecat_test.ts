@@ -86,8 +86,11 @@ Deno.test("revenuecat handler: upserts entitlement, 401 without secret, transfer
   assertEquals((await post({ event: { type: "RENEWAL", ...base } }, "Bearer nope")).status, 401);
   const res = await post({ event: { type: "RENEWAL", ...base } });
   assertEquals(res.status, 200);
-  const up = calls.filter((c) => c.method === "POST").at(-1)!;
+  const up = calls.filter((c) => c.method === "POST" && c.path === "/rest/v1/entitlements").at(-1)!;
   assertEquals(up.query, "?on_conflict=user_id");
+  // Renewals are also counted for the admin Analytics page.
+  const counted = calls.filter((c) => c.path === "/rest/v1/rpc/analytics_ingest").at(-1)!;
+  assertEquals((counted.body as { p_counts: { metric: string }[] }).p_counts[0].metric, "premium_renewal");
   assertEquals(up.prefer, "return=minimal,resolution=merge-duplicates");
   assertEquals((up.body as { premium_until: string }).premium_until, new Date(EXP).toISOString());
   assertEquals((await (await post({ event: { type: "TEST" } })).json()).ignored, "test event");

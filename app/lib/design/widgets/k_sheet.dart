@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../motion.dart';
 import '../tokens.dart';
+import 'content_width.dart';
 
 /// Shows a bottom sheet that slides up with a small overshoot (320 ms),
 /// 24 px top corners, a drag handle, and safe-area padding.
@@ -111,6 +114,11 @@ class _KBottomSheetState extends State<KBottomSheet> {
     final bg = widget.dark ? const Color(0xFF111113) : c.bg;
     final handle = widget.dark ? const Color(0x4DFFFFFF) : c.border;
     final media = MediaQuery.of(context);
+    // Content budget: 92% of the room above the keyboard, never under the
+    // status bar. Same as before while the keyboard is down.
+    final kb = media.viewInsets.bottom;
+    final above = media.size.height - kb;
+    final maxHeight = math.max(0.0, math.min(above * 0.92, above - media.padding.top)) + kb;
     return Align(
       alignment: Alignment.bottomCenter,
       child: Transform.translate(
@@ -128,34 +136,38 @@ class _KBottomSheetState extends State<KBottomSheet> {
                     setState(() => _drag = 0);
                   }
                 },
-          child: Material(
-            color: bg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.xl)),
-            clipBehavior: Clip.antiAlias,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: media.size.height * 0.92),
-              child: Padding(
-                padding: EdgeInsets.only(bottom: media.viewInsets.bottom + media.padding.bottom),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (widget.showHandle)
-                      Center(
-                        child: Container(
-                          margin: const EdgeInsets.only(top: 10, bottom: 6),
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(color: handle, borderRadius: BorderRadius.circular(2)),
+          // Tablets: a centred sheet, not a 1200 px wide one.
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: KContentWidth.sheetMaxWidth),
+            child: Material(
+              color: bg,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.xl)),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: media.viewInsets.bottom + media.padding.bottom),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (widget.showHandle)
+                        Center(
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 10, bottom: 6),
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(color: handle, borderRadius: BorderRadius.circular(2)),
+                          ),
+                        ),
+                      Flexible(
+                        child: DefaultTextStyle.merge(
+                          style: TextStyle(color: widget.dark ? Colors.white : c.ink),
+                          child: widget.child,
                         ),
                       ),
-                    Flexible(
-                      child: DefaultTextStyle.merge(
-                        style: TextStyle(color: widget.dark ? Colors.white : c.ink),
-                        child: widget.child,
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

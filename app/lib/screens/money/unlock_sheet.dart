@@ -2,8 +2,9 @@
 //
 // A locked episode: the dimmed episode poster fills the screen with a lock
 // and the episode line on top, and a sheet slides up (320 ms, small
-// overshoot) with two ways in: watch a rewarded ad (free, this episode only)
-// or get Premium.
+// overshoot) with two ways in: watch a rewarded ad (free; one ad unlocks this
+// part and the next ad-locked ones, AppConfig.adUnlockEpisodes in total) or
+// get Premium.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
@@ -15,6 +16,7 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/ad_service.dart';
+import '../../services/analytics.dart';
 import '../../services/premium_service.dart';
 import '../../state/access.dart';
 import '../../state/catalog.dart';
@@ -237,8 +239,9 @@ class _UnlockSheetState extends State<UnlockSheet> {
     final earned = await ads.showRewarded(episodeId: widget.episodeId);
     if (!mounted) return;
     if (earned) {
-      await access.unlockWithAd(widget.episodeId);
-      _close(true, toast: s.unlockedToast);
+      Analytics.I.adUnlock();
+      final ids = await access.unlockWithAd(widget.episodeId);
+      _close(true, toast: ids.length > 1 ? s.unlockedPartsToast(ids.length) : s.unlockedToast);
       return;
     }
     setState(() {
@@ -298,9 +301,13 @@ class _UnlockSheetState extends State<UnlockSheet> {
       );
     }
     final gate = access.gate(ep);
-    final early = access.isEarly(ep);
-    final sub = early ? s.unlockEarlySub : (gate == Gate.premiumOnly ? s.unlockPremiumSub : s.unlockSub);
+    final sub = gate == Gate.premiumOnly
+        ? (access.isExclusive(ep) ? s.unlockExclusiveSub : s.unlockPremiumSub)
+        : s.unlockSub;
+    // Never for Premium-only episodes (incl. exclusive series).
     final adOption = gate == Gate.adOrPremium;
+    // How many parts this one ad opens (fewer near the end of the series).
+    final adParts = adOption ? access.adBatch(ep).length : 1;
     final adReady = _adPlayable(ads) && _ad != _AdState.retrying;
     final monthly = premium.plan(PlanPeriod.monthly);
     final yearly = premium.plan(PlanPeriod.yearly);
@@ -325,8 +332,12 @@ class _UnlockSheetState extends State<UnlockSheet> {
           const SizedBox(height: 14),
           if (adOption) ...[
             _AdOption(
-              title: s.watchShortAd,
-              subtitle: adReady ? s.unlockEpisodeFree(ep.episodeNumber) : s.adNotReady,
+              title: adParts > 1 ? s.watchOneAd : s.watchShortAd,
+              subtitle: !adReady
+                  ? s.adNotReady
+                  : adParts > 1
+                  ? s.unlockNextPartsFree(adParts)
+                  : s.unlockEpisodeFree(ep.episodeNumber),
               trailing: adReady ? s.freeBadge : s.retry,
               ready: adReady,
               busy: _ad != _AdState.idle,

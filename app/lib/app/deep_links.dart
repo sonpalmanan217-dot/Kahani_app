@@ -27,6 +27,19 @@ class DeepLinkController extends ChangeNotifier {
   /// The link waiting to be opened, if any.
   LinkTarget? get pending => _pending;
 
+  Future<void> _startupChecks = Future<void>.value();
+
+  /// Completes when first-launch link checks (install referrer / clipboard,
+  /// see InstallHandoff) are done. `AppNav.afterSplash` waits for it.
+  Future<void> get startupChecks => _startupChecks;
+
+  /// Makes the splash wait (at most [limit]) for [check] before routing.
+  void waitFor(Future<void> check, {Duration limit = const Duration(seconds: 5)}) {
+    final prev = _startupChecks;
+    final bounded = check.timeout(limit, onTimeout: () {}).catchError((Object _) {});
+    _startupChecks = Future.wait([prev, bounded]).then((_) {});
+  }
+
   /// Starts listening. `uriLinkStream` also delivers the link that launched the app.
   void start() {
     final links = _appLinks;

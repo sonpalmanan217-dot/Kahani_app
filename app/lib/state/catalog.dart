@@ -23,7 +23,7 @@ class SearchResult {
 /// The story catalog: genres, series, episodes and shorts.
 ///
 /// Loads the cached copy first (instant, offline), then refreshes.
-/// Episodes more than 24h in the future are never exposed.
+/// Episodes not out yet (publish_at in the future) are never exposed.
 class Catalog extends ChangeNotifier {
   Catalog({required this.repository, this.cache, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
@@ -47,6 +47,20 @@ class Catalog extends ChangeNotifier {
   Map<String, Genre> _genreById = {};
   List<Genre> _genres = const [];
   List<Series> _series = const [];
+  // Derived lists, built once per load (Home reads them on every build).
+  List<Episode> _episodes = const [];
+  List<Episode> _latest = const [];
+  List<Episode> _fromInstagram = const [];
+  Map<String, List<Series>> _seriesByGenre = {};
+  // Normalized search text per series / episode id, built on the first search.
+  Map<String, String>? _seriesHay;
+  Map<String, String>? _episodeHay;
+  (int, String, SearchResult)? _lastSearch;
+  int _version = 0;
+
+  /// Bumped each time new catalog data is applied (not for loading/offline
+  /// flags). Select this to rebuild only when the content changed.
+  int get version => _version;
 
   DateTime get now => _clock().toUtc();
   bool get loading => _loading;
@@ -81,7 +95,8 @@ class Catalog extends ChangeNotifier {
   /// The cache (a file) is read in parallel with the network: whichever comes
   /// first is shown, and fresh network data always wins.
   Future<void> load() async {
-    final cached = cache?.read().catchError((Object _) => null);
+    // Not parsed at all when the network already answered.
+    final cached = cache?.read(skip: () => _lastFetch != null).catchError((Object _) => null);
     void useCache(CatalogData? c) {
       if (c != null && !c.isEmpty && _lastFetch == null && _data.isEmpty) {
         _set(c);
@@ -105,12 +120,13 @@ class Catalog extends ChangeNotifier {
     notifyListeners();
     try {
       final data = await repository.fetch();
-      _set(data);
+      final unchanged = identical(data, _data); // CDN said 304 for what we show
+      if (!unchanged) _set(data);
       _lastFetch = _clock();
       _offline = false;
       _error = null;
       // Saved in the background (file IO); a failed save only costs the offline copy.
-      unawaited(cache?.write(data).catchError((Object _) {}));
+      if (!unchanged) unawaited(cache?.write(data).catchError((Object _) {}));
     } catch (e) {
       _offline = true;
       _error = '$e';
@@ -133,8 +149,8 @@ class Catalog extends ChangeNotifier {
     _data = data;
     _loadedOnce = true;
     if (!_firstLoad.isCompleted) _firstLoad.complete();
-    final limit = now.add(earlyAccessWindow);
-    final visible = data.episodes.where((e) => !e.publishAt.isAfter(limit)).toList();
+    final at = now;
+    final visible = data.episodes.where((e) => !isScheduled(e, at)).toList();
     _genres = List.unmodifiable(List.of(data.genres)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _series = List.unmodifiable(List.of(data.series)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _seriesById = {for (final s in data.series) s.id: s};
@@ -145,9 +161,22 @@ class Catalog extends ChangeNotifier {
     for (final e in visible) {
       (_episodesBySeries[e.seriesId] ??= []).add(e);
     }
-    for (final list in _episodesBySeries.values) {
-      list.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+    for (final e in _episodesBySeries.entries) {
+      _episodesBySeries[e.key] = List.unmodifiable(e.value..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber)));
     }
+    _episodes = List.unmodifiable(visible);
+    // Visible = already out, so "latest" needs no time filter.
+    _latest = List.unmodifiable(List.of(visible)..sort((a, b) => b.publishAt.compareTo(a.publishAt)));
+    _fromInstagram = List.unmodifiable(_latest.where((e) => e.fromInstagram));
+    final byGenre = <String, List<Series>>{};
+    for (final x in _series) {
+      (byGenre[x.genre] ??= []).add(x);
+    }
+    _seriesByGenre = {for (final e in byGenre.entries) e.key: List.unmodifiable(e.value)};
+    _seriesHay = null;
+    _episodeHay = null;
+    _lastSearch = null;
+    _version++;
   }
 
   // ---- Lists ----
@@ -155,8 +184,8 @@ class Catalog extends ChangeNotifier {
   List<Genre> get genres => _genres;
   List<Series> get series => _series;
 
-  /// All visible episodes (published or within the 24h early window).
-  List<Episode> get episodes => _episodeById.values.toList();
+  /// All visible episodes (already out). Read-only.
+  List<Episode> get episodes => _episodes;
   List<Short> get shorts => List.unmodifiable(_data.shorts);
 
   // ---- Lookups ----
@@ -175,8 +204,8 @@ class Catalog extends ChangeNotifier {
   Series? seriesOf(Episode e) => _seriesById[e.seriesId];
   Genre? genreOfSeries(Series s) => _genreById[s.genre];
 
-  /// Episodes of a series in order (visible ones only).
-  List<Episode> episodesOf(String seriesId) => List.unmodifiable(_episodesBySeries[seriesId] ?? const []);
+  /// Episodes of a series in order (visible ones only). Read-only.
+  List<Episode> episodesOf(String seriesId) => _episodesBySeries[seriesId] ?? const [];
 
   /// Planned total ("40 episodes"), or the published count.
   int episodeCount(Series s) {
@@ -203,7 +232,8 @@ class Catalog extends ChangeNotifier {
 
   // ---- Home rows ----
 
-  List<Series> byGenre(String genreId) => series.where((s) => s.genre == genreId).toList();
+  /// Series of a genre in catalog order. Read-only.
+  List<Series> byGenre(String genreId) => _seriesByGenre[genreId] ?? const [];
 
   /// Series ordered for the viewer: picked genres first (in pick order), then the rest.
   List<Series> forYou(List<String> interests) {
@@ -223,8 +253,7 @@ class Catalog extends ChangeNotifier {
   /// (`todays_pick_date`), else the newest released episode from the viewer's
   /// genres (any genre if none match).
   Episode? todaysPick(List<String> interests) {
-    final released = episodes.where((e) => !e.publishAt.isAfter(now)).toList()
-      ..sort((a, b) => b.publishAt.compareTo(a.publishAt));
+    final released = _latest;
     if (released.isEmpty) return null;
     final ist = now.toUtc().add(const Duration(hours: 5, minutes: 30));
     final today =
@@ -239,18 +268,11 @@ class Catalog extends ChangeNotifier {
     return released.first;
   }
 
-  /// "From Instagram · Part 2s": episodes continuing a reel, newest first.
-  List<Episode> get fromInstagram =>
-      episodes.where((e) => e.fromInstagram && !e.publishAt.isAfter(now)).toList()
-        ..sort((a, b) => b.publishAt.compareTo(a.publishAt));
+  /// "From Instagram · Part 2s": episodes continuing a reel, newest first. Read-only.
+  List<Episode> get fromInstagram => _fromInstagram;
 
-  /// Newest released episodes across all series.
-  List<Episode> get latest =>
-      episodes.where((e) => !e.publishAt.isAfter(now)).toList()..sort((a, b) => b.publishAt.compareTo(a.publishAt));
-
-  /// Coming within 24h (Premium watches a day early).
-  List<Episode> get comingEarly =>
-      episodes.where((e) => e.publishAt.isAfter(now)).toList()..sort((a, b) => a.publishAt.compareTo(b.publishAt));
+  /// Newest released episodes across all series. Read-only.
+  List<Episode> get latest => _latest;
 
   /// Started but not finished, most recently played first.
   List<Episode> continueWatching(UserPrefs prefs) =>
@@ -282,24 +304,48 @@ class Catalog extends ChangeNotifier {
   /// Hinglish-friendly search over series and episodes (titles in both
   /// languages, descriptions, tags, genre names). An app code ("K482")
   /// jumps straight to its episode via [SearchResult.codeMatch].
+  ///
+  /// The normalized text of every item is built once per catalog version, and
+  /// the last answer is reused (rebuilds of the search screen cost nothing).
   SearchResult search(String query) {
+    final last = _lastSearch;
+    if (last != null && last.$1 == _version && last.$2 == query) return last.$3;
+    final result = _search(query);
+    _lastSearch = (_version, query, result);
+    return result;
+  }
+
+  SearchResult _search(String query) {
     final q = normalizeForSearch(query);
     if (q.isEmpty) return SearchResult.empty;
     final code = byCode(query);
 
-    final seriesHits = series.where((s) {
-      final g = _genreById[s.genre];
-      return normalizeForSearch(
-        [s.title, s.titleEn, s.description, s.descriptionEn, ...s.tags, g?.title ?? '', g?.titleEn ?? ''].join(' '),
-      ).contains(q);
-    }).toList();
+    final seriesHay = _seriesHay ??= {
+      for (final s in _series)
+        s.id: normalizeForSearch(
+          [
+            s.title,
+            s.titleEn,
+            s.description,
+            s.descriptionEn,
+            ...s.tags,
+            _genreById[s.genre]?.title ?? '',
+            _genreById[s.genre]?.titleEn ?? '',
+          ].join(' '),
+        ),
+    };
+    final episodeHay = _episodeHay ??= {
+      for (final e in _episodes)
+        e.id: normalizeForSearch([e.title, e.titleEn, e.summary, e.summaryEn, e.appCode, ...e.tags].join(' ')),
+    };
 
-    final epHits = episodes.where((e) {
-      if (code != null && e.id == code.id) return false;
-      return normalizeForSearch([e.title, e.titleEn, e.summary, e.summaryEn, e.appCode, ...e.tags].join(' '))
-          .contains(q);
-    }).toList()..sort((a, b) => b.publishAt.compareTo(a.publishAt));
+    final seriesHits = _series.where((s) => seriesHay[s.id]?.contains(q) ?? false).toList();
+    // _latest is newest first already.
+    final epHits = _latest
+        .where((e) => !(code != null && e.id == code.id) && (episodeHay[e.id]?.contains(q) ?? false))
+        .take(50)
+        .toList();
 
-    return SearchResult(codeMatch: code, series: seriesHits, episodes: epHits.take(50).toList());
+    return SearchResult(codeMatch: code, series: seriesHits, episodes: epHits);
   }
 }

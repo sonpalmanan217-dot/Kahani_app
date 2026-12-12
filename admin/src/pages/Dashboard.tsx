@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useCatalog } from '../components/catalogContext';
 import { Icon } from '../components/Icon';
 import { AccessBadge, Alert, Empty, JobBadge, PageHead, SkeletonRows, Spinner, Thumb } from '../components/ui';
+import { metric, premiumOf, total } from '../lib/analytics';
 import { compactIndian, timeAgo } from '../lib/format';
 import { formatIst, istDate } from '../lib/ist';
 import { useAsync } from '../lib/useAsync';
@@ -13,6 +14,10 @@ export default function Dashboard() {
   const cat = useCatalog();
   const { data, error, loading } = useAsync(() => api.dashboard(), [cat.last?.published_at]);
   const series = useAsync(() => api.listSeries(), []);
+  // Key numbers from Analytics; hidden if analytics is not set up yet.
+  const stats = useAsync(() => api.analytics(7), []);
+  const week = stats.data;
+  const today = week?.days[week.days.length - 1];
   const seriesTitle = (id: string) => series.data?.find((s) => s.id === id)?.title_en || id;
   const pending = (data?.pendingEpisodes ?? 0) + (data?.pendingShorts ?? 0);
   const hello = session?.email?.split('@')[0] ?? '';
@@ -58,6 +63,31 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {week && !stats.error && (
+        <div className="grid grid-4" style={{ marginBottom: 16 }}>
+          <Link className="card stat" to="/analytics">
+            <span className="label">Daily active users</span>
+            <span className="value">{compactIndian(metric(today, 'dau'))}</span>
+            <span className="hint">today · Analytics ›</span>
+          </Link>
+          <Link className="card stat" to="/analytics">
+            <span className="label">New users</span>
+            <span className="value">{compactIndian(total(week, 'new_users'))}</span>
+            <span className="hint">last 7 days</span>
+          </Link>
+          <Link className="card stat" to="/analytics">
+            <span className="label">Ad unlocks</span>
+            <span className="value">{compactIndian(metric(today, 'ad_unlock'))}</span>
+            <span className="hint">today · {compactIndian(total(week, 'ad_unlock'))} this week</span>
+          </Link>
+          <Link className="card stat" to="/analytics">
+            <span className="label">Premium purchases</span>
+            <span className="value">{compactIndian(week.days.reduce((a, d) => a + premiumOf(d), 0))}</span>
+            <span className="hint">last 7 days</span>
+          </Link>
+        </div>
+      )}
 
       <div className="split">
         <div className="stack">

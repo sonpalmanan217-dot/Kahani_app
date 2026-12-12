@@ -6,6 +6,7 @@ import { json } from "../_shared/cors.ts";
 import { boolEnv, type EnvGet } from "../_shared/env.ts";
 import { pgrstValue, type Rest, RestError } from "../_shared/rest.ts";
 import { type ExistingEntitlement, planFromEvent, type RcEvent } from "./logic.ts";
+import { purchaseCounts } from "./analytics.ts";
 
 export interface RcDeps {
   rest: Rest;
@@ -39,6 +40,17 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
       // Unknown user (deleted account): acknowledge so RevenueCat stops retrying.
       if (e instanceof RestError && (e.status === 409 || e.body.includes("23503"))) return false;
       throw e;
+    }
+  }
+
+  // Admin Analytics; never fails the webhook.
+  async function countPurchase(ev: RcEvent, t: Date): Promise<void> {
+    const counts = purchaseCounts(ev, t);
+    if (counts.length === 0) return;
+    try {
+      await rest.rpc("analytics_ingest", { p_user: null, p_batch: "", p_counts: counts });
+    } catch (e) {
+      console.warn("revenuecat-webhook: analytics", e instanceof Error ? e.message : e);
     }
   }
 
@@ -89,6 +101,7 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
       const plan = planFromEvent(ev, await existingFor(first.row.user_id), t, entitlementId, allowSandbox);
       if (plan.action !== "upsert") return json({ ok: true, ignored: plan.action === "ignore" ? plan.reason : "n/a" });
       const saved = await upsert(plan.row as unknown as Record<string, unknown>);
+      if (saved) await countPurchase(ev, t);
       return json({ ok: true, user_id: plan.row.user_id, premium_until: plan.row.premium_until, saved });
     } catch (e) {
       console.error("revenuecat-webhook error", e instanceof Error ? e.message : e);

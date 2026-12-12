@@ -1,5 +1,5 @@
 {
-  "version": "46363748c8bb18a2",
+  "version": "b5f3c885cc1f7cba",
   "generated_at": "2026-12-05T06:00:00.000Z",
   "genres": [
     {
@@ -29,6 +29,7 @@
       "trailer_url": "",
       "total_episodes": 20,
       "app_only": true,
+      "exclusive": false,
       "new_ep_daily": true,
       "views": 1200,
       "tags": [
@@ -84,16 +85,6 @@
       "featured": true,
       "todays_pick_date": "2026-12-05",
       "instagram_part2": true,
-      "media": "hls"
-    },
-    {
-      "id": "mahabharat-untold-10",
-      "series_id": "mahabharat-untold",
-      "episode_number": 10,
-      "title": "कल का एपिसोड",
-      "title_en": "Tomorrow (premium early access)",
-      "access": "ad",
-      "publish_at": "2026-12-05T18:00:00.000Z",
       "media": "hls"
     }
   ],

@@ -159,6 +159,12 @@ export default function SeriesEdit() {
           <div className="grid grid-2">
             <Check checked={s.app_only} onChange={(v) => set({ app_only: v })} title="App only" desc="“APP ONLY” badge — not posted in full on Instagram." />
             <Check checked={s.new_ep_daily} onChange={(v) => set({ new_ep_daily: v })} title="New episode daily" desc="“NEW EP DAILY” badge." />
+            <Check
+              checked={!!s.exclusive}
+              onChange={(v) => set({ exclusive: v })}
+              title="Premium exclusive"
+              desc="Only Premium members can watch any episode; ads never unlock it. Gold “PREMIUM” badge in the app."
+            />
           </div>
           <Field label="Search tags" hint="Comma separated Hinglish words, e.g. karna, krishna">
             <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} />
@@ -179,12 +185,12 @@ export default function SeriesEdit() {
           </div>
         </div>
       </div>
-      {!isNew && <SeriesEpisodes seriesId={s.id} />}
+      {!isNew && <SeriesEpisodes seriesId={s.id} exclusive={!!loaded.data?.exclusive} />}
     </>
   );
 }
 
-function SeriesEpisodes({ seriesId }: { seriesId: string }) {
+function SeriesEpisodes({ seriesId, exclusive }: { seriesId: string; exclusive: boolean }) {
   const toast = useToast();
   const { data, error, loading, reload, setData } = useAsync(() => api.listEpisodes({ seriesId }), [seriesId]);
   const [dirty, setDirty] = useState(false);
@@ -274,7 +280,7 @@ function SeriesEpisodes({ seriesId }: { seriesId: string }) {
                     </td>
                     <td>{e.app_code ? <span className="kcode">{e.app_code}</span> : <span className="muted">—</span>}</td>
                     <td>
-                      <AccessBadge access={e.access} />
+                      <AccessBadge access={e.access} exclusive={exclusive} />
                     </td>
                     <td>
                       <StatusBadge status={e.status} publishAt={e.publish_at} />

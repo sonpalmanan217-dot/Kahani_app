@@ -29,11 +29,12 @@ class ScreenSecurity extends ChangeNotifier {
   bool _secureOn = false;
   bool _captured = false;
   bool _started = false;
+  bool _flushQueued = false;
 
   /// iOS: the screen is being recorded or mirrored right now.
   bool get captured => _captured;
 
-  /// Android: FLAG_SECURE is currently requested.
+  /// Android: FLAG_SECURE is currently requested (settles in a microtask).
   bool get secure => _secureOn;
 
   @visibleForTesting
@@ -72,7 +73,18 @@ class ScreenSecurity extends ChangeNotifier {
     _apply();
   }
 
+  /// Coalesced: a swipe releases the outgoing page and acquires the
+  /// incoming one in the same frame, so the window flag is not cleared and
+  /// set again (two relayouts, a black flash on some phones).
   void _apply() {
+    final want = _holds > 0;
+    if (want == _secureOn || _flushQueued) return;
+    _flushQueued = true;
+    scheduleMicrotask(_flush);
+  }
+
+  void _flush() {
+    _flushQueued = false;
     final want = _holds > 0;
     if (want == _secureOn) return;
     // No notifyListeners: holds change during build (SecureVideoGuard);

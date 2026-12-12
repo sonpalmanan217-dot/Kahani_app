@@ -1,0 +1,26 @@
+# Kahani share-link Worker (landing page for https://<share domain>/k482 and /e/<id>).
+# Setup steps: see README.md in this folder.
+name = "kahani-links"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = false
+preview_urls = false
+
+# Your share domain (the same as SHARE_BASE_URL in the app). Uncomment after
+# adding the domain to Cloudflare:
+# routes = [{ pattern = "kahani.app", custom_domain = true }]
+
+[vars]
+# Public catalog on the media Worker (titles + posters on the page).
+CATALOG_URL = "https://media.example.com/catalog/v1.json"
+# Android applicationId (app/android/app/build.gradle.kts).
+ANDROID_PACKAGE = "com.kahani.kahani"
+# Play Console > Test and release > App integrity > App signing key certificate > SHA-256.
+# Comma-separate several (e.g. upload key + Play signing key). Empty = assetlinks.json is 404.
+ANDROID_SHA256 = ""
+# App Store page once the app is live, e.g. https://apps.apple.com/app/id1234567890.
+APP_STORE_URL = ""
+# "<Apple Team ID>.<bundle id>", e.g. ABCDE12345.com.kahani.kahani. Empty = no Universal Links file.
+IOS_APP_ID = ""
+# Optional: other paths (e.g. /terms, /privacy) redirect to your website (must be another host).
+WEBSITE_URL = ""

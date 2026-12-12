@@ -1,0 +1,285 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:kahani/models/models.dart';
+import 'package:kahani/services/platform_extras.dart';
+import 'package:kahani/services/video_pool.dart';
+import 'package:kahani/services/video_token_service.dart';
+// ignore: depend_on_referenced_packages
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+
+/// video_player with no native side. Players initialise only when the test
+/// says so ([ready]) unless [autoInit] is on.
+class _FakePlatform extends VideoPlayerPlatform {
+  bool autoInit = false;
+  int _next = 0;
+  final streams = <int, StreamController<VideoEvent>>{};
+  final disposed = <int>[];
+  final seeks = <Duration>[];
+  final sources = <String?>[];
+
+  void ready(int id) => streams[id]!.add(
+    VideoEvent(eventType: VideoEventType.initialized, duration: const Duration(seconds: 90), size: const Size(9, 16)),
+  );
+
+  void fail(int id, String message) => streams[id]!.addError(PlatformException(code: 'VideoError', message: message));
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<int?> create(DataSource dataSource) async => _open(dataSource.uri);
+
+  @override
+  Future<int?> createWithOptions(VideoCreationOptions options) async => _open(options.dataSource.uri);
+
+  int _open(String? uri) {
+    final id = _next++;
+    sources.add(uri);
+    late final StreamController<VideoEvent> c;
+    c = StreamController<VideoEvent>(
+      onListen: () {
+        if (autoInit) ready(id);
+      },
+    );
+    streams[id] = c;
+    return id;
+  }
+
+  @override
+  Stream<VideoEvent> videoEventsFor(int playerId) => streams[playerId]!.stream;
+
+  @override
+  Future<void> dispose(int playerId) async {
+    disposed.add(playerId);
+    await streams[playerId]?.close();
+  }
+
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {}
+  @override
+  Future<void> play(int playerId) async {}
+  @override
+  Future<void> pause(int playerId) async {}
+  @override
+  Future<void> setVolume(int playerId, double volume) async {}
+  @override
+  Future<void> seekTo(int playerId, Duration position) async => seeks.add(position);
+  @override
+  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
+  @override
+  Future<Duration> getPosition(int playerId) async => Duration.zero;
+  @override
+  Future<void> setMixWithOthers(bool mixWithOthers) async {}
+  @override
+  Widget buildView(int playerId) => const SizedBox();
+}
+
+Episode _ep(String id, {String url = 'https://cdn.example/a.mp4'}) => Episode(
+  id: id,
+  seriesId: 's',
+  episodeNumber: 1,
+  title: id,
+  videoUrl: url,
+  durationSec: 90,
+  publishAt: DateTime.utc(2024),
+);
+
+/// Lets pending futures / platform calls run.
+Future<void> _settle() async {
+  for (var i = 0; i < 20; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _FakePlatform fake;
+
+  setUp(() {
+    fake = _FakePlatform();
+    VideoPlayerPlatform.instance = fake;
+  });
+
+  test('a release while the player is still initialising fails the waiter at once (no endless spinner)', () async {
+    final pool = VideoPool();
+    final f = pool.episode(_ep('a'));
+    await _settle();
+    expect(pool.aliveCount, 1);
+    pool.release('a');
+    await expectLater(f.timeout(const Duration(seconds: 1)), throwsA(isA<VideoReleased>()));
+    expect(pool.aliveCount, 0);
+  });
+
+  test('eviction never takes a pinned (on-screen) video that is still loading', () async {
+    final pool = VideoPool(maxAlive: 2);
+    pool.pin('a');
+    final a = pool.episode(_ep('a'));
+    pool.preloadEpisode(_ep('b'));
+    pool.preloadEpisode(_ep('c'));
+    await _settle();
+    expect(pool.peek('a'), isNotNull, reason: 'current page kept');
+    expect(pool.aliveCount, 2);
+    fake.ready(0);
+    expect(await a.timeout(const Duration(seconds: 1)), same(pool.peek('a')));
+    pool.dispose();
+  });
+
+  test('ready ones are evicted before ones still loading', () async {
+    fake.autoInit = false;
+    final pool = VideoPool(maxAlive: 2);
+    final a = pool.episode(_ep('a'));
+    await _settle();
+    fake.ready(0);
+    await a;
+    pool.preloadEpisode(_ep('b')); // loading
+    await _settle();
+    pool.preloadEpisode(_ep('c')); // loading, over the limit
+    await _settle();
+    expect(pool.peek('a'), isNull, reason: 'a was ready and least recent');
+    expect(pool.peek('b'), isNotNull);
+    pool.dispose();
+  });
+
+  test('a release during the token fetch stops the creation (no orphan player)', () async {
+    final gate = Completer<void>();
+    final tokens = VideoTokenService(
+      accessToken: ({bool forceRefresh = false}) async => 'jwt',
+      enabled: true,
+      functionsUrl: 'https://fn.example',
+      client: MockClient((req) async {
+        await gate.future;
+        return http.Response(
+          '{"url":"https://media.example/v/a/1/master.m3u8?t=T","expires_at":4102444800,"watermark":false}',
+          200,
+        );
+      }),
+    );
+    final pool = VideoPool(tokens: tokens);
+    final f = pool.episode(_ep('a'));
+    await _settle();
+    pool.release('a');
+    gate.complete();
+    await expectLater(f, throwsA(isA<VideoReleased>()));
+    expect(pool.aliveCount, 0);
+    expect(fake.sources, isEmpty);
+  });
+
+  test('init timeout fails (and frees) the slot so a retry can start fresh', () async {
+    final pool = VideoPool(initTimeout: const Duration(milliseconds: 50));
+    await expectLater(pool.episode(_ep('a')), throwsA(isA<TimeoutException>()));
+    expect(pool.aliveCount, 0);
+    fake.autoInit = true;
+    expect(await pool.episode(_ep('a')), isNotNull);
+    pool.dispose();
+  });
+
+  test('a network error keeps the cached token; a 403 drops it', () async {
+    var calls = 0;
+    final tokens = VideoTokenService(
+      accessToken: ({bool forceRefresh = false}) async => 'jwt',
+      enabled: true,
+      functionsUrl: 'https://fn.example',
+      client: MockClient((req) async {
+        calls++;
+        return http.Response(
+          '{"url":"https://media.example/v/a/1/master.m3u8?t=T$calls","expires_at":4102444800,"watermark":false}',
+          200,
+        );
+      }),
+    );
+    final pool = VideoPool(tokens: tokens);
+    final f1 = pool.episode(_ep('a'));
+    await _settle();
+    fake.fail(0, 'Source error: Unable to connect');
+    await expectLater(f1, throwsA(anything));
+    final f2 = pool.episode(_ep('a'));
+    await _settle();
+    expect(calls, 1, reason: 'network drop: same token reused');
+    fake.fail(1, 'Source error: Response code: 403');
+    await expectLater(f2, throwsA(anything));
+    fake.autoInit = true;
+    await pool.episode(_ep('a'));
+    expect(calls, 2, reason: 'refused token fetched again');
+    pool.dispose();
+  });
+
+  test('resume: HLS asks the stream to start there; MP4 seeks once', () async {
+    final u = Uri.parse('https://media.example/v/a/1/master.m3u8?t=T');
+    expect(VideoPool.withStartOffset(u, const Duration(seconds: 40)).queryParameters, {'t': 'T', 'start': '40'});
+    expect(VideoPool.withStartOffset(u, const Duration(seconds: 1)), u, reason: 'tiny offsets start at 0');
+    expect(
+      VideoPool.withStartOffset(u, const Duration(seconds: 88), length: const Duration(seconds: 90)),
+      u,
+      reason: 'almost finished restarts',
+    );
+    final mp4 = Uri.parse('https://cdn.example/a.mp4');
+    expect(VideoPool.withStartOffset(mp4, const Duration(seconds: 40)), mp4);
+
+    fake.autoInit = true;
+    final pool = VideoPool();
+    await pool.episode(_ep('a'), startAt: const Duration(seconds: 40));
+    expect(fake.seeks, [const Duration(seconds: 40)], reason: 'MP4 has no EXT-X-START: seek once');
+    pool.dispose();
+  });
+
+  test('low-RAM mode trims to 2 and screens see it', () async {
+    fake.autoInit = true;
+    final pool = VideoPool();
+    for (final id in ['a', 'b', 'c']) {
+      await pool.episode(_ep(id));
+    }
+    expect(pool.aliveCount, 3);
+    expect(pool.lowMemory, isFalse);
+    pool.maxAlive = 2;
+    expect(pool.aliveCount, 2);
+    expect(pool.lowMemory, isTrue);
+    expect(pool.peek('a'), isNull);
+    pool.dispose();
+  });
+
+  test('a player that died after it was ready is replaced, not handed out again', () async {
+    fake.autoInit = true;
+    final pool = VideoPool();
+    final c1 = await pool.episode(_ep('a'));
+    fake.fail(0, 'Source error');
+    await _settle();
+    expect(c1.value.hasError, isTrue);
+    final c2 = await pool.episode(_ep('a'));
+    expect(c2, isNot(same(c1)));
+    expect(fake.disposed, contains(0));
+    pool.dispose();
+  });
+
+  test('whenReady attaches to a preload without creating one', () async {
+    final pool = VideoPool();
+    expect(await pool.whenReady('a'), isNull);
+    pool.preloadEpisode(_ep('a'));
+    await _settle();
+    final w = pool.whenReady('a');
+    fake.ready(0);
+    expect(await w, same(pool.peek('a')));
+    pool.dispose();
+  });
+
+  test('isAuthError reads player error texts', () {
+    expect(VideoPool.isAuthError('Source error: Response code: 403'), isTrue);
+    expect(VideoPool.isAuthError('CoreMediaErrorDomain error -12660 - HTTP 401: Unauthorized'), isTrue);
+    expect(VideoPool.isAuthError('Unable to connect to media.example:443'), isFalse);
+    expect(VideoPool.isAuthError('error 14030'), isFalse);
+  });
+
+  test('low-RAM heuristic', () {
+    String mem(int gbTenths) => 'MemTotal:        ${gbTenths * 1024 * 1024 ~/ 10} kB\nMemFree: 1 kB';
+    expect(PlatformExtras.lowRamFrom(meminfo: mem(28), cores: 8), isTrue, reason: '"3 GB" phone');
+    expect(PlatformExtras.lowRamFrom(meminfo: mem(37), cores: 8), isFalse, reason: '"4 GB" phone');
+    expect(PlatformExtras.lowRamFrom(meminfo: mem(37), cores: 4), isTrue, reason: 'quad-core');
+    expect(PlatformExtras.lowRamFrom(meminfo: '', cores: 8), isFalse);
+    expect(debugDefaultTargetPlatformOverride, isNull);
+  });
+}

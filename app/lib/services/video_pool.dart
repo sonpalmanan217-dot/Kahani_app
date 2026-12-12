@@ -7,36 +7,75 @@ import '../models/models.dart';
 import 'download_service.dart';
 import 'video_token_service.dart';
 
+/// The controller was released (swiped away, evicted) before it was ready.
+/// Not an error to show: the caller simply asks again if it still needs it.
+class VideoReleased implements Exception {
+  const VideoReleased();
+  @override
+  String toString() => 'VideoReleased';
+}
+
 /// Owns every [VideoPlayerController] in the app so at most [maxAlive]
-/// (default 3: previous / current / next) exist at once.
+/// (3: previous / current / next; 2 on low-RAM phones) exist at once.
 ///
 /// ```dart
 /// final pool = context.read<VideoPool>();
 /// final c = await pool.episode(ep, startAt: prefs.positionOf(ep.id));
-/// pool.preloadEpisode(next);            // warms up the next one
-/// pool.keepOnly({ep.id, next.id});     // frees the rest
+/// pool.prefetchEpisode(next);          // token only, no media traffic
+/// pool.preloadEpisode(next);           // once the current one plays well
+/// pool.pin(ep.id);                     // never evicted while on screen
 /// ```
 ///
 /// Keys are episode ids for episodes and `short:<id>` for shorts.
 /// Never dispose a controller you got from the pool yourself; call [release].
 ///
 /// Sources: a downloaded copy first ([DownloadService.localMedia]); else a
-/// signed HLS URL from [VideoTokenService] (fetched right before play or
-/// preload, cached per video until shortly before it expires); in the demo
-/// the catalog's own mp4 URL. A controller that failed (e.g. 403 after the
-/// token expired) drops its cached token when released, so the retry gets a
-/// fresh one. URLs are never logged.
+/// signed HLS URL from [VideoTokenService] (cached per video until shortly
+/// before it expires); in the demo the catalog's own mp4 URL. A stream that
+/// failed with 401/403 (or near its token expiry, or twice in a row) drops
+/// its cached token when released, so the retry gets a fresh one. Plain
+/// network errors keep the token. URLs are never logged.
 class VideoPool {
-  VideoPool({this.downloads, this.tokens, this.maxAlive = 3});
+  VideoPool({
+    this.downloads,
+    this.tokens,
+    int maxAlive = 3,
+    this.initTimeout = const Duration(seconds: 20),
+    TargetPlatform? platform,
+  }) : _maxAlive = maxAlive, // ignore: prefer_initializing_formals
+       _platform = platform; // ignore: prefer_initializing_formals
 
   final DownloadService? downloads;
   final VideoTokenService? tokens;
-  final int maxAlive;
+
+  /// A stream that is not ready by then fails (and can be retried).
+  final Duration initTimeout;
+  final TargetPlatform? _platform;
+
+  int _maxAlive;
+  int get maxAlive => _maxAlive;
+
+  /// 2 on low-RAM phones (fewer decoders and buffers alive).
+  set maxAlive(int v) {
+    _maxAlive = v < 1 ? 1 : v;
+    _evict(except: '');
+  }
+
+  /// Low-RAM mode: screens keep only current + next.
+  bool get lowMemory => _maxAlive < 3;
 
   final Map<String, _Slot> _slots = {};
   final List<String> _lru = [];
 
+  /// Bumped on every [release]: a creation that was still waiting for its
+  /// token / local file sees the change and gives up.
+  final Map<String, int> _gen = {};
+  final Set<String> _pinned = {};
+  final Map<String, int> _failStreak = {};
+
   static String shortKey(String shortId) => 'short:$shortId';
+
+  bool get _android => (_platform ?? defaultTargetPlatform) == TargetPlatform.android && !kIsWeb;
 
   /// The controller if it already exists (initialised or not).
   VideoPlayerController? peek(String key) => _slots[key]?.controller;
@@ -47,31 +86,65 @@ class VideoPool {
   /// (server flag from video-token, or stored with the download).
   bool watermarkOf(String key) => _slots[key]?.watermark ?? false;
 
+  /// The pooled controller once it is ready, without creating one. Null when
+  /// there is no slot, it failed, or it was released meanwhile.
+  Future<VideoPlayerController?> whenReady(String key) async {
+    final s = _slots[key];
+    if (s == null) return null;
+    try {
+      await s.ready;
+    } catch (_) {
+      return null;
+    }
+    return identical(_slots[key], s) && s.controller.value.isInitialized ? s.controller : null;
+  }
+
+  /// [key] is on screen: never evicted to make room for another.
+  void pin(String key) => _pinned.add(key);
+  void unpin(String key) => _pinned.remove(key);
+
   /// Initialised controller for an episode (offline copy when downloaded).
-  /// [startAt] seeks once after initialising (resume position).
-  /// Throws [VideoAccessDenied] when the server refuses the episode.
+  /// [startAt] is the resume position: the stream is asked to start there
+  /// (no buffering from 0:00) and a seek covers players that ignore that.
+  /// Throws [VideoAccessDenied] when the server refuses the episode, and
+  /// [VideoReleased] when it was released before it was ready.
   Future<VideoPlayerController> episode(Episode e, {Duration startAt = Duration.zero}) async {
-    if (_slots.containsKey(e.id)) return _get(e.id, null, startAt: startAt);
+    final key = e.id;
+    _dropBroken(key);
+    if (_slots.containsKey(key)) return _get(key, null, startAt: startAt);
+    final gen = _genOf(key);
     final local = await downloads?.localMedia(e.id);
+    _checkGen(key, gen);
     if (local != null) {
-      return _get(e.id, () => (_createLocal(local), local.watermark), startAt: startAt, kind: null);
+      return _get(key, () => (_createLocal(local), local.watermark), startAt: startAt);
     }
     final src = await _source(MediaKind.episode, e.id, e.videoUrl);
-    return _get(e.id, () => (_create(src), src.watermark), startAt: startAt, kind: MediaKind.episode);
+    _checkGen(key, gen);
+    final uri = src.direct ? src.uri : withStartOffset(src.uri, startAt, length: e.duration);
+    return _get(
+      key,
+      () => (_create(uri), src.watermark),
+      startAt: startAt,
+      kind: MediaKind.episode,
+      expiresAt: src.expiresAt,
+    );
   }
 
   /// Initialised, looping controller for a Shorts clip.
   Future<VideoPlayerController> short(Short s) async {
     final key = shortKey(s.id);
-    final VideoPlayerController c;
-    if (_slots.containsKey(key)) {
-      c = await _get(key, null);
-    } else {
-      final src = await _source(MediaKind.short, s.id, s.videoUrl);
-      c = await _get(key, () => (_create(src), src.watermark), kind: MediaKind.short);
-    }
-    await c.setLooping(true);
-    return c;
+    _dropBroken(key);
+    if (_slots.containsKey(key)) return _get(key, null);
+    final gen = _genOf(key);
+    final src = await _source(MediaKind.short, s.id, s.videoUrl);
+    _checkGen(key, gen);
+    return _get(
+      key,
+      () => (_create(src.uri, short: true), src.watermark),
+      kind: MediaKind.short,
+      expiresAt: src.expiresAt,
+      loop: true,
+    );
   }
 
   Future<PlaybackSource> _source(MediaKind kind, String id, String url) {
@@ -81,8 +154,22 @@ class VideoPool {
     return Future.value(PlaybackSource(uri: Uri.parse(url), direct: true));
   }
 
-  /// Starts loading without waiting (next episode while the current plays).
-  /// [startAt] is its saved resume position, applied once it is ready.
+  /// Fetches only the playback token (cheap, cached, no media traffic), so
+  /// the next part starts faster without competing with the current one.
+  void prefetchEpisode(Episode? e) {
+    final t = tokens;
+    if (e == null || t == null || !t.enabled || _slots.containsKey(e.id)) return;
+    unawaited(t.episode(e).then<void>((_) {}, onError: (_) {}));
+  }
+
+  void prefetchShort(Short? s) {
+    final t = tokens;
+    if (s == null || t == null || !t.enabled || _slots.containsKey(shortKey(s.id))) return;
+    unawaited(t.short(s).then<void>((_) {}, onError: (_) {}));
+  }
+
+  /// Starts loading without waiting. Call once the current video plays
+  /// smoothly (it shares the viewer's bandwidth). [startAt] = saved resume.
   void preloadEpisode(Episode? e, {Duration startAt = Duration.zero}) {
     if (e == null || _slots.containsKey(e.id)) return;
     unawaited(episode(e, startAt: startAt).then<void>((_) {}, onError: (_) {}));
@@ -102,21 +189,24 @@ class VideoPool {
 
   /// Pauses everything (tab switch, app paused).
   Future<void> pauseAll() async {
-    for (final s in _slots.values) {
+    for (final s in _slots.values.toList()) {
       if (s.controller.value.isPlaying) await s.controller.pause();
     }
   }
 
   void release(String key) {
+    _gen[key] = _genOf(key) + 1;
+    _pinned.remove(key);
     final s = _slots.remove(key);
     _lru.remove(key);
     if (s == null) return;
-    // A failed stream (expired / refused token) must not reuse its token.
     final kind = s.kind;
-    if (kind != null && (s.failed || s.controller.value.hasError)) {
+    if (kind != null && (s.failed || s.controller.value.hasError) && _shouldDropToken(key, s)) {
       tokens?.invalidate(kind, key.startsWith('short:') ? key.substring(6) : key);
     }
-    unawaited(s.controller.dispose());
+    s.abort();
+    s.stopLoop();
+    unawaited(s.controller.dispose().catchError((Object _) {}));
   }
 
   void dispose() {
@@ -125,32 +215,101 @@ class VideoPool {
     }
   }
 
+  /// A refused / expired token must not be reused; a plain network drop
+  /// keeps it (the retry costs no extra video-token call). Two failures in a
+  /// row drop it anyway, in case the error text hid the status.
+  bool _shouldDropToken(String key, _Slot s) {
+    final streak = (_failStreak[key] ?? 0) + 1;
+    _failStreak[key] = streak;
+    if (streak >= 2) return true;
+    final exp = s.expiresAt;
+    if (exp != null && exp.difference(DateTime.now().toUtc()) < const Duration(minutes: 10)) return true;
+    return isAuthError('${s.error ?? ''} ${s.controller.value.errorDescription ?? ''}');
+  }
+
+  /// HTTP 401 / 403 in a player error text (ExoPlayer "Response code: 403",
+  /// AVPlayer "HTTP 403: Forbidden").
+  static bool isAuthError(String text) => RegExp(r'(^|\D)40[13](\D|$)').hasMatch(text);
+
+  int _genOf(String key) => _gen[key] ?? 0;
+
+  void _checkGen(String key, int gen) {
+    if (_genOf(key) != gen) throw const VideoReleased();
+  }
+
+  /// A slot whose player died after it was ready (network, expired token)
+  /// is replaced on the next request instead of handed out again.
+  void _dropBroken(String key) {
+    final s = _slots[key];
+    if (s != null && s.done && s.controller.value.hasError) {
+      s.failed = true;
+      release(key);
+    }
+  }
+
   Future<VideoPlayerController> _get(
     String key,
     (VideoPlayerController, bool) Function()? create, {
     Duration startAt = Duration.zero,
     MediaKind? kind,
+    DateTime? expiresAt,
+    bool loop = false,
   }) async {
     var slot = _slots[key];
     if (slot == null) {
-      // Created meanwhile by a concurrent call (the token fetch is async).
-      if (create == null) throw StateError('video slot vanished');
+      if (create == null) throw const VideoReleased();
       final (c, watermark) = create();
-      slot = _Slot(c, c.initialize(), watermark: watermark, kind: kind);
+      slot = _Slot(c, watermark: watermark, kind: kind, expiresAt: expiresAt);
       _slots[key] = slot;
+      _touch(key);
+      slot.start(initTimeout, onReady: loop ? () => _setUpLoop(slot!) : null);
       _evict(except: key);
+    } else {
+      _touch(key);
     }
-    _touch(key);
     try {
       await slot.ready;
     } catch (e) {
       // Drop the broken controller so a retry creates a fresh one.
+      if (e is VideoReleased) rethrow;
       slot.failed = true;
+      slot.error ??= e;
       if (identical(_slots[key], slot)) release(key);
       rethrow;
     }
+    if (!identical(_slots[key], slot)) throw const VideoReleased();
+    _failStreak.remove(key);
     await _resume(slot, startAt);
+    if (!identical(_slots[key], slot)) throw const VideoReleased();
     return slot.controller;
+  }
+
+  /// Shorts loop. Android: a manual seek back to 0 inside the kept back
+  /// buffer (ExoPlayer's repeat mode downloads the clip again on every
+  /// loop). Elsewhere the player's own looping.
+  Future<void> _setUpLoop(_Slot slot) async {
+    final c = slot.controller;
+    if (!_android) {
+      await c.setLooping(true);
+      return;
+    }
+    void onTick() {
+      if (!c.value.isCompleted || slot.looping) return;
+      slot.looping = true;
+      // After "completed" the plugin pauses and seeks to the end itself;
+      // queue behind that, then restart.
+      unawaited(
+        c
+            .pause()
+            .then((_) => c.seekTo(Duration.zero))
+            .then((_) => c.play())
+            .catchError((Object _) {})
+            .whenComplete(() => slot.looping = false),
+      );
+    }
+
+    c.addListener(onTick);
+    slot.loopListener = onTick;
   }
 
   /// Seeks an already initialised slot to [startAt] if no resume seek was
@@ -167,11 +326,28 @@ class VideoPool {
     slot.seeked = true;
     final c = slot.controller;
     final dur = c.value.duration;
+    // The stream may already start there (EXT-X-START): no second seek.
+    if ((c.value.position - startAt).abs() < const Duration(milliseconds: 1500)) return;
     // Resume unless almost finished.
     if (dur == Duration.zero || startAt < dur - const Duration(seconds: 3)) await c.seekTo(startAt);
   }
 
+  /// Adds `start=<seconds>` to a signed master playlist URL so the media
+  /// Worker can mark the resume point (EXT-X-START) and the player buffers
+  /// there instead of at 0:00. Unchanged for MP4, tiny offsets, or when
+  /// the part is almost finished (that restarts from 0).
+  @visibleForTesting
+  static Uri withStartOffset(Uri uri, Duration startAt, {Duration length = Duration.zero}) {
+    if (startAt < const Duration(seconds: 3) || !uri.path.endsWith('.m3u8')) return uri;
+    if (length > Duration.zero && startAt >= length - const Duration(seconds: 3)) return uri;
+    final q = Map<String, String>.of(uri.queryParameters)..['start'] = '${startAt.inSeconds}';
+    return uri.replace(queryParameters: q);
+  }
+
   static final _opts = VideoPlayerOptions(mixWithOthers: false);
+
+  /// Shorts keep what they played (Android) so a loop restarts from memory.
+  static final _shortOpts = VideoPlayerOptions(mixWithOthers: false, backBufferDurationMs: 60000);
 
   VideoPlayerController _createLocal(LocalMedia m) {
     final f = m.file;
@@ -179,15 +355,15 @@ class VideoPool {
     return VideoPlayerController.networkUrl(m.uri!, formatHint: VideoFormat.hls, videoPlayerOptions: _opts);
   }
 
-  VideoPlayerController _create(PlaybackSource src) {
-    final u = src.uri;
+  VideoPlayerController _create(Uri u, {bool short = false}) {
+    final opts = short ? _shortOpts : _opts;
     if (u.scheme == 'asset') {
-      return VideoPlayerController.asset(src.uri.toString().substring(6), videoPlayerOptions: _opts);
+      return VideoPlayerController.asset(u.toString().substring(6), videoPlayerOptions: opts);
     }
     return VideoPlayerController.networkUrl(
       u,
       formatHint: u.path.endsWith('.m3u8') ? VideoFormat.hls : null,
-      videoPlayerOptions: _opts,
+      videoPlayerOptions: opts,
     );
   }
 
@@ -196,10 +372,13 @@ class VideoPool {
     _lru.add(key);
   }
 
+  /// Frees the least recently used slots above [maxAlive]. Pinned (on
+  /// screen) keys are never taken; ready ones go before ones still loading.
   void _evict({required String except}) {
-    while (_slots.length > maxAlive) {
-      final victim = _lru.firstWhere((k) => k != except, orElse: () => '');
-      if (victim.isEmpty) break;
+    while (_slots.length > _maxAlive) {
+      bool free(String k) => k != except && !_pinned.contains(k);
+      final victim = _lru.where((k) => free(k) && _slots[k]!.done).firstOrNull ?? _lru.where(free).firstOrNull;
+      if (victim == null) break;
       release(victim);
     }
   }
@@ -209,13 +388,61 @@ class VideoPool {
 }
 
 class _Slot {
-  _Slot(this.controller, this.ready, {this.watermark = false, this.kind});
+  _Slot(this.controller, {this.watermark = false, this.kind, this.expiresAt}) {
+    // Awaited by whoever created the slot; this keeps an unwatched release
+    // from surfacing as an uncaught error.
+    _ready.future.ignore();
+  }
+
   final VideoPlayerController controller;
-  final Future<void> ready;
   final bool watermark;
 
   /// Token-backed source (null for downloads / no token).
   final MediaKind? kind;
+  final DateTime? expiresAt;
+
+  /// Owned by the pool, so a release can fail waiters at once (a disposed
+  /// controller's own initialize() never completes).
+  final Completer<void> _ready = Completer<void>();
+  Future<void> get ready => _ready.future;
+  bool get done => _ready.isCompleted;
+
   bool seeked = false;
   bool failed = false;
+  Object? error;
+  bool looping = false;
+  VoidCallback? loopListener;
+
+  void start(Duration timeout, {Future<void> Function()? onReady}) {
+    controller
+        .initialize()
+        .timeout(timeout)
+        .then(
+          (_) async {
+            if (_ready.isCompleted) return;
+            try {
+              if (onReady != null) await onReady();
+            } catch (_) {
+              // Looping is a nicety; the video still plays.
+            }
+            if (!_ready.isCompleted) _ready.complete();
+          },
+          onError: (Object e, StackTrace st) {
+            error ??= e;
+            if (!_ready.isCompleted) _ready.completeError(e, st);
+          },
+        )
+        .catchError((Object _) {});
+  }
+
+  /// Released before it was ready: waiters fail fast with [VideoReleased].
+  void abort() {
+    if (!_ready.isCompleted) _ready.completeError(const VideoReleased());
+  }
+
+  void stopLoop() {
+    final l = loopListener;
+    if (l != null) controller.removeListener(l);
+    loopListener = null;
+  }
 }

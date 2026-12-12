@@ -44,7 +44,7 @@ void main() {
 
   test('dates are shifted so the newest episode is around now', () {
     final latest = data.episodes.map((e) => e.publishAt).reduce((a, b) => a.isAfter(b) ? a : b);
-    expect(latest.isAfter(now), isTrue, reason: 'one early-access episode');
+    expect(latest.isAfter(now), isTrue, reason: 'one scheduled episode (hidden until then)');
     expect(latest.difference(now).inHours, lessThan(24));
   });
 
@@ -57,6 +57,13 @@ void main() {
     expect(back.access, EpisodeAccess.free);
     expect(back.fromInstagram, isTrue);
     expect(back.publishAt, e.publishAt);
+  });
+
+  test('series exclusive flag parses (missing = false) and round-trips', () {
+    final s = Series.fromJson({'id': 'x', 'genre': 'g', 'title': 't', 'exclusive': true});
+    expect(s.exclusive, isTrue);
+    expect(Series.fromJson(s.toJson()).exclusive, isTrue);
+    expect(Series.fromJson({'id': 'y', 'genre': 'g', 'title': 't'}).exclusive, isFalse);
   });
 
   test('language pick falls back to the other language', () {
@@ -87,9 +94,16 @@ void main() {
     test('series order, next episode and counts', () {
       final eps = catalog.episodesOf('mahabharat-untold');
       expect(eps.first.episodeNumber, 1);
-      expect(eps.length, 12);
+      expect(eps.length, 11, reason: 'part 12 is scheduled, so hidden');
       expect(catalog.nextAfter(eps[8])?.titleEn, "Bhishma's Bed of Arrows");
       expect(catalog.episodeCount(catalog.seriesById('mahabharat-untold')!), 40);
+    });
+
+    test('episodes not out yet are hidden from everyone (no early access)', () {
+      final scheduled = data.episodes.where((e) => e.publishAt.isAfter(now)).toList();
+      expect(scheduled.map((e) => e.id), ['mahabharat-untold-12']);
+      expect(catalog.episodeById('mahabharat-untold-12'), isNull);
+      expect(catalog.episodes.every((e) => !e.publishAt.isAfter(now)), isTrue);
     });
 
     test('from-instagram row only has released part 2s with codes', () {

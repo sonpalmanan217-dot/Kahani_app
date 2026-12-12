@@ -27,6 +27,9 @@ dependencies:
   url_launcher: ^6.3.2
   google_sign_in: ^7.2.0
   sign_in_with_apple: ^8.2.0
+  font_awesome_flutter: ^11.0.0
+  firebase_core: ^5.2.0
+  firebase_crashlytics: ^6.1.0
 
 dev_dependencies:
   flutter_test:
@@ -38,6 +41,7 @@ flutter:
   assets:
     - assets/demo_feed.json
     - assets/art/
+    - assets/brand/
   # Bundled fonts (SIL Open Font License, see assets/fonts/OFL-*.txt).
   # Poppins covers Latin + Devanagari; Noto Sans Devanagari is the fallback.
   fonts:

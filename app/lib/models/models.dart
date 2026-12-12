@@ -60,6 +60,7 @@ class Series {
     this.trailerUrl = '',
     this.totalEpisodes = 0,
     this.appOnly = false,
+    this.exclusive = false,
     this.newEpDaily = false,
     this.views = 0,
     this.tags = const [],
@@ -88,6 +89,10 @@ class Series {
   /// "APP ONLY" badge: not posted in full on Instagram.
   final bool appOnly;
 
+  /// Premium-only series ("EXCLUSIVE" badge): every episode needs Premium,
+  /// a rewarded ad never unlocks it.
+  final bool exclusive;
+
   /// "NEW EP DAILY" badge.
   final bool newEpDaily;
   final int views;
@@ -109,6 +114,7 @@ class Series {
     trailerUrl: _s(j['trailer_url']),
     totalEpisodes: _i(j['total_episodes']),
     appOnly: _b(j['app_only']),
+    exclusive: _b(j['exclusive']),
     newEpDaily: _b(j['new_ep_daily']),
     views: _i(j['views']),
     tags: _list(j['tags']),
@@ -126,6 +132,7 @@ class Series {
     'trailer_url': trailerUrl,
     'total_episodes': totalEpisodes,
     'app_only': appOnly,
+    'exclusive': exclusive,
     'new_ep_daily': newEpDaily,
     'views': views,
     'tags': tags,

@@ -89,12 +89,22 @@ class Thumb extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final hasCaption = title != null || subtitle != null || trailing != null;
-    final cacheW = width == null ? null : (width! * MediaQuery.devicePixelRatioOf(context)).round();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
 
-    Widget art = KImage(image, alignment: alignment, seed: seed ?? image, cacheWidth: cacheW);
-    if (heroTag != null) {
-      art = Hero(tag: heroTag!, transitionOnUserGestures: true, child: art);
+    Widget artAt(double w) {
+      Widget art = KImage(image, alignment: alignment, seed: seed ?? image, cacheWidth: (w * dpr).round());
+      if (heroTag != null) {
+        art = Hero(tag: heroTag!, transitionOnUserGestures: true, flightShuttleBuilder: thumbFlightShuttle, child: art);
+      }
+      return art;
     }
+
+    // No width given (grid cells): decode at the laid-out width, never full size.
+    final art = width != null
+        ? artAt(width!)
+        : LayoutBuilder(
+            builder: (context, box) => artAt(box.maxWidth.isFinite ? box.maxWidth : MediaQuery.sizeOf(context).width),
+          );
 
     Widget tile = ClipRRect(
       borderRadius: BorderRadius.circular(radius),
@@ -150,7 +160,8 @@ class Thumb extends StatelessWidget {
             Positioned(
               top: 8,
               left: 8,
-              right: 48,
+              // Room for a top-right chip only when there is one.
+              right: topRight != null || (duration != null && durationAtTop) ? 48 : 8,
               child: Align(alignment: Alignment.topLeft, child: topLeft!),
             ),
           if (topRight != null) Positioned(top: 8, right: 8, child: topRight!),
@@ -182,6 +193,19 @@ class Thumb extends StatelessWidget {
       child: tile,
     );
   }
+}
+
+/// Hero flight that shows the thumbnail's art (already decoded) both ways,
+/// instead of the bigger destination image that may still be loading.
+Widget thumbFlightShuttle(
+  BuildContext flight,
+  Animation<double> animation,
+  HeroFlightDirection direction,
+  BuildContext from,
+  BuildContext to,
+) {
+  final hero = (direction == HeroFlightDirection.push ? from.widget : to.widget) as Hero;
+  return hero.child;
 }
 
 /// 4 px progress bar: saffron on a translucent white track.

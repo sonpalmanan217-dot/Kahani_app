@@ -1,6 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import worker, { objectKey, parseRange, type Env } from "../src/index";
+import worker, { clearKeyMemory, objectKey, parseRange, type Env } from "../src/index";
 import { rewritePlaylist, withToken } from "../src/playlist";
 import { signToken, verifyToken, type TokenPayload } from "../src/token";
 
@@ -63,6 +63,10 @@ beforeAll(async () => {
   await env.MEDIA.put("v/ep1/v1/720p/seg_00002.ts", SEGMENT);
   await env.MEDIA.put("k/ep1/v1/key.bin", new Uint8Array(16).fill(7));
   await env.MEDIA.put("k/ep2/v1/key.bin", new Uint8Array(16).fill(9));
+  await env.MEDIA.put("k/ep3/v1/key.bin", new Uint8Array(16).fill(3));
+  await env.MEDIA.put("v/ep1/v1/360p/seg_00001.ts", SEGMENT);
+  await env.MEDIA.put("v/ep1/v1/360p/seg_00002.ts", SEGMENT);
+  await env.MEDIA.put("v/ep1/v1/360p/seg_00003.ts", SEGMENT);
   await env.MEDIA.put("s/sh1/v1/master.m3u8", MASTER);
   await env.MEDIA.put("incoming/raw.mp4", new Uint8Array(10));
 });
@@ -153,6 +157,21 @@ describe("playlist rewriting", () => {
   });
   it("withToken keeps fragments", () => {
     expect(withToken("a.ts#x", "T")).toBe("a.ts?t=T#x");
+  });
+  it("start=<sec> (app resume) carries to child playlists and becomes EXT-X-START", () => {
+    const master = ["#EXTM3U", "#EXT-X-STREAM-INF:BANDWIDTH=900000", "480p/index.m3u8"].join("\n");
+    const mctx = { ...ctx, requestUrl: new URL(`${ORIGIN}/v/ep1/v1/master.m3u8?t=TOK.EN&start=42`) };
+    const m = rewritePlaylist(master, mctx).split("\n");
+    expect(m[1]).toBe("#EXT-X-START:TIME-OFFSET=42,PRECISE=YES");
+    expect(m[3]).toBe("480p/index.m3u8?start=42&t=TOK.EN");
+    const media = rewritePlaylist(MEDIA_PL, { ...ctx, requestUrl: new URL(`${ORIGIN}/v/ep1/v1/480p/index.m3u8?start=42&t=TOK.EN`) });
+    expect(media.split("\n")[1]).toBe("#EXT-X-START:TIME-OFFSET=42,PRECISE=YES");
+    expect(media).toContain("\nseg_00001.ts?t=TOK.EN\n"); // segments unchanged
+    for (const bad of ["abc", "-5", "0", "999999"]) {
+      const u = new URL(`${ORIGIN}/v/ep1/v1/master.m3u8?t=TOK.EN&start=${bad}`);
+      expect(rewritePlaylist(master, { ...ctx, requestUrl: u })).not.toContain("EXT-X-START");
+    }
+    expect(rewritePlaylist(MEDIA_PL, ctx)).not.toContain("EXT-X-START");
   });
 });
 
@@ -252,7 +271,7 @@ describe("routes", () => {
     const b = await call(`/v/ep1/v1/720p/seg_00002.ts?t=${await tok({ u: "b" })}`);
     expect(b.headers.get("X-Kahani-Cache")).toBe("HIT");
     expect(b.headers.get("Content-Length")).toBe("1000");
-    expect(b.headers.get("Cache-Control")).toBe("private, max-age=14400");
+    expect(b.headers.get("Cache-Control")).toBe("private, max-age=14400, immutable");
     expect(new Uint8Array(await b.arrayBuffer())).toEqual(SEGMENT);
     const r = await call(`/v/ep1/v1/720p/seg_00002.ts?t=${await tok()}`, { headers: { Range: "bytes=10-19" } });
     expect(r.status).toBe(206);
@@ -265,6 +284,61 @@ describe("routes", () => {
     const no = await call(`/v/ep1/v1/720p/seg_00002.ts`);
     expect(no.status).toBe(403);
     await no.arrayBuffer();
+  });
+
+  it("segment miss is streamed (full length) and fills the edge cache", async () => {
+    const t = await tok();
+    const a = await call(`/v/ep1/v1/360p/seg_00001.ts?t=${t}`);
+    expect(a.headers.get("X-Kahani-Cache")).toBe("MISS");
+    expect(a.headers.get("Content-Length")).toBe("1000");
+    expect(a.headers.get("ETag")).toBeTruthy();
+    expect(new Uint8Array(await a.arrayBuffer())).toEqual(SEGMENT);
+    const b = await call(`/v/ep1/v1/360p/seg_00001.ts?t=${t}`);
+    expect(b.headers.get("X-Kahani-Cache")).toBe("HIT");
+    expect(new Uint8Array(await b.arrayBuffer())).toEqual(SEGMENT);
+  });
+
+  it("Range on a cache miss still answers 206, then the next request hits", async () => {
+    const t = await tok();
+    const r = await call(`/v/ep1/v1/360p/seg_00002.ts?t=${t}`, { headers: { Range: "bytes=0-9" } });
+    expect(r.status).toBe(206);
+    expect(r.headers.get("X-Kahani-Cache")).toBe("MISS");
+    expect(Array.from(new Uint8Array(await r.arrayBuffer()))).toEqual(Array.from(SEGMENT.slice(0, 10)));
+    const full = await call(`/v/ep1/v1/360p/seg_00002.ts?t=${t}`);
+    expect(full.headers.get("X-Kahani-Cache")).toBe("HIT");
+    expect(new Uint8Array(await full.arrayBuffer())).toEqual(SEGMENT);
+  });
+
+  it("HEAD on a segment miss: headers only", async () => {
+    const r = await call(`/v/ep1/v1/360p/seg_00003.ts?t=${await tok()}`, { method: "HEAD" });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Content-Length")).toBe("1000");
+    expect(await text(r)).toBe("");
+  });
+
+  it("key: kept by the Worker a few minutes, still private no-store and token-checked", async () => {
+    const t = await tok({ s: "v/ep3/v1/", k: "k/ep3/v1/" });
+    const first = await call(`/k/ep3/v1/key.bin?t=${t}`);
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(new Uint8Array(16).fill(3));
+    await env.MEDIA.delete("k/ep3/v1/key.bin"); // later reads must not need R2
+    const mem = await call(`/k/ep3/v1/key.bin?t=${t}`);
+    expect(mem.status).toBe(200);
+    expect(mem.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(new Uint8Array(await mem.arrayBuffer())).toEqual(new Uint8Array(16).fill(3));
+    clearKeyMemory(); // another isolate: edge cache
+    const edge = await call(`/k/ep3/v1/key.bin?t=${t}`);
+    expect(edge.status).toBe(200);
+    expect(new Uint8Array(await edge.arrayBuffer())).toEqual(new Uint8Array(16).fill(3));
+    const noTok = await call(`/k/ep3/v1/key.bin`);
+    expect(noTok.status).toBe(403);
+    await noTok.arrayBuffer();
+    const wrong = await call(`/k/ep3/v1/key.bin?t=${await tok()}`);
+    expect(wrong.status).toBe(403);
+    await wrong.arrayBuffer();
+    // the internal cache path is never served
+    const internal = await call(`/__key-cache/k/ep3/v1/key.bin?t=${t}`);
+    expect(internal.status).toBe(404);
+    await internal.arrayBuffer();
   });
 
   it("key: only with matching key scope, private no-store", async () => {

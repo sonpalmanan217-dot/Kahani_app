@@ -63,6 +63,17 @@ class _FakeRepo implements ContentRepository {
   }
 }
 
+class _CountingCache extends CatalogCache {
+  _CountingCache(SharedPreferences sp, Directory dir) : super(prefs: sp, blobs: BlobStore(dir: () async => dir));
+  int writes = 0;
+
+  @override
+  Future<void> write(CatalogData c) {
+    writes++;
+    return super.write(c);
+  }
+}
+
 CatalogData _catalog(String episodeId) => CatalogData.fromJson({
   'series': [
     {'id': 's1', 'title': 'S'},
@@ -97,6 +108,7 @@ void main() {
       MockClient client, {
       DateTime Function()? clock,
       bool Function(String)? adUnlocked,
+      bool Function(String)? adWatchedFor,
       List<bool>? refreshes,
     }) => VideoTokenService(
       accessToken: ({bool forceRefresh = false}) async {
@@ -108,6 +120,7 @@ void main() {
       enabled: true,
       clock: clock,
       adUnlocked: adUnlocked,
+      adWatchedFor: adWatchedFor,
       adRetryDelay: Duration.zero,
       busyRetryCap: Duration.zero,
     );
@@ -185,6 +198,34 @@ void main() {
       await t.episode(_ep('e4', access: EpisodeAccess.ad));
       expect(n, 3);
       expect(body!['ad_unlocked'], isTrue);
+    });
+
+    test('rest of an ad batch: no claim at first, only on a retry (one ad = one claim)', () async {
+      final bodies = <Map<String, dynamic>>[];
+      var follower403 = true;
+      final t = service(
+        MockClient((req) async {
+          final b = jsonDecode(req.body) as Map<String, dynamic>;
+          bodies.add(b);
+          if (b['id'] == 'p5' && follower403) {
+            follower403 = false;
+            return http.Response('', 403);
+          }
+          return http.Response(ok(b['id'] as String), 200);
+        }),
+        adUnlocked: (id) => id == 'p4' || id == 'p5',
+        adWatchedFor: (id) => id == 'p4',
+      );
+      // Part 4 (watched) and the preload of part 5 start together.
+      await Future.wait([
+        t.episode(_ep('p4', access: EpisodeAccess.ad)),
+        t.episode(_ep('p5', access: EpisodeAccess.ad)),
+      ]);
+      expect(bodies.where((b) => b['id'] == 'p4').single['ad_unlocked'], isTrue);
+      final p5 = bodies.where((b) => b['id'] == 'p5').toList();
+      expect(p5.length, 2);
+      expect(p5[0].containsKey('ad_unlocked'), isFalse, reason: 'no second claim for the same ad');
+      expect(p5[1]['ad_unlocked'], isTrue, reason: 'retry may claim (part 4 never played)');
     });
 
     test('429 / 503 are retried once, then reported as busy (never as locked)', () async {
@@ -334,6 +375,34 @@ void main() {
         }),
       );
       expect((await again.fetch()).episodes.single.id, 'e1');
+    });
+
+    test('a 304 for the same ETag returns the already parsed catalog (no re-decode)', () async {
+      final sp = await SharedPreferences.getInstance();
+      final repo = CdnCatalogRepository(
+        baseUrl: 'https://media.example',
+        store: CatalogEtagStore(sp, blobs: BlobStore(dir: () async => blobDir)),
+        client: MockClient((req) async {
+          if (req.headers['If-None-Match'] == '"v9"') return http.Response('', 304);
+          return http.Response(_catalogJson, 200, headers: {'etag': '"v9"'});
+        }),
+      );
+      final first = await repo.fetch();
+      expect(identical(await repo.fetch(), first), isTrue);
+      expect(identical(await repo.fetch(), first), isTrue);
+    });
+
+    test('an unchanged catalog (CDN 304) is not written to the phone again', () async {
+      final sp = await SharedPreferences.getInstance();
+      final cache = _CountingCache(sp, blobDir);
+      final same = _catalog('e1');
+      final catalog = Catalog(repository: _FakeRepo('cdn', <String>[], data: same), cache: cache);
+      await catalog.refresh();
+      await catalog.refresh();
+      await catalog.refresh();
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.writes, 1);
+      expect(catalog.episodeById('e1'), isNotNull);
     });
 
     test('poster paths from R2 become media URLs; full URLs and assets stay', () {
@@ -602,12 +671,25 @@ void main() {
       s.acquire();
       s.acquire();
       s.release();
+      await Future<void>.delayed(Duration.zero);
       expect(s.secure, isTrue);
       s.release();
       s.release(); // extra release is harmless
       await Future<void>.delayed(Duration.zero);
       expect(s.secure, isFalse);
       expect(calls.map((c) => '${c.method}:${c.arguments}'), ['setSecure:true', 'setSecure:false']);
+    });
+
+    test('Android: a swipe (release + acquire in one frame) does not toggle the flag', () async {
+      final s = ScreenSecurity(channel: channel, platform: TargetPlatform.android);
+      s.acquire();
+      await Future<void>.delayed(Duration.zero);
+      calls.clear();
+      s.release(); // outgoing page
+      s.acquire(); // incoming page
+      await Future<void>.delayed(Duration.zero);
+      expect(s.secure, isTrue);
+      expect(calls, isEmpty);
     });
 
     testWidgets('guard: holds while active, watermark only when flagged, blur message while captured', (tester) async {

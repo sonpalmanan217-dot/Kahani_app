@@ -99,7 +99,6 @@ const STATUS: Record<string, [string, string]> = {
   draft: ['warn', 'Pending review'],
   rejected: ['bad', 'Rejected'],
   live: ['ok', 'Live'],
-  early: ['info', 'Premium early'],
   scheduled: ['info', 'Scheduled'],
 };
 
@@ -114,10 +113,11 @@ export function StatusBadge({ status, publishAt }: { status: Status | string; pu
   );
 }
 
-export function AccessBadge({ access }: { access: Access | string }) {
-  if (access === 'premium')
+/** `exclusive` = the episode's series is Premium-only, so it shows as Premium whatever its own access. */
+export function AccessBadge({ access, exclusive }: { access: Access | string; exclusive?: boolean }) {
+  if (access === 'premium' || exclusive)
     return (
-      <span className="badge gold">
+      <span className="badge gold" title={exclusive ? 'Exclusive series: Premium only' : undefined}>
         <Icon name="crown" className="" />
         Premium
       </span>

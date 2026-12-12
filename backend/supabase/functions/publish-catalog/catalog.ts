@@ -16,6 +16,7 @@ export const SERIES_FIELDS = [
   "trailer_url",
   "total_episodes",
   "app_only",
+  "exclusive",
   "new_ep_daily",
   "views",
   "tags",
@@ -92,21 +93,36 @@ export interface Catalog {
   shorts: Row[];
 }
 
+/** Play/like counters: they change all the time, so contentHash leaves them out. */
+const COUNTERS = new Set(["views", "likes"]);
+
+/**
+ * Hash of everything except generated_at and the counters. publish-catalog skips
+ * the upload while it is unchanged, so the CDN ETag stays the same and the app's
+ * If-None-Match refresh gets a tiny 304.
+ */
+export async function contentHash(c: Catalog): Promise<string> {
+  const strip = (rows: Row[]) =>
+    rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !COUNTERS.has(k))));
+  const body = { genres: c.genres, series: strip(c.series), episodes: strip(c.episodes), shorts: strip(c.shorts) };
+  return (await sha256Hex(JSON.stringify(body))).slice(0, 32);
+}
+
 export async function buildCatalog(input: CatalogInput, now: Date): Promise<Catalog> {
+  // Only what is out now: scheduled episodes appear on the first rebuild after publish_at.
   const nowMs = now.getTime();
-  const horizon = nowMs + 24 * 60 * 60 * 1000;
-  const live = (r: Row, limit: number) => r.status === "published" && Date.parse(String(r.publish_at)) <= limit;
+  const live = (r: Row) => r.status === "published" && Date.parse(String(r.publish_at)) <= nowMs;
 
   const series = input.series.filter((s) => s.hidden !== true);
   const seriesIds = new Set(series.map((s) => s.id));
   const episodes = input.episodes
-    .filter((e) => live(e, horizon) && seriesIds.has(e.series_id) && mediaKind(e) !== "none")
+    .filter((e) => live(e) && seriesIds.has(e.series_id) && mediaKind(e) !== "none")
     .sort((a, b) =>
       String(a.series_id).localeCompare(String(b.series_id)) || Number(a.episode_number) - Number(b.episode_number)
     )
     .map((e) => ({ ...pick(e, EPISODE_FIELDS), media: mediaKind(e) }));
   const shorts = input.shorts
-    .filter((s) => live(s, nowMs) && seriesIds.has(s.series_id) && mediaKind(s) !== "none")
+    .filter((s) => live(s) && seriesIds.has(s.series_id) && mediaKind(s) !== "none")
     .sort((a, b) => Date.parse(String(b.publish_at)) - Date.parse(String(a.publish_at)))
     .map((s) => ({ ...pick(s, SHORT_FIELDS), media: mediaKind(s) }));
   const body = {

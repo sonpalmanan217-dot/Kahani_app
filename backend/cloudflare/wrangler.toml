@@ -11,6 +11,8 @@ preview_urls = false
 
 [[r2_buckets]]
 binding = "MEDIA"
+# Create it in Asia-Pacific (viewers are in India):
+#   npx wrangler r2 bucket create kahani-media --location apac
 bucket_name = "kahani-media"
 
 [vars]

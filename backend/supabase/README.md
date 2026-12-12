@@ -5,7 +5,7 @@
 | `schema.sql` | Database schema v4 (tables, row level security, RPCs). Paste into Supabase > SQL Editor > Run. Safe to re-run; upgrades v3 in place. |
 | `seed.sql` | Demo content (same as the app's bundled demo) + the "make me admin" snippet at the bottom. Run after `schema.sql`. Regenerate with `python3 scripts/gen_seed.py`. |
 | `config.toml` | Supabase CLI config (Edge Functions settings). |
-| `functions/` | Edge Functions: `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account`, `merge-guest` (+ `_shared/`). Secrets: `functions/.env.example`. |
+| `functions/` | Edge Functions: `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account`, `merge-guest`, `track` (app analytics → daily counts) (+ `_shared/`). Secrets: `functions/.env.example`. |
 | `tests/` | SQL + RLS tests on a throwaway local Postgres. |
 
 API details for the app, admin panel and Hermes: `docs/CONTENT_CONTRACT.md`.

@@ -9,9 +9,9 @@ segment and key request must carry a short-lived token minted by the Supabase
 |---|---|---|
 | `/catalog/v1.json` | everyone | `public, max-age=60, stale-while-revalidate=600` + ETag/304 |
 | `/p/...` (posters, share clips) | everyone | `public, max-age=31536000, immutable` |
-| `/v/<episode>/<ver>/...?t=` | valid token whose `s` covers the path | segments: edge-cached by path (token not in cache key); playlists: rewritten per viewer, `private, no-store` |
+| `/v/<episode>/<ver>/...?t=` | valid token whose `s` covers the path | segments: edge-cached by path (token not in cache key), client `private, max-age=14400, immutable`; a miss is streamed while it fills the cache; playlists: rewritten per viewer, `private, no-store` |
 | `/s/<short>/<ver>/...?t=` | same, for Shorts | same |
-| `/k/<id>/<ver>/key.bin?t=` | valid token whose `k` + `key.bin` equals the path | `private, no-store`, never cached |
+| `/k/<id>/<ver>/key.bin?t=` | valid token whose `k` + `key.bin` equals the path | client `private, no-store`; the Worker keeps it 5 min (isolate memory + edge cache under an internal path), always after the token check |
 | `/incoming/...`, anything else | nobody | 404 |
 
 Invalid/missing/expired/wrong-scope tokens get **403** `{"error":"<reason>"}`
@@ -31,8 +31,10 @@ cd backend/cloudflare
 npm install
 npx wrangler login                                # opens the browser once
 
-# 1. Private bucket (do NOT enable public access or r2.dev)
-npx wrangler r2 bucket create kahani-media
+# 1. Private bucket (do NOT enable public access or r2.dev). --location apac keeps
+#    the data in Asia-Pacific, close to Indian viewers (cache misses and keys read R2).
+npx wrangler r2 bucket create kahani-media --location apac
+npx wrangler r2 bucket info kahani-media          # check: location should be APAC
 
 # 2. Let the admin panel upload raw videos with presigned URLs:
 #    edit r2-cors.json -> put your admin panel address in "origins", then:
@@ -75,6 +77,12 @@ cache hit ratio (each segment is fetched from R2 once; every other viewer —
 whatever their token — is served from the edge cache).
 
 ## Notes
+
+- **Bucket location.** A bucket created without `--location` is placed near whoever created it.
+  If `wrangler r2 bucket info kahani-media` does not say APAC, create a new bucket with
+  `--location apac`, copy the objects over (e.g. `rclone sync` between the two buckets, or
+  re-run the packager), point `bucket_name` in `wrangler.toml` and the `R2_BUCKET` secrets at
+  it, then delete the old one. The location cannot be changed in place.
 
 - New uploads always get a new `<ver>` folder, so cached segments are never stale; old
   versions can be deleted from R2 later (`python3 backend/media/r2.py ls v/<id>/`).

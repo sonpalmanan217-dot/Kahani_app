@@ -30,6 +30,8 @@ export interface Series {
   tags: string[];
   sort_order: number;
   created_at?: string;
+  // v4: Premium-only series (every episode needs Premium, ads never unlock it)
+  exclusive?: boolean;
 }
 
 export interface Episode {
@@ -152,6 +154,35 @@ export interface DashboardStats {
   lastPublish: PublishInfo | null;
 }
 
+/** One IST day of analytics counts: metric name -> count (missing = 0). */
+export interface AnalyticsDay {
+  day: string;
+  [metric: string]: number | string;
+}
+
+export interface AnalyticsSeriesPart {
+  ep: number;
+  starts: number;
+  completes: number;
+}
+
+/** admin_analytics() in schema.sql. */
+export interface AnalyticsReport {
+  from: string;
+  today: string;
+  days: AnalyticsDay[];
+  /** referrer / clipboard / code / link / organic -> new users */
+  sources: Record<string, number>;
+  /** insta / part2 / ad / premium -> users who reached the step */
+  funnel: Record<string, number>;
+  /** share target -> shares */
+  shares: Record<string, number>;
+  /** per first day: new users and how many came back on day 1 / day 7 */
+  retention: { day: string; new_users: number; d1: number; d7: number }[];
+  /** top series by starts, with starts/completes per part */
+  series: { id: string; title: string; parts: AnalyticsSeriesPart[] }[];
+}
+
 export interface UploadTicket {
   uploadUrl: string;
   key: string;
@@ -242,6 +273,8 @@ export interface Api {
   publishCatalog(): Promise<PublishInfo>;
   lastPublish(): Promise<PublishInfo | null>;
   dashboard(): Promise<DashboardStats>;
+  /** Admin › Analytics: daily counts for the last `days` IST days (admin_analytics RPC). */
+  analytics(days: number): Promise<AnalyticsReport>;
 
   // users
   findUsers(query: string): Promise<Profile[]>;
@@ -304,6 +337,7 @@ export function emptySeries(): Series {
     views: 0,
     tags: [],
     sort_order: 0,
+    exclusive: false,
   };
 }
 

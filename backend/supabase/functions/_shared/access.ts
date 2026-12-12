@@ -8,6 +8,7 @@ export interface ContentRow {
   publish_at: string;
   access?: Access; // episodes only
   app_only?: boolean; // from the series
+  exclusive?: boolean; // series.exclusive: every episode is Premium-only
   series_hidden?: boolean; // series.hidden: only admins may see or play it
 }
 
@@ -17,13 +18,11 @@ export interface Viewer {
   hasAdUnlock: boolean;
 }
 
-export type DenyReason = "not_found" | "early_access" | "needs_ad" | "needs_premium";
+export type DenyReason = "not_found" | "needs_ad" | "needs_premium";
 
 export type Decision =
-  | { ok: true; watermark: boolean; premium: boolean; early: boolean }
+  | { ok: true; watermark: boolean; premium: boolean }
   | { ok: false; status: 403 | 404; reason: DenyReason; premium: boolean };
-
-export const EARLY_ACCESS_MS = 24 * 60 * 60 * 1000;
 
 export function isPremium(premiumUntil: string | null, now: Date): boolean {
   if (!premiumUntil) return false;
@@ -35,27 +34,25 @@ export function decideAccess(kind: Kind, row: ContentRow | null, viewer: Viewer,
   const premium = isPremium(viewer.premiumUntil, now);
   if (!row) return { ok: false, status: 404, reason: "not_found", premium };
   // Admins preview anything (pending, scheduled, locked) from the admin panel.
-  if (viewer.isAdmin) return { ok: true, watermark: false, premium, early: false };
+  if (viewer.isAdmin) return { ok: true, watermark: false, premium };
   if (row.status !== "published" || row.series_hidden === true) {
     return { ok: false, status: 404, reason: "not_found", premium };
   }
 
+  // Not out yet: hidden from everyone, Premium included.
   const publishAt = Date.parse(row.publish_at);
-  const nowMs = now.getTime();
-  if (!Number.isFinite(publishAt) || publishAt > nowMs + EARLY_ACCESS_MS) {
+  if (!Number.isFinite(publishAt) || publishAt > now.getTime()) {
     return { ok: false, status: 404, reason: "not_found", premium };
   }
-  const early = publishAt > nowMs;
-  if (early && kind === "short") return { ok: false, status: 404, reason: "not_found", premium };
-  if (early && !premium) return { ok: false, status: 403, reason: "early_access", premium };
 
-  if (kind === "short") return { ok: true, watermark: false, premium, early };
+  if (kind === "short") return { ok: true, watermark: false, premium };
 
-  const access: Access = row.access ?? "free";
+  // Exclusive series: Premium only, whatever the episode says (ad unlocks don't count).
+  const access: Access = row.exclusive === true ? "premium" : row.access ?? "free";
   const watermark = access === "premium" || row.app_only === true;
   if (access === "ad" && !premium && !viewer.hasAdUnlock) {
     return { ok: false, status: 403, reason: "needs_ad", premium };
   }
   if (access === "premium" && !premium) return { ok: false, status: 403, reason: "needs_premium", premium };
-  return { ok: true, watermark, premium, early };
+  return { ok: true, watermark, premium };
 }

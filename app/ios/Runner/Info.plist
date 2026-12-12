@@ -64,13 +64,6 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
 	<!-- AdMob app id comes from ADMOB_APP_ID in ios/Flutter/AdMob.xcconfig (Google's TEST id by default).
 	     Set your ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY there before release. -->
 	<key>GADApplicationIdentifier</key>

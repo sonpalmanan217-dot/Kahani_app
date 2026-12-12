@@ -59,7 +59,7 @@ class UserPrefs extends ChangeNotifier {
     _onboardingDone = _p.getBool(_kOnboarded) ?? false;
     _interests = _p.getStringList(_kInterests) ?? const [];
     _autoplay = _p.getBool(_kAutoplay) ?? true;
-    _reminder = _p.getBool(_kReminder) ?? true;
+    _reminder = _p.getBool(_kReminder) ?? false;
     _themeMode = ThemeMode.values.firstWhere((m) => m.name == _p.getString(_kTheme), orElse: () => ThemeMode.system);
     _myList = (_p.getStringList(_kMyList) ?? const []).toSet();
     _likes = (_p.getStringList(_kLikes) ?? const []).toSet();
@@ -104,7 +104,12 @@ class UserPrefs extends ChangeNotifier {
   List<String> get interests => List.unmodifiable(_interests);
   bool get autoplay => _autoplay;
 
-  /// Daily story reminder (stored only; push comes later). Fixed at 8:00 PM for now.
+  /// Reminders are not sent yet (no push): Profile hides the toggle until
+  /// this is true. Turn on only together with real notifications.
+  static const remindersAvailable = false;
+
+  /// Daily story reminder (stored only; push comes later). Off by default.
+  /// Fixed at 8:00 PM for now.
   bool get reminder => _reminder;
   ThemeMode get themeMode => _themeMode;
 
@@ -187,32 +192,54 @@ class UserPrefs extends ChangeNotifier {
   }
 
   /// Episode ids started but not finished, most recently played first.
-  List<String> get inProgressIds {
-    final order = <String>[];
+  /// Cached until history, completions or the set of started episodes change
+  /// (Home and My List read it on every progress notify).
+  List<String> get inProgressIds => _inProgress ??= _buildInProgress();
+  List<String>? _inProgress;
+
+  List<String> _buildInProgress() {
+    final started = <String>{
+      for (final e in _progress.entries)
+        if (e.value > 0 && !_completed.contains(e.key)) e.key,
+    };
+    final out = <String>[];
+    final seen = <String>{};
     for (final h in _history) {
-      if (!order.contains(h.episodeId)) order.add(h.episodeId);
+      if (started.contains(h.episodeId) && seen.add(h.episodeId)) out.add(h.episodeId);
     }
-    final started = _progress.entries.where((e) => e.value > 0 && !_completed.contains(e.key)).map((e) => e.key);
-    final rest = started.where((id) => !order.contains(id));
-    return [...order.where((id) => started.contains(id)), ...rest];
+    for (final id in started) {
+      if (seen.add(id)) out.add(id);
+    }
+    return List.unmodifiable(out);
   }
 
   /// Newest first.
   List<HistoryEntry> get history => List.unmodifiable(_history);
 
+  /// Cheaper than `history.isEmpty` (no copy) for selectors.
+  bool get hasHistory => _history.isNotEmpty;
+
   Timer? _flush;
 
   /// Called by the player every second or so. Writes to disk at most every 5s.
+  ///
+  /// Listeners hear about it only when something on screen can change: a new
+  /// episode in history, an episode starting, a streak day, or every 5 s of
+  /// position. The exact position is always saved ([positionOf]).
   void saveProgress(String episodeId, Duration position) {
     final sec = position.inSeconds;
-    if (_progress[episodeId] == sec) return;
+    final old = _progress[episodeId];
+    if (old == sec) return;
     _progress[episodeId] = sec;
+    var visible = old == null || old ~/ 5 != sec ~/ 5;
+    if ((old ?? 0) > 0 != sec > 0) _inProgress = null;
     if (_lastPlayed != episodeId) {
       _lastPlayed = episodeId;
       _touchHistory(episodeId);
+      visible = true;
     }
-    if (sec >= 30) _recordDay();
-    notifyListeners();
+    if (sec >= 30 && _recordDay()) visible = true;
+    if (visible) notifyListeners();
     _flush ??= Timer(const Duration(seconds: 5), flush);
   }
 
@@ -220,6 +247,7 @@ class UserPrefs extends ChangeNotifier {
   Future<void> markCompleted(String episodeId) async {
     _completed.add(episodeId);
     _progress.remove(episodeId);
+    _inProgress = null;
     _lastPlayed = episodeId;
     _touchHistory(episodeId);
     _recordDay();
@@ -230,20 +258,24 @@ class UserPrefs extends ChangeNotifier {
 
   Future<void> clearHistory() async {
     _history.clear();
+    _inProgress = null;
     notifyListeners();
     await flush();
   }
 
   void _touchHistory(String episodeId) {
+    _inProgress = null;
     _history.removeWhere((h) => h.episodeId == episodeId);
     _history.insert(0, HistoryEntry(episodeId, _clock()));
     if (_history.length > 200) _history.removeRange(200, _history.length);
   }
 
-  void _recordDay() {
-    if (_days.add(dayKey(_clock()))) {
-      _p.setStringList(_kDays, _days.toList());
-    }
+  /// True when today was new.
+  bool _recordDay() {
+    if (!_days.add(dayKey(_clock()))) return false;
+    _streak = null;
+    _p.setStringList(_kDays, _days.toList());
+    return true;
   }
 
   /// Writes pending progress and history now (also called on app pause).
@@ -260,7 +292,18 @@ class UserPrefs extends ChangeNotifier {
 
   // ---- Streak ----
 
-  Streak get streak => computeStreak(_days, _clock());
+  /// Cached per day (it only changes when a day is added or the date moves).
+  Streak get streak {
+    final now = _clock();
+    final day = dayKey(now);
+    final cached = _streak;
+    if (cached != null && cached.$1 == day) return cached.$2;
+    final st = computeStreak(_days, now);
+    _streak = (day, st);
+    return st;
+  }
+
+  (String, Streak)? _streak;
 
   // ---- Demo Premium (debug builds without RevenueCat only) ----
 
@@ -303,6 +346,7 @@ class UserPrefs extends ChangeNotifier {
       }
     });
     if (!changed) return;
+    _inProgress = null;
     notifyListeners();
     await _p.setStringList(_kMyList, _myList.toList());
     await _p.setStringList(_kLikes, _likes.toList());

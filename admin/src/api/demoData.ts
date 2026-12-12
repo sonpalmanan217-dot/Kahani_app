@@ -60,7 +60,7 @@ export function seed(now = Date.now()) {
     mk('haveli-no-13', 'horror', 'हवेली नंबर 13', 'Haveli No. 13', 20, 910_000, { app_only: true }),
     mk('last-train-shimla', 'suspense', 'शिमला की आख़िरी ट्रेन', 'Last Train to Shimla', 16, 380_000),
     mk('chai-aur-tum', 'romance', 'चाय और तुम', 'Chai Aur Tum', 24, 1_250_000, { new_ep_daily: true }),
-    mk('mughal-secrets', 'history', 'मुग़ल दरबार के राज़', 'Secrets of the Mughal Court', 10, 220_000),
+    mk('mughal-secrets', 'history', 'मुग़ल दरबार के राज़', 'Secrets of the Mughal Court', 10, 220_000, { exclusive: true }),
   ].map((s, i) => ({ ...s, sort_order: i + 1 }));
 
   const epTitles: Record<string, [string, string][]> = {

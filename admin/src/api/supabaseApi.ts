@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { env, missingRequired, type AppEnv } from '../lib/env';
+import { parseAnalytics } from '../lib/analytics';
 import { istDate } from '../lib/ist';
 import { fileExt } from '../lib/validation';
 import { isKCodeTaken, normalizeKCode } from '../lib/kcode';
@@ -11,6 +12,7 @@ import {
   ConfigError,
   type AdminRow,
   type AdminSession,
+  type AnalyticsReport,
   type Api,
   type DashboardStats,
   type Entitlement,
@@ -405,6 +407,10 @@ export class SupabaseApi implements Api {
       recentJobs: jobs,
       lastPublish: last,
     };
+  }
+
+  async analytics(days: number): Promise<AnalyticsReport> {
+    return parseAnalytics(must(await this.sb.rpc('admin_analytics', { p_days: days })));
   }
 
   // ----------------------------------------------------------------- users

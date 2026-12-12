@@ -3,9 +3,6 @@ library;
 
 import '../models/models.dart';
 
-/// Premium viewers get new episodes this long before everyone else.
-const earlyAccessWindow = Duration(hours: 24);
-
 // ---------------------------------------------------------------------------
 // Access
 // ---------------------------------------------------------------------------
@@ -18,7 +15,7 @@ enum Gate {
   /// Locked: one rewarded ad unlocks it, or Premium.
   adOrPremium,
 
-  /// Locked: Premium only (premium episodes, and new episodes a day early).
+  /// Locked: Premium only (premium episodes and exclusive series).
   premiumOnly,
 
   /// Not visible yet.
@@ -27,10 +24,13 @@ enum Gate {
 
 /// The single source of truth for locks.
 ///
-/// - published more than [earlyAccessWindow] in the future: hidden
+/// - not out yet (publish_at in the future): hidden for everyone, Premium
+///   included (no early access)
 /// - Premium members: everything else is open
+/// - [exclusive] series: Premium only, whatever `access` says; an ad unlock
+///   doesn't count (hidden when Premium is unavailable: the server never
+///   opens them without Premium)
 /// - unlocked by a rewarded ad: open
-/// - in the early window: Premium only (hidden when Premium is unavailable)
 /// - `access: ad`: ad or Premium
 /// - `access: premium`: Premium only (falls back to ad-unlock when Premium is unavailable)
 Gate gateFor(
@@ -39,11 +39,11 @@ Gate gateFor(
   required bool isPremium,
   required bool unlockedByAd,
   required bool premiumAvailable,
+  bool exclusive = false,
 }) {
-  if (e.publishAt.isAfter(now.add(earlyAccessWindow))) return Gate.hidden;
-  final early = e.publishAt.isAfter(now);
+  if (isScheduled(e, now)) return Gate.hidden;
   if (isPremium) return Gate.open;
-  if (early) return premiumAvailable ? Gate.premiumOnly : Gate.hidden;
+  if (exclusive) return premiumAvailable ? Gate.premiumOnly : Gate.hidden;
   if (unlockedByAd) return Gate.open;
   switch (e.access) {
     case EpisodeAccess.free:
@@ -55,7 +55,37 @@ Gate gateFor(
   }
 }
 
-bool isEarly(Episode e, DateTime now) => e.publishAt.isAfter(now);
+/// Not out yet: hidden from everyone until publish_at.
+bool isScheduled(Episode e, DateTime now) => e.publishAt.isAfter(now);
+
+/// The access that really applies: every episode of an exclusive series is
+/// Premium-only (same rule as the server's video-token).
+EpisodeAccess effectiveAccess(Episode e, {required bool exclusive}) => exclusive ? EpisodeAccess.premium : e.access;
+
+/// Episodes one rewarded ad unlocks: [tapped] first, then the next `ad`
+/// episodes of its series that are out now, in episode order, up to [count]
+/// in total. Free and Premium episodes are skipped and don't count; earlier
+/// unlocks are not looked at. Same rule as the server
+/// (backend/supabase/functions/_shared/ad_unlocks.ts), so both agree.
+List<Episode> adUnlockBatch(Episode tapped, Iterable<Episode> episodes, {required int count, required DateTime now}) {
+  final out = [tapped];
+  final following =
+      episodes
+          .where(
+            (e) =>
+                e.seriesId == tapped.seriesId &&
+                e.episodeNumber > tapped.episodeNumber &&
+                e.access == EpisodeAccess.ad &&
+                !e.publishAt.isAfter(now),
+          )
+          .toList()
+        ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+  for (final e in following) {
+    if (out.length >= count) break;
+    if (!out.any((x) => x.id == e.id)) out.add(e);
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Catalog helpers

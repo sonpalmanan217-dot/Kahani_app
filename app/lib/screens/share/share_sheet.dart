@@ -15,6 +15,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/analytics.dart';
 import '../../services/share_service.dart';
 import '../../state/catalog.dart';
 
@@ -159,6 +160,7 @@ class _ShareSheetState extends State<ShareSheet> {
     }
     if (!mounted) return;
     setState(() => _busy = null);
+    if (outcome == ShareOutcome.shared || outcome == ShareOutcome.copied) Analytics.I.share(target.name);
     switch (outcome) {
       case ShareOutcome.shared:
         Navigator.of(context).maybePop();
@@ -311,10 +313,17 @@ class _ShareSheetState extends State<ShareSheet> {
               Expanded(
                 child: _Target(
                   label: s.whatsappStatus,
-                  background: KAccent.shareGreen,
+                  background: BrandColors.whatsapp,
                   busy: _busy == ShareTarget.whatsappStatus,
                   onTap: () => _share(ep, ShareTarget.whatsappStatus),
-                  icon: const CustomPaint(size: Size.square(24), painter: _DashedRingPainter(Colors.white)),
+                  // WhatsApp logo inside a dashed "status" ring.
+                  icon: const Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CustomPaint(size: Size.square(40), painter: _DashedRingPainter(Colors.white)),
+                      BrandLogo(ShareBrand.whatsapp, size: 20),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -322,9 +331,10 @@ class _ShareSheetState extends State<ShareSheet> {
                 child: _Target(
                   label: s.instagramStory,
                   background: const Color(0xFFC13584),
+                  gradient: BrandColors.instagram,
                   busy: _busy == ShareTarget.instagramStory,
                   onTap: () => _share(ep, ShareTarget.instagramStory),
-                  icon: const CustomPaint(size: Size.square(22), painter: _InstagramPainter(Colors.white)),
+                  icon: const BrandLogo(ShareBrand.instagram, size: 24),
                 ),
               ),
               const SizedBox(width: 6),
@@ -334,7 +344,7 @@ class _ShareSheetState extends State<ShareSheet> {
                   background: dark ? const Color(0xFF15301F) : const Color(0xFFE3F5EA),
                   busy: _busy == ShareTarget.whatsappChat,
                   onTap: () => _share(ep, ShareTarget.whatsappChat),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 22, color: KAccent.shareGreen),
+                  icon: const BrandLogo(ShareBrand.whatsapp, size: 24, color: BrandColors.whatsapp),
                 ),
               ),
               const SizedBox(width: 6),
@@ -584,6 +594,7 @@ class _Target extends StatefulWidget {
   const _Target({
     required this.label,
     required this.background,
+    this.gradient,
     required this.icon,
     required this.busy,
     required this.onTap,
@@ -591,6 +602,9 @@ class _Target extends StatefulWidget {
 
   final String label;
   final Color background;
+
+  /// Painted over [background] when set (Instagram's logo gradient).
+  final Gradient? gradient;
   final Widget icon;
   final bool busy;
   final VoidCallback onTap;
@@ -665,7 +679,7 @@ class _TargetState extends State<_Target> with SingleTickerProviderStateMixin {
             Container(
               width: 52,
               height: 52,
-              decoration: BoxDecoration(color: widget.background, shape: BoxShape.circle),
+              decoration: BoxDecoration(color: widget.background, gradient: widget.gradient, shape: BoxShape.circle),
               alignment: Alignment.center,
               child: widget.icon,
             ),
@@ -713,26 +727,4 @@ class _DashedRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DashedRingPainter old) => old.color != color;
-}
-
-/// Instagram-style camera glyph: rounded square, lens, dot.
-class _InstagramPainter extends CustomPainter {
-  const _InstagramPainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(1, 1, w - 2, w - 2), Radius.circular(w * 0.28)), stroke);
-    canvas.drawCircle(Offset(w / 2, w / 2), w * 0.22, stroke);
-    canvas.drawCircle(Offset(w * 0.76, w * 0.24), w * 0.06, Paint()..color = color);
-  }
-
-  @override
-  bool shouldRepaint(_InstagramPainter old) => old.color != color;
 }

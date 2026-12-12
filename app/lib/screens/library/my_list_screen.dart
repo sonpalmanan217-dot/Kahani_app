@@ -94,47 +94,50 @@ class _MyListScreenState extends State<MyListScreen> {
 
     return ColoredBox(
       color: c.bg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    s.myListTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.display.copyWith(fontSize: 24, height: 32 / 24, color: c.ink),
+      // Tablets / foldables: a centred phone-width column.
+      child: KContentWidth(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      s.myListTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: KText.display.copyWith(fontSize: 24, height: 32 / 24, color: c.ink),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 18),
-                _Segmented(
-                  labels: [s.tabSaved, s.tabDownloads, s.tabHistory],
-                  index: _tab.index,
-                  onChanged: (i) => setState(() {
-                    if (_tab == _Tab.saved) _swipeHintSeen = true;
-                    _tab = _Tab.values[i];
-                  }),
-                ),
-              ],
+                  const SizedBox(height: 18),
+                  _Segmented(
+                    labels: [s.tabSaved, s.tabDownloads, s.tabHistory],
+                    index: _tab.index,
+                    onChanged: (i) => setState(() {
+                      if (_tab == _Tab.saved) _swipeHintSeen = true;
+                      _tab = _Tab.values[i];
+                    }),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: KMotion.base,
-              switchInCurve: KMotion.easeOut,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
-              layoutBuilder: (current, previous) =>
-                  Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-              child: body,
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: KMotion.base,
+                switchInCurve: KMotion.easeOut,
+                switchOutCurve: Curves.easeIn,
+                transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
+                layoutBuilder: (current, previous) =>
+                    Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                child: body,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

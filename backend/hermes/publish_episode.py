@@ -2,7 +2,7 @@
 """Publish one Kahani episode (or Shorts clip) from the Hermes agent to the app.
 
 --video file.mp4 (recommended): packages the video into ENCRYPTED HLS
-(720p + 480p, AES-128, 4 s segments) with ../media/package_hls.py, uploads it
+(480p/720p/360p/240p, AES-128, 2 s then 4 s segments) with ../media/package_hls.py, uploads it
 to the private Cloudflare R2 bucket, writes media_path / media_ver on the row
 and then calls the `publish-catalog` Edge Function. A poster and a 15 s
 watermarked share clip are generated automatically unless you pass your own.

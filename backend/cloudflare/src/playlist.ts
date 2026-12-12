@@ -13,6 +13,18 @@ export interface RewriteContext {
   keyPath?: string;
 }
 
+/**
+ * Resume point the app asked for (`start=<seconds>` on the master URL), or
+ * null. Carried to child playlists, where it becomes EXT-X-START so the
+ * player buffers there instead of at 0:00 and then seeking.
+ */
+export function startOffset(u: URL): number | null {
+  const v = u.searchParams.get("start");
+  if (v === null || !/^\d{1,5}$/.test(v)) return null;
+  const n = Number(v);
+  return n > 0 && n <= 86400 ? n : null;
+}
+
 export const KEY_URI_PLACEHOLDER = "KEY_URI_PLACEHOLDER";
 const URI_ATTR_RE = /URI="([^"]*)"/g;
 
@@ -65,7 +77,21 @@ export function rewriteUri(uri: string, ctx: RewriteContext): string {
   const base = originOf(ctx.mediaBaseUrl);
   if (base) allowed.add(base);
   if (!allowed.has(resolved.origin)) return u;
+  const start = startOffset(ctx.requestUrl);
+  if (start !== null && resolved.pathname.endsWith(".m3u8")) u = withParam(u, "start", String(start));
   return withToken(u, ctx.token);
+}
+
+/** Sets one query parameter on a (possibly relative) URI. */
+function withParam(uri: string, name: string, value: string): string {
+  const h = uri.indexOf("#");
+  const frag = h >= 0 ? uri.slice(h) : "";
+  const base = h >= 0 ? uri.slice(0, h) : uri;
+  const q = base.indexOf("?");
+  const path = q >= 0 ? base.slice(0, q) : base;
+  const parts = (q >= 0 ? base.slice(q + 1) : "").split("&").filter((p) => p !== "" && p !== name && !p.startsWith(`${name}=`));
+  parts.push(`${name}=${value}`);
+  return `${path}?${parts.join("&")}${frag}`;
 }
 
 export function rewritePlaylist(text: string, ctx: RewriteContext): string {
@@ -79,5 +105,9 @@ export function rewritePlaylist(text: string, ctx: RewriteContext): string {
     }
     return rewriteUri(trimmed, ctx);
   });
+  const start = startOffset(ctx.requestUrl);
+  if (start !== null && out[0]?.trim() === "#EXTM3U" && !out.some((l) => l.startsWith("#EXT-X-START"))) {
+    out.splice(1, 0, `#EXT-X-START:TIME-OFFSET=${start},PRECISE=YES`);
+  }
   return out.join("\n");
 }

@@ -23,7 +23,6 @@ Deno.test("access: free episode plays for everyone", () => {
     ok: true,
     watermark: false,
     premium: false,
-    early: false,
   });
 });
 
@@ -47,12 +46,33 @@ Deno.test("access: premium episode needs active premium; watermark on", () => {
   assertEquals(app.ok && app.watermark, true, "app-only series watermark");
 });
 
-Deno.test("access: early window (<=24h ahead) is premium-only; later is invisible", () => {
-  assertEquals(reason(decideAccess("episode", ep({ publish_at: hours(5) }), free, NOW)), "early_access");
+Deno.test("access: exclusive series is Premium-only for every episode, ad unlocks don't count", () => {
+  for (const access of ["free", "ad", "premium"] as const) {
+    const row = ep({ access, exclusive: true });
+    assertEquals(reason(decideAccess("episode", row, free, NOW)), "needs_premium", access);
+    assertEquals(reason(decideAccess("episode", row, { ...free, hasAdUnlock: true }, NOW)), "needs_premium", access);
+    assertEquals(reason(decideAccess("episode", row, expired, NOW)), "needs_premium", access);
+    const d = decideAccess("episode", row, premium, NOW);
+    assertEquals(d.ok && d.watermark, true, access);
+  }
+  assertEquals(reason(decideAccess("episode", ep({ exclusive: false }), free, NOW)), "ok");
+  // Not out yet: hidden, exclusive or not.
+  assertEquals(
+    reason(decideAccess("episode", ep({ exclusive: true, publish_at: hours(5) }), premium, NOW)),
+    "not_found",
+  );
+});
+
+Deno.test("access: not out yet is hidden from everyone, Premium included (no early access)", () => {
+  for (const viewer of [free, premium, { ...free, hasAdUnlock: true }]) {
+    assertEquals(reason(decideAccess("episode", ep({ publish_at: hours(5) }), viewer, NOW)), "not_found");
+    assertEquals(reason(decideAccess("episode", ep({ publish_at: hours(0.01) }), viewer, NOW)), "not_found");
+    assertEquals(reason(decideAccess("short", ep({ publish_at: hours(5) }), viewer, NOW)), "not_found");
+  }
   const d = decideAccess("episode", ep({ publish_at: hours(5) }), premium, NOW);
-  assertEquals(d.ok && d.early, true);
-  assertEquals(reason(decideAccess("episode", ep({ publish_at: hours(30) }), premium, NOW)), "not_found");
-  assertEquals(reason(decideAccess("short", ep({ publish_at: hours(5) }), premium, NOW)), "not_found");
+  assertEquals(!d.ok && d.status, 404);
+  // Out exactly now: plays.
+  assertEquals(reason(decideAccess("episode", ep({ publish_at: NOW.toISOString() }), free, NOW)), "ok");
 });
 
 Deno.test("access: unpublished / missing rows are 404; admins preview anything", () => {

@@ -44,7 +44,7 @@ brew install node supabase/tap/supabase python@3.12 ffmpeg
 
 1. [ ] https://supabase.com › **New project**. Region: **Mumbai (ap-south-1)**. Save the database password.
 2. [ ] **Billing › upgrade to Pro** ($25/month). The free plan pauses idle projects and its quotas are far too small for 10k users.
-3. [ ] **SQL Editor › New query** › paste the whole of `backend/supabase/schema.sql` › **Run**. It is safe to run again later (it upgrades in place).
+3. [ ] **SQL Editor › New query** › paste the whole of `backend/supabase/schema.sql` › **Run**. It is safe to run again later (it upgrades in place). On an existing project, run it again **before** deploying updated Edge Functions (e.g. `video-token` reads the new `series.exclusive` column).
 4. [ ] Optional, for testing only: paste `backend/supabase/seed.sql` › **Run** (demo stories). Delete demo rows before launch (the commands are at the top of `seed.sql`).
 5. [ ] **Authentication › Sign In / Providers**:
    - [ ] **Allow anonymous sign-ins: ON** (every phone gets a user id for tokens and limits).
@@ -145,6 +145,65 @@ npx wrangler login
 
 ---
 
+## 2b. Share-link page (Instagram → install → straight to that part, 20 minutes)
+
+Why: a follower taps your link (`https://<share domain>/k482`) after Part 1 on Instagram,
+but has no app yet. The store install loses the link, so without this they land on the
+setup screens and never find Part 2. The small Worker in `backend/cloudflare-links/` shows
+the story's poster and one button:
+
+- **Android**: "Watch Part 2 in the app" opens the app if it is installed, otherwise Google
+  Play with a hidden note (the *install referrer*, `kahani_code=K482`). The app reads it on
+  first open and goes straight to that part, skipping setup.
+- **iPhone**: the button copies a short marker (`kahani:K482`) and opens the App Store. On
+  first open the app reads it once (iPhone shows "Kahani pasted from Safari" — expected),
+  opens that part and clears the marker. Viewers who already had the app before are never
+  asked.
+- **Everyone**: the page shows the code, and the app's first screen (Interests) and Home
+  (until something is watched) show **"Came from Instagram? Enter the code from the reel"**.
+
+**Pick the share domain**: the domain in the app's `SHARE_BASE_URL` (e.g. `kahani.app`, or a
+sub-domain like `go.yourdomain.com`). This Worker answers **every** path on it, so your website
+(terms, privacy, delete-account pages) must be served from a **different** host, e.g.
+`www.yourdomain.com`, and `TERMS_URL`, `PRIVACY_URL` and `ACCOUNT_DELETION_URL` must point there.
+Optionally set `WEBSITE_URL` below to that other host so stray paths on the share domain
+(e.g. `/privacy`) redirect to it. A `WEBSITE_URL` on the share domain itself is ignored.
+
+```sh
+cd backend/cloudflare-links
+npm install
+npx wrangler login          # skip if you did it in step 2
+```
+
+1. [ ] DNS: the share domain must be on Cloudflare (same account as step 2). Delete any old
+   A/CNAME record for that exact name; `custom_domain = true` creates the record on deploy.
+2. [ ] Edit `backend/cloudflare-links/wrangler.toml`:
+   - un-comment `routes = [{ pattern = "<share domain>", custom_domain = true }]`
+   - `CATALOG_URL = "https://media.yourdomain.com/catalog/v1.json"`
+   - `ANDROID_PACKAGE` = your final app id (step 10.2; the same as `applicationId`)
+   - `APP_STORE_URL`: leave empty until the app is live on the App Store (iPhone visitors see
+     "Coming soon on iPhone" and the code). Then `https://apps.apple.com/app/id<digits>`
+     (App Store Connect › App Information › **Apple ID**) and deploy again.
+   - `ANDROID_SHA256` and `IOS_APP_ID`: fill in later, in steps 10.7 and 11.7.
+   - `WEBSITE_URL`: optional, your website on another host (see above).
+3. [ ] Deploy: `npx wrangler deploy`. Check `https://<share domain>/healthz` shows `ok`, and
+   `https://<share domain>/k482` (use a code that exists) shows the poster and title.
+4. [ ] App settings (`app/config/prod.json`, step 9): `SHARE_BASE_URL` = `https://<share domain>`,
+   `ANDROID_PACKAGE` (same as above), `APP_STORE_URL` (once known). The in-app Share button then
+   creates links to this page.
+5. [ ] Test the whole trip on a phone **without** Kahani installed, before launch:
+   - Android: the install referrer only comes from Google Play installs, so use a testing
+     track (step 10.1): open `https://<share domain>/k482` in Chrome or from an Instagram
+     story link › tap the button › install from Play › Open. The app should open
+     "You watched Part 1 on Instagram" for that part.
+   - iPhone (once live, or with TestFlight: open the page and tap the button first, then
+     install the TestFlight build): first open asks "Allow Paste" once, then that part opens.
+   - Backup: on the first screen tap **Came from Instagram?** and type the code.
+6. [ ] On Instagram: put `https://<share domain>/k482` in the story link sticker / bio link,
+   and show the code (K482) in the reel and its caption.
+
+---
+
 ## 3. Supabase Edge Functions and their secrets
 
 ```sh
@@ -163,20 +222,23 @@ open -e supabase/functions/.env                  # fill it in (see below), save
    - `REVENUECAT_WEBHOOK_AUTH` = `Bearer ` + a new random secret (`openssl rand -base64 32`)
    - `ADMOB_AD_UNIT_IDS` = your **rewarded** ad unit numbers (step 6.3); leave for now and come back
    - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=false`
+   - `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0` (instant ad unlocks; the daily cap `AD_CLAIMS_PER_DAY` stays)
    - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID`, `APPLE_PRIVATE_KEY` from step 1c.4 (account deletion)
-2. [ ] Upload the secrets and deploy all seven functions:
+2. [ ] Upload the secrets and deploy all eight functions:
    ```sh
    supabase secrets set --env-file supabase/functions/.env
    supabase functions deploy
    ```
-3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account` (Profile › Delete account), `merge-guest` (moves a guest's ad unlocks / Premium when someone signs in to an account they already had).
+3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account` (Profile › Delete account), `merge-guest` (moves a guest's ad unlocks / Premium when someone signs in to an account they already had), `track` (the app's analytics: admin panel › **Analytics**).
+   Analytics needs the `analytics_*` tables: if your database was set up before they existed, paste `backend/supabase/schema.sql` into the SQL Editor again (safe to re-run). Only daily counts are stored (no raw events), so it stays far below the 500 MB free-tier limit.
 4. [ ] Whenever you change a value in `.env`, run `supabase secrets set --env-file supabase/functions/.env` again.
 
 ---
 
 ## 4. Automatic catalog refresh (REQUIRED, 5 minutes)
 
-Scheduled episodes and shorts only reach the app when the catalog is rebuilt. The admin
+Scheduled episodes and shorts stay hidden from everyone (Premium included, there is no
+early access) and only reach the app when the catalog is rebuilt after `publish_at`. The admin
 panel rebuilds it after every save; this cron rebuilds it every 15 minutes for everything
 you schedule ahead (including "NEW EP DAILY" series).
 
@@ -268,12 +330,28 @@ python3 package_incoming.py --once    # "no queued job" = working
 
 ## 9. Build the app with real settings
 
-1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
+1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `ANDROID_PACKAGE` and `APP_STORE_URL` (step 2b), `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
    ```json
    "GOOGLE_WEB_CLIENT_ID": "1234567890-abc.apps.googleusercontent.com",
    "PHONE_LOGIN": "false",
    ```
 2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there. Then try **Profile › Delete account** with a throw-away account: you are a guest again and the user is gone from Supabase › Authentication › Users.
+
+---
+
+## 9b. Crash reports (Firebase Crashlytics, 20 minutes, recommended)
+
+The app is ready for Crashlytics but it stays **off** until you add Firebase's two config files;
+without them every build still works.
+
+1. [ ] https://console.firebase.google.com › **Add project** (e.g. `kahani`). Google Analytics for Firebase: **off** (the app has its own analytics).
+2. [ ] **Add app › Android**: package name = `applicationId` from `app/android/app/build.gradle.kts` (e.g. `com.kahani.kahani`). Download **`google-services.json`** and put it at `app/android/app/google-services.json`. Skip the "add the SDK" steps (already done).
+3. [ ] **Add app › Apple (iOS)**: bundle id = the Runner bundle id in Xcode (e.g. `com.kahani.kahani`). Download **`GoogleService-Info.plist`** and put it at `app/ios/Runner/GoogleService-Info.plist` (no need to add it in Xcode: a build step copies it into the app). Skip the SDK steps.
+4. [ ] Firebase › **Crashlytics** › enable it for both apps.
+5. [ ] Build a **release** app (step 9; debug builds never send reports). Check: the build log on Android shows the `google-services` task, on iPhone the "Crashlytics dSYM Upload" step runs. Open the app once, close it and open it again; within a few minutes Firebase › Crashlytics shows the app as connected.
+6. [ ] The two files hold only public ids; commit them or keep them out of Git, both are fine. Do not change anything else in the Firebase project (no Analytics, no Messaging needed).
+
+To turn crash reports off again: delete the two files, or build with `--dart-define=CRASH_REPORTING=false`.
 
 ---
 
@@ -296,7 +374,14 @@ python3 package_incoming.py --once    # "no queued job" = working
    **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.app/delete-account`, that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
    Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
 6. [ ] **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
-7. [ ] Optional App Links for `https://yourdomain.com/k482`: host `/.well-known/assetlinks.json` and un-comment the App Link block in `AndroidManifest.xml`.
+7. [ ] Recommended, App Links (share links open the app directly when it is installed, no page in between):
+   - Play Console › Test and release › Setup › **App integrity** › App signing: copy the **SHA-256** of the
+     *App signing key certificate* (and of the *Upload key certificate*). Put both, comma-separated, in
+     `ANDROID_SHA256` in `backend/cloudflare-links/wrangler.toml` and `npx wrangler deploy` (step 2b).
+     Check `https://<share domain>/.well-known/assetlinks.json` shows your package name.
+   - Un-comment the App Link block in `app/android/app/src/main/AndroidManifest.xml` and put your share
+     domain in `android:host`. Release an update.
+   - Check on a phone: `adb shell pm get-app-links <your app id>` shows the domain as `verified`.
 
 ---
 
@@ -313,7 +398,14 @@ python3 package_incoming.py --once    # "no queued job" = working
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
 5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Account deletion (guideline 5.1.1(v)) is in the app: **Profile › Delete account** (shown when signed in) deletes the account and its data through the `delete-account` function, and for Sign in with Apple users asks Apple once more and revokes the app's Apple tokens (needs the step 1c.4 key in the function secrets). Mention it in the review note: "Account deletion: Profile › Delete account (after signing in)".
 6. [ ] TestFlight with a few real users first.
-7. [ ] Optional universal links: Associated Domains `applinks:yourdomain.com` + host `apple-app-site-association`.
+7. [ ] Share links (step 2b):
+   - Once the app is live, put its App Store address in `APP_STORE_URL` (in `backend/cloudflare-links/wrangler.toml`
+     **and** `app/config/prod.json`) and deploy the Worker again.
+   - Recommended, Universal Links (share links open the app directly when it is installed): developer.apple.com ›
+     Identifiers › your App ID › tick **Associated Domains**; Xcode › Runner › Signing & Capabilities › **+ Capability ›
+     Associated Domains** › add `applinks:<share domain>`. Set `IOS_APP_ID = "<Team ID>.<bundle id>"` in
+     `backend/cloudflare-links/wrangler.toml` (Team ID: developer.apple.com › Membership details) and deploy.
+     Check `https://<share domain>/.well-known/apple-app-site-association` shows that id.
 
 ---
 
@@ -323,11 +415,14 @@ python3 package_incoming.py --once    # "no queued job" = working
 - [ ] `https://media.yourdomain.com/healthz` → `ok`; `/catalog/v1.json` opens and shows your real episodes (no demo rows: `select count(*) from episodes where source = 'demo'` → 0).
 - [ ] The cron ran in the last 15 minutes (step 4.4). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
 - [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
-- [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode (Supabase › Table Editor › `ad_unlocks` gets a row with `source = ssv`).
+- [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
 - [ ] RevenueCat webhook test event → 200; a sandbox purchase does **not** create an `entitlements` row (expected), a real one does.
 - [ ] Packaging service is running (`systemctl status kahani-packager`); no job stuck in `processing`.
 - [ ] R2 bucket **public access: OFF**; opening a video URL without `?t=` gives 403.
+- [ ] Share links: `https://<share domain>/<a real code>` shows the poster; on a phone without the app, the button leads to the store and the first open lands on that part (step 2b.5).
 - [ ] Admin panel Dashboard: nothing important in "pending"; Today's pick set for the next days.
+- [ ] Admin panel › **Analytics** shows today's daily active users after you open a release build (the app sends its numbers about once a minute and when it goes to the background).
+- [ ] Firebase › Crashlytics lists both apps (step 9b).
 - [ ] Release builds only: no Google **test** ad ids, `--obfuscate` used.
 - [ ] On the day, watch: Supabase › Reports (CPU < 70 %, Edge Function errors), Cloudflare › Workers › Metrics (errors, requests), RevenueCat › Overview, AdMob › Reports. If Supabase CPU stays above 80 %, upgrade compute (Database › Compute size) — it takes a minute.
 

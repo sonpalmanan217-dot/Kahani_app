@@ -84,6 +84,7 @@ motivation, devotional. Admins can add, rename and reorder genres.
 | `tags` | `["karna","krishna"]` | Extra Hinglish search words. |
 | `sort_order` | `1` | |
 | `hidden` | `false` | v4. `true` = only admins see it (prepare a series before launch). |
+| `exclusive` | `false` | `true` = Premium-only series: every episode needs Premium whatever its `access`; ads never unlock it. Gold "EXCLUSIVE" badge in the app. |
 
 ## Episodes (`episodes`, `episode.json`)
 
@@ -100,12 +101,12 @@ motivation, devotional. Admins can add, rename and reorder genres.
 | `instagram_part2` | no | `true` | v4. Show in Home › "From Instagram · Part 2s". |
 | `featured` | no | `false` | v4. Promote on Home. |
 | `todays_pick_date` | no | `2026-12-06` | v4. Home "Today's pick" for that **IST** date (one per date). |
-| `access` | no | `free` | `free`, `ad` (one rewarded ad unlocks it, or Premium) or `premium` (Premium only; watermarked). |
+| `access` | no | `free` (admin panel: parts 1–2 `free`, 3+ `ad`) | `free`, `ad` (a rewarded ad unlocks it, or Premium; one ad opens the next `AD_UNLOCK_EPISODES` (3) `ad` parts of the series) or `premium` (Premium only; watermarked; never opened by an ad). |
 | `likes` / `views` | no | `12000` | Starting counts; the app increments them. |
 | `duration_sec` | yes | `108` | Filled by the packager when you upload through the admin panel. |
 | `aspect_ratio` | no | `0.5625` | width / height. |
 | `tags` | no | `["karna","daan"]` | |
-| `publish_at` | no | `2026-12-06T06:00:00+05:30` | Goes live then. Premium viewers can watch up to 24 h early. |
+| `publish_at` | no | `2026-12-06T06:00:00+05:30` | Goes live then, for everyone at once. Before that it is hidden from everyone, Premium included. |
 | `status` | — | `pending_review` | `pending_review` → `published` (or `rejected`). |
 
 Set by the pipeline, not by hand: `media_path` (`v/<id>/<ver>/master.m3u8`),
@@ -129,7 +130,7 @@ Set by the pipeline: `media_path` (`s/<shortId>/<ver>/master.m3u8`), `media_ver`
 
 | Path | What | Who can read |
 |---|---|---|
-| `v/<episodeId>/<ver>/master.m3u8`, `…/<rendition>/index.m3u8`, `…/seg_00001.ts` | encrypted HLS (720p + 480p) | Worker, with a valid token |
+| `v/<episodeId>/<ver>/master.m3u8`, `…/<rendition>/index.m3u8`, `…/seg_00001.ts` | encrypted HLS (480p first, then 720p, 360p, 240p) | Worker, with a valid token |
 | `s/<shortId>/<ver>/…` | shorts, same layout | Worker, with a valid token |
 | `k/<id>/<ver>/key.bin` | 16-byte AES-128 key (episodes and shorts) | Worker, with a valid token, `no-store` |
 | `p/<kind>/<id>/<hash>.webp` | posters / art / share clips | public via Worker, cached 1 year |
@@ -147,7 +148,7 @@ Supabase REST, then to its bundled copy.
   "generated_at": "2026-12-05T06:30:00.000Z",
   "genres":   [{ "id", "title", "title_en", "art", "sort_order" }],
   "series":   [{ "id", "genre", "title", "title_en", "description", "description_en", "poster_url",
-                 "trailer_url", "total_episodes", "app_only", "new_ep_daily", "views", "tags", "sort_order" }],
+                 "trailer_url", "total_episodes", "app_only", "exclusive", "new_ep_daily", "views", "tags", "sort_order" }],
   "episodes": [{ "id", "series_id", "episode_number", "title", "title_en", "summary", "summary_en",
                  "cliffhanger", "cliffhanger_en", "app_code", "part_label", "part_label_en", "access",
                  "likes", "views", "clip_url", "duration_sec", "poster_url", "aspect_ratio", "tags",
@@ -161,13 +162,13 @@ Supabase REST, then to its bundled copy.
 
 - Contains **no video URLs, media paths or keys**. To play anything the app
   calls `video-token`.
-- Episodes: `published`, `publish_at` ≤ now + 24 h (the app locks the early
-  window for non-Premium), series not hidden, has a video. Ordered by series,
+- Episodes: `published`, `publish_at` ≤ now (no early access: scheduled
+  episodes are hidden from everyone, Premium included), series not hidden, has a video. Ordered by series,
   then episode number. Shorts: published and live, newest first. Rows with no
   video yet are left out.
 - `"media": "legacy"` = old public mp4 (downloadable for offline as before);
   `"hls"` = protected stream.
-- Scheduled episodes appear once the catalog is rebuilt within 24 h of their
+- Scheduled episodes appear once the catalog is rebuilt after their
   `publish_at`. The admin panel re-publishes 15 s after every save, and the
   **required** 15-minute cron (schema.sql, end; `docs/LAUNCH_CHECKLIST.md` step 4)
   rebuilds it for everything scheduled ahead of time.
@@ -193,17 +194,29 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
     same token to every playlist, segment and key URL. Cache it per episode
     until 10 min before `expires_at`; ask again on 403.
   - Legacy/demo rows: `url` = public `video_url`, `protected: false`, `expires_at: null`.
-  - `watermark: true` for `premium` episodes and `app_only` series → show the moving user-id watermark.
+  - `watermark: true` for `premium` episodes, `exclusive` series and `app_only` series → show the moving user-id watermark.
 - `401 unauthorized` (bad/expired JWT only) · `503 auth_unavailable` + `Retry-After`
   (Supabase Auth failing: retry, do not show "locked") ·
-  `404 not_found` (missing, unpublished, > 24 h ahead, hidden series) ·
+  `404 not_found` (missing, unpublished, not out yet, hidden series) ·
   `429 rate_limited` + `Retry-After` (per user per hour: episodes 300
   `VIDEO_TOKEN_PER_HOUR`, shorts 1500 `SHORT_TOKEN_PER_HOUR`; the app shows "try again", not a lock) ·
   `403 {"error": "locked", "reason": …}` where reason is
-  `needs_ad` (show the unlock sheet), `needs_premium`, `early_access`
-  (Premium-only early window) or `offline_needs_premium`.
+  `needs_ad` (show the unlock sheet), `needs_premium` or `offline_needs_premium`.
 - Access rules: `free` → everyone; `ad` → a row in `ad_unlocks` or Premium;
-  `premium` → `entitlements.premium_until > now`. Admins can preview anything.
+  `premium` → `entitlements.premium_until > now`. Every episode of an `exclusive`
+  series counts as `premium` (`needs_premium`; ad unlocks and ad claims never open it).
+  Admins can preview anything.
+- One rewarded ad unlocks a **batch**: the episode it was watched for plus the
+  next `ad` episodes of the same series (by `episode_number`; `published`,
+  `publish_at <=` the time of the ad, and with a video, i.e. in the catalog),
+  `AD_UNLOCK_EPISODES` (default 3) in total. `free` and `premium` episodes are
+  skipped and don't count; near the end of a series the batch is smaller. The
+  batch ignores earlier unlocks, and `admob-ssv` uses the callback's signed
+  `timestamp`, so a retry or duplicate delivery gives the same rows. The app sends
+  `ad_unlocked` at once only for the episode the ad was watched for; the rest of
+  the batch sends it only on a retry after a 403, so one ad costs one claim. The app uses the same rule
+  (`adUnlockBatch` in `app/lib/state/rules.dart`, `AD_UNLOCK_EPISODES` dart-define):
+  keep both values equal, or the app shows parts as unlocked that the server refuses.
 - Rewarded ads: the app sets AdMob server-side verification options
   `userId = <Supabase user id>`, `customData = "<user id>|<episode id>"` (the app's format;
   `"<user id>:<episode id>"`, JSON `{"u","e"}` or a bare episode id are accepted too).
@@ -212,7 +225,10 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   `"ad_unlocked": true` (or `"ad_completed": true`) and retries for a few seconds.
   With `ADMOB_SSV_REQUIRED=true` (the default) that claim alone unlocks nothing;
   with `false` (temporary fallback only) it is accepted up to `AD_CLAIMS_PER_DAY`
-  (10) times a day, never for accounts younger than `AD_CLAIM_MIN_ACCOUNT_AGE_SEC` (10 min).
+  (10) times a day. `AD_CLAIM_MIN_ACCOUNT_AGE_SEC` (default 0 = no wait) can refuse
+  claims from accounts younger than that many seconds.
+  An accepted claim records the whole batch and counts as one claim; the
+  following parts then play without a claim.
 - `admob-ssv` only accepts callbacks for Kahani's own rewarded ad units
   (`ADMOB_AD_UNIT_IDS`) that are at most `ADMOB_SSV_MAX_AGE_SEC` (6 h) old.
 - Offline: `"offline": true` returns a 7-day token (`"o": 1`) for anything the
@@ -237,6 +253,11 @@ token or the service role key → builds the catalog, PUTs it to R2
 logs to `catalog_publish_log`.
 `200 {"ok", "version", "bytes", "counts": {"genres", "series", "episodes", "shorts"}, "published_at", "key"}`;
 `dry_run` returns the catalog without uploading.
+If nothing but `views`/`likes` changed since the stored copy (R2 metadata
+`x-amz-meta-content-hash`) and that copy is younger than
+`CATALOG_COUNTS_REFRESH_MIN` (default 360 min), the upload is skipped and the
+answer adds `"unchanged": true`, so the CDN ETag stays the same and app
+refreshes get a 304. `{"force": true}` always uploads.
 
 ### `r2-upload-url` (admin panel)
 
@@ -264,7 +285,8 @@ to RevenueCat with the Supabase user id. Purchases/renewals set
 `entitlements.premium_until` to the expiration; cancellations keep access until
 then; expirations end it; transfers move it. A longer complimentary grant by
 an admin is never shortened. `SANDBOX` events (TestFlight / Play testers) are
-ignored unless `REVENUECAT_ALLOW_SANDBOX=true`.
+ignored unless `REVENUECAT_ALLOW_SANDBOX=true`. First purchases (`premium_purchase:trial|paid`)
+and renewals (`premium_renewal`) are also counted for admin › Analytics.
 
 ### `admob-ssv` (Google AdMob)
 
@@ -273,9 +295,35 @@ AdMob → ad unit → Server-side verification → callback URL
 `gstatic.com/admob/reward/verifier-keys.json`), then ignores callbacks whose
 `ad_unit` is not in `ADMOB_AD_UNIT_IDS` (Google signs every publisher's
 callbacks with the same keys) or that are older than 6 h, inserts
-`ad_unlocks(user, episode, source='ssv')` and only then records the
+`ad_unlocks(user, episode, source='ssv')` for the episode's batch (see above;
+`AD_UNLOCK_EPISODES`) and only then records the
 transaction in `admob_ssv_log` (so an AdMob retry after a failed insert still
 unlocks; replays are harmless).
+
+### `track` (app analytics)
+
+`POST {"batch": "<id>", "events": [{"n": "<name>", "t": <epoch ms>, "p": {…}}]}` with
+`Authorization: Bearer <user access token>` (anonymous is fine). The app
+(`app/lib/services/analytics.dart`) queues events and sends them about once a
+minute, when it goes to the background, or at 50 events; max 100 per batch.
+
+| Event | `p` |
+|---|---|
+| `app_open` | `{"first": true}` on a new install's first open |
+| `install_source` | `{"source": "referrer" \| "clipboard" \| "code" \| "link" \| "organic"}` |
+| `from_insta_open` | `{"via": "link" \| "code"}` |
+| `episode_start` / `episode_complete` | `{"series": "<seriesId>", "ep": <number>}` (first time per phone) |
+| `part2_start` | `{"series": …}` (episode 2 or `instagram_part2`) |
+| `ad_unlock`, `interstitial_shown`, `paywall_view`, `search_code_used` | — |
+| `premium_purchase` | `{"plan": "monthly" \| "yearly"}` |
+| `share` | `{"target": "whatsappStatus" \| "instagramStory" \| "whatsappChat" \| "copyLink" \| "system"}` |
+
+Unknown names or values are dropped; events older than 7 days are dropped.
+`200 {"ok", "counted", "dropped", "duplicate"?}` · `400` · `401` · `413` ·
+`429 rate_limited` (600 batches per user per day) · `503 auth_unavailable`.
+Stored only as daily counts (`analytics_daily`, IST days) plus one row per
+user (`analytics_users`: first/last active day, install source, funnel bits);
+read by admins with `select admin_analytics(30)`.
 
 Function secrets: `backend/supabase/functions/.env.example`.
 
@@ -312,7 +360,7 @@ same user. A `profiles` row is created automatically.
 ## Files
 
 - **Video:** any mp4/mov, ideally 9:16 1080 x 1920 or 720 x 1280. The packager
-  makes 720p (~1.8 Mbps) and 480p (~0.8 Mbps) encrypted HLS with 4 s segments.
+  makes 480p (listed first), 720p, 360p and 240p encrypted HLS (capped CRF; episodes 2 s, 2 s, then 4 s segments, Shorts 2 s).
 - **Poster:** jpg/webp/png 1080 x 1920. Default: a frame from the video.
 - **Share clip:** 15 s mp4 with the app link (auto-made if not given).
 

@@ -1,3 +1,4 @@
+import { demoAnalytics } from '../lib/analytics';
 import { istDate } from '../lib/ist';
 import { isKCodeTaken, normalizeKCode } from '../lib/kcode';
 import { renumberPlan } from '../lib/reorder';
@@ -7,6 +8,7 @@ import { seed } from './demoData';
 import type {
   AdminRow,
   AdminSession,
+  AnalyticsReport,
   Api,
   DashboardStats,
   Entitlement,
@@ -342,6 +344,11 @@ export class DemoApi implements Api {
       recentJobs: await this.listMediaJobs({ limit: 6 }),
       lastPublish: this.lastPublishSync(),
     });
+  }
+
+  async analytics(days: number): Promise<AnalyticsReport> {
+    await wait(180);
+    return demoAnalytics(days, istDate(), this.db.series.map((s) => ({ id: s.id, title: s.title_en || s.title })));
   }
 
   // users

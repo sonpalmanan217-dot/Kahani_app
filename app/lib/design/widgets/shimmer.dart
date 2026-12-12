@@ -1,9 +1,14 @@
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
 
 /// Grey shimmer for loading states (never spinners). Wrap one or more
 /// [Skeleton] boxes; a single animation drives them all.
+///
+/// Each skeleton paints the sweep itself (one gradient across the whole
+/// Shimmer area) inside one repaint boundary: no offscreen layer per frame,
+/// which matters on low-end GPUs.
 class Shimmer extends StatefulWidget {
   const Shimmer({super.key, required this.child});
   final Widget child;
@@ -41,27 +46,31 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final base = Shimmer.baseColor(context);
-    final hi = Shimmer.highlightColor(context);
-    return AnimatedBuilder(
-      animation: _c,
-      child: widget.child,
-      builder: (context, child) {
-        final t = _c.value * 3 - 1; // -1 .. 2
-        return ShaderMask(
-          blendMode: BlendMode.srcATop,
-          shaderCallback: (rect) => LinearGradient(
-            begin: Alignment(-1 + t, -0.3),
-            end: Alignment(1 + t, 0.3),
-            colors: [base, hi, base],
-            stops: const [0.25, 0.5, 0.75],
-          ).createShader(rect),
-          child: child,
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => _ShimmerScope(
+    sweep: _c,
+    child: _ShimmerArea(child: widget.child),
+  );
+}
+
+class _ShimmerScope extends InheritedWidget {
+  const _ShimmerScope({required this.sweep, required super.child});
+  final AnimationController sweep;
+
+  @override
+  bool updateShouldNotify(_ShimmerScope old) => old.sweep != sweep;
+}
+
+/// The Shimmer's own layer; skeletons measure the sweep against its size.
+class _ShimmerArea extends SingleChildRenderObjectWidget {
+  const _ShimmerArea({super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderShimmerArea();
+}
+
+class _RenderShimmerArea extends RenderProxyBox {
+  @override
+  bool get isRepaintBoundary => true;
 }
 
 /// A grey placeholder block. Put inside a [Shimmer].
@@ -77,13 +86,129 @@ class Skeleton extends StatelessWidget {
   const Skeleton.line({super.key, this.width = 120, this.height = 12}) : radius = 6, circle = false;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: width,
-    height: height,
-    decoration: BoxDecoration(
-      color: Shimmer.baseColor(context),
-      shape: circle ? BoxShape.circle : BoxShape.rectangle,
-      borderRadius: circle ? null : BorderRadius.circular(radius),
-    ),
+  Widget build(BuildContext context) => _SkeletonPaint(
+    sweep: context.dependOnInheritedWidgetOfExactType<_ShimmerScope>()?.sweep,
+    base: Shimmer.baseColor(context),
+    highlight: Shimmer.highlightColor(context),
+    radius: radius,
+    circle: circle,
+    // Same sizing as before: a childless Container fills bounded space.
+    child: Container(width: width, height: height), // ignore: sized_box_for_whitespace
   );
+}
+
+class _SkeletonPaint extends SingleChildRenderObjectWidget {
+  const _SkeletonPaint({
+    required this.sweep,
+    required this.base,
+    required this.highlight,
+    required this.radius,
+    required this.circle,
+    super.child,
+  });
+
+  final AnimationController? sweep;
+  final Color base;
+  final Color highlight;
+  final double radius;
+  final bool circle;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderSkeleton(sweep, base, highlight, radius, circle);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderSkeleton r) {
+    r
+      ..sweep = sweep
+      ..base = base
+      ..highlight = highlight
+      ..radius = radius
+      ..circle = circle;
+  }
+}
+
+class _RenderSkeleton extends RenderProxyBox {
+  _RenderSkeleton(this._sweep, this._base, this._highlight, this._radius, this._circle);
+
+  AnimationController? _sweep;
+  set sweep(AnimationController? v) {
+    if (v == _sweep) return;
+    if (attached) _sweep?.removeListener(markNeedsPaint);
+    _sweep = v;
+    if (attached) _sweep?.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  Color _base;
+  set base(Color v) {
+    if (v == _base) return;
+    _base = v;
+    markNeedsPaint();
+  }
+
+  Color _highlight;
+  set highlight(Color v) {
+    if (v == _highlight) return;
+    _highlight = v;
+    markNeedsPaint();
+  }
+
+  double _radius;
+  set radius(double v) {
+    if (v == _radius) return;
+    _radius = v;
+    markNeedsPaint();
+  }
+
+  bool _circle;
+  set circle(bool v) {
+    if (v == _circle) return;
+    _circle = v;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _sweep?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _sweep?.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  _RenderShimmerArea? _area() {
+    RenderObject? p = parent;
+    while (p != null && p is! _RenderShimmerArea) {
+      p = p.parent;
+    }
+    return p as _RenderShimmerArea?;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (size.isEmpty) return;
+    final paint = Paint()..color = _base;
+    final sweep = _sweep;
+    final area = sweep == null ? null : _area();
+    if (sweep != null && area != null && area.hasSize && sweep.isAnimating) {
+      // The gradient spans the whole Shimmer area, so all skeletons share one sweep.
+      final origin = localToGlobal(Offset.zero, ancestor: area);
+      final t = sweep.value * 3 - 1; // -1 .. 2
+      paint.shader = LinearGradient(
+        begin: Alignment(-1 + t, -0.3),
+        end: Alignment(1 + t, 0.3),
+        colors: [_base, _highlight, _base],
+        stops: const [0.25, 0.5, 0.75],
+      ).createShader((offset - origin) & area.size);
+    }
+    final rect = offset & size;
+    if (_circle) {
+      context.canvas.drawCircle(rect.center, rect.shortestSide / 2, paint);
+    } else {
+      context.canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(_radius)), paint);
+    }
+  }
 }

@@ -98,7 +98,9 @@ class TokenCache {
 ///   [VideoServiceBusy] — never shown as "locked".
 /// * 403: [VideoAccessDenied]. Right after a rewarded ad the server may not
 ///   have the AdMob SSV callback yet, so an ad-unlocked episode retries a
-///   couple of times.
+///   couple of times. The ad claim goes out at once only for the episode the
+///   ad was watched for; the rest of its batch sends it only on a retry, so
+///   one ad never costs two claims (the first claim records the whole batch).
 /// * Network / 5xx / missing function with a legacy public `video_url` in the
 ///   catalog: falls back to that URL (never for 401/403).
 class VideoTokenService {
@@ -109,6 +111,7 @@ class VideoTokenService {
     bool? enabled,
     DateTime Function()? clock,
     bool Function(String episodeId)? adUnlocked,
+    bool Function(String episodeId)? adWatchedFor,
     Duration adRetryDelay = const Duration(milliseconds: 1500),
     Duration busyRetryCap = const Duration(seconds: 3),
   }) : _accessToken = accessToken, // ignore: prefer_initializing_formals
@@ -117,6 +120,7 @@ class VideoTokenService {
        _enabled = enabled ?? AppConfig.securePlayback,
        _clock = clock ?? DateTime.now,
        _adUnlocked = adUnlocked, // ignore: prefer_initializing_formals
+       _adWatchedFor = adWatchedFor, // ignore: prefer_initializing_formals
        _adRetryDelay = adRetryDelay, // ignore: prefer_initializing_formals
        _busyRetryCap = busyRetryCap, // ignore: prefer_initializing_formals
        cache = TokenCache(clock: clock);
@@ -127,6 +131,7 @@ class VideoTokenService {
   final bool _enabled;
   final DateTime Function() _clock;
   final bool Function(String episodeId)? _adUnlocked;
+  final bool Function(String episodeId)? _adWatchedFor;
   final Duration _adRetryDelay;
   final Duration _busyRetryCap;
   final TokenCache cache;
@@ -137,6 +142,10 @@ class VideoTokenService {
 
   /// Set later by main.dart once AccessController exists.
   bool Function(String episodeId)? adUnlockedLookup;
+
+  /// Set later by main.dart: the episode the ad was watched for (null: every
+  /// ad-unlocked episode counts).
+  bool Function(String episodeId)? adWatchedForLookup;
 
   Future<PlaybackSource> episode(Episode e, {bool offline = false}) =>
       resolve(MediaKind.episode, e.id, fallbackUrl: e.videoUrl, offline: offline);
@@ -177,6 +186,8 @@ class VideoTokenService {
 
   Future<PlaybackSource> _fetch(MediaKind kind, String id, String fallbackUrl, bool offline) async {
     final adClaim = kind == MediaKind.episode && ((adUnlockedLookup ?? _adUnlocked)?.call(id) ?? false);
+    final watched = adWatchedForLookup ?? _adWatchedFor;
+    var sendClaim = adClaim && (watched == null || watched(id));
     var attempt = 0;
     var forceRefresh = false;
     var busyRetried = false;
@@ -198,7 +209,7 @@ class VideoTokenService {
                 'id': id,
                 if (offline) 'offline': true,
                 // Client claim; the server trusts AdMob SSV first (ad_unlocks).
-                if (adClaim) 'ad_unlocked': true,
+                if (sendClaim) 'ad_unlocked': true,
               }),
             )
             .timeout(const Duration(seconds: 15));
@@ -212,8 +223,10 @@ class VideoTokenService {
         continue;
       }
       if (res.statusCode == 403 && adClaim && attempt < 3) {
-        // AdMob's SSV callback can arrive a moment after the reward.
+        // AdMob's SSV callback (or the claim for the watched part) can
+        // arrive a moment after the reward.
         await Future<void>.delayed(_adRetryDelay);
+        sendClaim = true;
         continue;
       }
       if (res.statusCode == 429 || res.statusCode == 503) {

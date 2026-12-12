@@ -1,15 +1,20 @@
 // publish-catalog: builds catalog/v1.json from Supabase and uploads it to R2.
 //
-// POST {} or { "trigger": "hermes" | "packager" | "cron", "dry_run": true }
+// POST {} or { "trigger": "hermes" | "packager" | "cron", "dry_run": true, "force": true }
 // Authorization: Bearer <admin user token>  or  Bearer <service role key>
 // 200 { ok, version, bytes, counts, published_at, key }   (dry_run adds { catalog })
+//
+// Unchanged content (only views/likes moved) is NOT re-uploaded, unless the stored copy
+// is older than CATALOG_COUNTS_REFRESH_MIN (default 360) or "force" is set. The CDN
+// ETag then stays the same and the app's refresh is a 304. Such runs answer
+// { ok, unchanged: true, ... } and are still logged as ok.
 import { adminOrService } from "../_shared/auth.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import { utf8 } from "../_shared/encoding.ts";
-import type { EnvGet } from "../_shared/env.ts";
+import { type EnvGet, intEnv } from "../_shared/env.ts";
 import type { Rest } from "../_shared/rest.ts";
-import { type R2Config, r2ConfigFromEnv, r2Put } from "../_shared/sigv4.ts";
-import { buildCatalog, type CatalogInput } from "./catalog.ts";
+import { type R2Config, r2ConfigFromEnv, r2Head, r2Put } from "../_shared/sigv4.ts";
+import { buildCatalog, type CatalogInput, contentHash } from "./catalog.ts";
 
 export const CATALOG_KEY = "catalog/v1.json";
 export const CATALOG_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=600";
@@ -22,14 +27,13 @@ export interface PublishDeps {
 }
 
 export async function loadCatalogInput(rest: Rest, now: Date): Promise<CatalogInput> {
-  const horizon = encodeURIComponent(new Date(now.getTime() + 24 * 3600 * 1000).toISOString());
   const nowIso = encodeURIComponent(now.toISOString());
   const [genres, series, episodes, shorts] = await Promise.all([
     rest.selectAll<Record<string, unknown>>("genres", "select=*&order=sort_order.asc,id.asc"),
     rest.selectAll<Record<string, unknown>>("series", "select=*&hidden=is.false&order=sort_order.asc,id.asc"),
     rest.selectAll<Record<string, unknown>>(
       "episodes",
-      `select=*&status=eq.published&publish_at=lte.${horizon}&order=series_id.asc,episode_number.asc,id.asc`,
+      `select=*&status=eq.published&publish_at=lte.${nowIso}&order=series_id.asc,episode_number.asc,id.asc`,
     ),
     rest.selectAll<Record<string, unknown>>(
       "shorts",
@@ -48,7 +52,7 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     const caller = await adminOrService(req, rest, env("SUPABASE_SERVICE_ROLE_KEY"));
     if (!caller) return json({ error: "unauthorized" }, 401);
-    let body: { trigger?: unknown; dry_run?: unknown } = {};
+    let body: { trigger?: unknown; dry_run?: unknown; force?: unknown } = {};
     try {
       const text = await req.text();
       body = text ? JSON.parse(text) : {};
@@ -73,12 +77,12 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
       return json({ ok: true, dry_run: true, version: catalog.version, bytes: bytes.length, counts, catalog });
     }
 
-    const log = (ok: boolean, error: string | null) =>
+    const log = (ok: boolean, error: string | null, version = catalog.version) =>
       rest.insert("catalog_publish_log", {
         published_by: caller.kind === "admin" ? caller.user.id : null,
         trigger,
         ok,
-        version: catalog.version,
+        version,
         bytes: bytes.length,
         counts,
         error,
@@ -92,10 +96,35 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
         detail: "set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY",
       }, 500);
     }
+    const fetchFn = deps.fetchFn ?? fetch;
+    const hash = await contentHash(catalog);
+    if (body.force !== true) {
+      const prev = await r2Head(cfg, CATALOG_KEY, fetchFn).catch(() => null);
+      const at = Date.parse(prev?.headers.get("last-modified") ?? "");
+      const maxAgeMs = intEnv(env, "CATALOG_COUNTS_REFRESH_MIN", 360) * 60_000;
+      if (
+        prev?.ok && prev.headers.get("x-amz-meta-content-hash") === hash &&
+        Number.isFinite(at) && t.getTime() - at < maxAgeMs
+      ) {
+        const version = prev.headers.get("x-amz-meta-version") || catalog.version;
+        await log(true, null, version);
+        return json({
+          ok: true,
+          unchanged: true,
+          version,
+          bytes: bytes.length,
+          counts,
+          published_at: new Date(at).toISOString(),
+          key: CATALOG_KEY,
+        });
+      }
+    }
     const res = await r2Put(cfg, CATALOG_KEY, bytes, {
       "content-type": "application/json; charset=utf-8",
       "cache-control": CATALOG_CACHE_CONTROL,
-    }, deps.fetchFn ?? fetch);
+      "x-amz-meta-content-hash": hash,
+      "x-amz-meta-version": catalog.version,
+    }, fetchFn);
     if (!res.ok) {
       const detail = (await res.text()).slice(0, 300);
       await log(false, `R2 ${res.status}: ${detail}`);

@@ -38,6 +38,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Firebase Crashlytics (lib/services/crash_reporting.dart) only once the owner
+// has put google-services.json here (docs/LAUNCH_CHECKLIST.md). Without the
+// file the app builds as before and crash reporting stays off.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+}
+
 android {
     namespace = "com.kahani.kahani"
     compileSdk = flutter.compileSdkVersion
@@ -95,4 +103,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Play Install Referrer: a new install from a share link opens that part (InstallReferrer.kt).
+    implementation("com.android.installreferrer:installreferrer:2.2")
 }

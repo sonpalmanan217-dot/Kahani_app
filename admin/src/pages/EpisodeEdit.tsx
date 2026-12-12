@@ -7,6 +7,7 @@ import { MediaPanel } from '../components/MediaPanel';
 import { PosterField } from '../components/Upload';
 import { useToast } from '../components/toastContext';
 import { Alert, Check, Empty, Field, PageHead, Seg, SkeletonRows, Spinner, StatusBadge } from '../components/ui';
+import { defaultAccessFor } from '../lib/access';
 import { parseTags } from '../lib/format';
 import { formatIst, istDate, istLocalToIso, isoToIstLocal, nextIstSlot } from '../lib/ist';
 import { isValidKCode, normalizeKCode, suggestNextKCode } from '../lib/kcode';
@@ -34,6 +35,8 @@ export default function EpisodeEdit() {
   const [err, setErr] = useState<string | null>(null);
   const [codeState, setCodeState] = useState<CodeState>('idle');
   const idTouched = useRef(false);
+  // New episodes: access follows the number (1–2 free, 3+ ad) until the admin picks one.
+  const accessTouched = useRef(false);
 
   // Initialise the form (new: next number in the chosen series, next 6 AM IST slot).
   useEffect(() => {
@@ -46,10 +49,12 @@ export default function EpisodeEdit() {
       return;
     }
     const sid = params.get('series') ?? '';
-    setEp(emptyEpisode(sid));
+    const blank = emptyEpisode(sid);
+    setEp({ ...blank, access: defaultAccessFor(blank.episode_number) });
     setPublishLocal(nextIstSlot(6));
     setTags('');
     idTouched.current = false;
+    accessTouched.current = false;
   }, [isNew, loaded.data, params]);
 
   const applySeries = useCallback(async (sid: string) => {
@@ -58,7 +63,15 @@ export default function EpisodeEdit() {
       const list = await api.listEpisodes({ seriesId: sid });
       const n = list.reduce((m, e) => Math.max(m, e.episode_number), 0) + 1;
       setEp((x) =>
-        x ? { ...x, series_id: sid, episode_number: n, id: idTouched.current ? x.id : suggestEpisodeId(sid, n) } : x,
+        x
+          ? {
+              ...x,
+              series_id: sid,
+              episode_number: n,
+              id: idTouched.current ? x.id : suggestEpisodeId(sid, n),
+              access: accessTouched.current ? x.access : defaultAccessFor(n),
+            }
+          : x,
       );
     } catch {
       setEp((x) => (x ? { ...x, series_id: sid } : x));
@@ -254,7 +267,11 @@ export default function EpisodeEdit() {
                     value={ep.episode_number}
                     onChange={(e) => {
                       const n = Number(e.target.value);
-                      set({ episode_number: n, ...(isNew && !idTouched.current && ep.series_id ? { id: suggestEpisodeId(ep.series_id, n) } : {}) });
+                      set({
+                        episode_number: n,
+                        ...(isNew && !idTouched.current && ep.series_id ? { id: suggestEpisodeId(ep.series_id, n) } : {}),
+                        ...(isNew && !accessTouched.current ? { access: defaultAccessFor(n) } : {}),
+                      });
                     }}
                   />
                 </Field>
@@ -368,7 +385,10 @@ export default function EpisodeEdit() {
               <Field label="Who can watch">
                 <Seg<Access>
                   value={ep.access}
-                  onChange={(v) => set({ access: v })}
+                  onChange={(v) => {
+                    accessTouched.current = true;
+                    set({ access: v });
+                  }}
                   options={[
                     { value: 'free', label: 'Free' },
                     { value: 'ad', label: 'Ad unlock' },
@@ -380,14 +400,18 @@ export default function EpisodeEdit() {
                 {ep.access === 'free'
                   ? 'Everyone can watch.'
                   : ep.access === 'ad'
-                    ? 'Free viewers watch one rewarded ad to unlock. Premium members watch directly.'
+                    ? 'Free viewers watch a rewarded ad to unlock. One ad opens this and the next ad parts of the series (3 by default). Premium members watch directly.'
                     : 'Only Premium members. Free viewers see the unlock sheet.'}
+                {isNew && !accessTouched.current ? ' Default for new episodes: parts 1–2 free, 3 onwards ad unlock.' : ''}
               </p>
+              {seriesRow?.exclusive && (
+                <Alert kind="info">This series is Premium exclusive: every episode is Premium only, whatever is picked here.</Alert>
+              )}
               <div className="grid grid-2">
                 <Field
                   label="Publish at (IST)"
                   error={errors.publish_at}
-                  hint={publishIso ? `${formatIst(publishIso)} · Premium sees it 24 h early.` : 'India Standard Time'}
+                  hint={publishIso ? `${formatIst(publishIso)} · Hidden from everyone (Premium too) until then.` : 'India Standard Time'}
                 >
                   <input
                     className={`input ${errors.publish_at ? 'invalid' : ''}`}

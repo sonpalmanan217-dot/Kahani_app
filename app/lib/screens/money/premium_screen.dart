@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
+import '../../services/analytics.dart';
 import '../../services/premium_service.dart';
 
 class PremiumScreen extends StatefulWidget {
@@ -33,6 +34,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
   @override
   void initState() {
     super.initState();
+    Analytics.I.paywallView();
     final premium = context.read<PremiumService>();
     if (premium.available && !premium.isDemo && premium.plans.every((p) => p.package == null)) {
       _refreshPrices();
@@ -71,6 +73,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
     setState(() => _buying = false);
     switch (outcome) {
       case PurchaseOutcome.success:
+        Analytics.I.premiumPurchase(plan.period.name);
         unawaited(HapticFeedback.mediumImpact());
         _finish(toast: s.welcomePremium);
       case PurchaseOutcome.cancelled:
@@ -130,9 +133,10 @@ class _PremiumScreenState extends State<PremiumScreen> {
 
     final bottom = MediaQuery.paddingOf(context).bottom;
 
-    final ctaLabel = premium.isPremium
-        ? s.premiumActive
-        : ((selected?.trialDays ?? 0) > 0 ? s.startTrial(selected!.trialDays) : s.subscribe);
+    // A trial is only promised when the store confirmed it (real package);
+    // placeholder plans never show "free trial".
+    final trialDays = selected?.package != null ? selected!.trialDays : 0;
+    final ctaLabel = premium.isPremium ? s.premiumActive : (trialDays > 0 ? s.startTrial(trialDays) : s.subscribe);
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -206,7 +210,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                       style: KText.display.copyWith(fontSize: 24, height: 32 / 24, color: c.ink),
                     ),
                     const SizedBox(height: 14),
-                    for (final perk in [s.perkNoAds, s.perkAppOnly, s.perkEarly, s.perkOffline]) ...[
+                    for (final perk in [s.perkAllParts, s.perkNoAds, s.perkExclusive, s.perkOffline]) ...[
                       _Perk(text: perk),
                       const SizedBox(height: 10),
                     ],

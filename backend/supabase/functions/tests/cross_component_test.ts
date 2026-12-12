@@ -11,6 +11,7 @@ import { assert, assertEquals } from "./assert.ts";
 import { scopesForMediaPath, signToken } from "../_shared/token.ts";
 import { createVideoTokenHandler, type MediaRow, type VideoTokenDb } from "../video-token/handler.ts";
 import { buildCatalog } from "../publish-catalog/catalog.ts";
+import { adUnlockBatch, type BatchEpisode } from "../_shared/ad_unlocks.ts";
 import { envOf } from "./fakes.ts";
 import { verifyToken as workerVerify } from "../../../cloudflare/src/token.ts";
 import { rewritePlaylist } from "../../../cloudflare/src/playlist.ts";
@@ -84,7 +85,7 @@ function db(premium = false): VideoTokenDb {
     getRow: (_k, id) => Promise.resolve(ROWS[id] ?? null),
     premiumUntil: () => Promise.resolve(premium ? "2027-01-01T00:00:00Z" : null),
     hasAdUnlock: () => Promise.resolve(false),
-    addAdUnlock: () => Promise.resolve(),
+    addAdUnlocks: () => Promise.resolve([]),
     rateLimit: () => Promise.resolve(true),
   };
 }
@@ -208,6 +209,7 @@ export const CATALOG_ROWS = {
       trailer_url: "",
       total_episodes: 20,
       app_only: true,
+      exclusive: false,
       new_ep_daily: true,
       views: 1200,
       tags: ["karna"],
@@ -290,7 +292,7 @@ export const CATALOG_ROWS = {
       series_id: "mahabharat-untold",
       episode_number: 10,
       title: "कल का एपिसोड",
-      title_en: "Tomorrow (premium early access)",
+      title_en: "Tomorrow (scheduled, not listed yet)",
       access: "ad",
       video_url: "",
       publish_at: H(12),
@@ -369,7 +371,6 @@ Deno.test("cross: publish-catalog builder output == app/test/fixtures/catalog_v1
   assertEquals(cat.episodes.map((e) => [e.id, e.media]), [
     ["mahabharat-untold-08", "legacy"],
     ["mahabharat-untold-09", "hls"],
-    ["mahabharat-untold-10", "hls"],
   ]);
   assertEquals(cat.shorts.map((s) => s.id), ["short-karna-1"]);
 
@@ -382,4 +383,33 @@ Deno.test("cross: publish-catalog builder output == app/test/fixtures/catalog_v1
     text,
     "app/test/fixtures/catalog_v1.json is stale: UPDATE_FIXTURES=1 deno test --allow-read --allow-write tests/",
   );
+});
+
+Deno.test("cross: one ad unlocks the same parts on the server as in the app (part with no video in between)", async () => {
+  // Parts 4-8 need an ad; part 5 is published but its video is not uploaded yet.
+  const part = (n: number, media: boolean) => ({
+    id: `batch-${n}`,
+    series_id: "mahabharat-untold",
+    episode_number: n,
+    title: `${n}`,
+    access: "ad",
+    publish_at: H(-5),
+    status: "published",
+    video_url: "",
+    media_path: media ? `v/batch-${n}/${VER}/master.m3u8` : null,
+  });
+  const rows = [part(4, true), part(5, false), part(6, true), part(7, true), part(8, true)];
+  const cat = await buildCatalog(
+    { genres: [], series: CATALOG_ROWS.series, episodes: structuredClone(rows), shorts: [] },
+    NOW,
+  );
+  // The app builds its batch (rules.dart adUnlockBatch) from the catalog episodes only
+  // (they carry no media_path; every one has a video).
+  const inCatalog = cat.episodes as unknown as BatchEpisode[];
+  assert(!inCatalog.some((e) => e.id === "batch-5"), "part 5 has no video: not in the catalog");
+  const app = adUnlockBatch(inCatalog[0], inCatalog.map((e) => ({ ...e, media_path: "x" })), 3, NOW);
+  // The server works on the raw rows (recordAdUnlocks).
+  const server = adUnlockBatch(rows[0], rows as BatchEpisode[], 3, NOW);
+  assertEquals(app, ["batch-4", "batch-6", "batch-7"]);
+  assertEquals(server, app);
 });

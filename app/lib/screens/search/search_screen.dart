@@ -7,6 +7,7 @@ import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/analytics.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
@@ -162,44 +163,47 @@ class _SearchScreenState extends State<SearchScreen> {
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(KSpace.gutter, 8, KSpace.gutter, 0),
-              child: _SearchBar(
-                controller: _text,
-                focus: _focus,
-                onChanged: _onChanged,
-                onSubmitted: (v) {
-                  _setQuery(v);
-                  AppNav.openByCode(context, v);
-                },
-                onClear: _clear,
-              ),
-            ),
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: KMotion.base,
-                switchInCurve: KMotion.easeOut,
-                switchOutCurve: Curves.easeIn,
-                layoutBuilder: (current, previous) =>
-                    Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-                child: ListView(
-                  key: ValueKey(mode),
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                  padding: EdgeInsets.fromLTRB(
-                    KSpace.gutter,
-                    18,
-                    KSpace.gutter,
-                    24 + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  children: children,
+        // Tablets / foldables: a centred phone-width column.
+        child: KContentWidth(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(KSpace.gutter, 8, KSpace.gutter, 0),
+                child: _SearchBar(
+                  controller: _text,
+                  focus: _focus,
+                  onChanged: _onChanged,
+                  onSubmitted: (v) {
+                    _setQuery(v);
+                    AppNav.openByCode(context, v);
+                  },
+                  onClear: _clear,
                 ),
               ),
-            ),
-          ],
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: KMotion.base,
+                  switchInCurve: KMotion.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  layoutBuilder: (current, previous) =>
+                      Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                  child: ListView(
+                    key: ValueKey(mode),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                    padding: EdgeInsets.fromLTRB(
+                      KSpace.gutter,
+                      18,
+                      KSpace.gutter,
+                      24 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    children: children,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -219,6 +223,7 @@ class _SearchScreenState extends State<SearchScreen> {
           episode: match,
           onPlay: () {
             _rememberCurrent();
+            Analytics.I.searchCodeUsed();
             AppNav.openPlayer(context, match.id);
           },
         )
@@ -261,6 +266,7 @@ class _SearchScreenState extends State<SearchScreen> {
               subtitle: s.dotJoin([
                 catalog.genreOfSeries(x)?.titleFor(s.lang) ?? '',
                 s.episodesCount(catalog.episodeCount(x)),
+                if (x.exclusive) s.premiumExclusive,
                 if (x.appOnly) s.appOnly,
               ]),
               onTap: () {
@@ -312,7 +318,11 @@ class _SearchScreenState extends State<SearchScreen> {
             image: x.poster,
             seed: x.id,
             title: x.titleFor(s.lang),
-            subtitle: s.dotJoin([s.episodesCount(catalog.episodeCount(x)), if (x.appOnly) s.appOnly]),
+            subtitle: s.dotJoin([
+              s.episodesCount(catalog.episodeCount(x)),
+              if (x.exclusive) s.premiumExclusive,
+              if (x.appOnly) s.appOnly,
+            ]),
             onTap: () => AppNav.openSeries(context, x.id),
           ),
       ],

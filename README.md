@@ -56,6 +56,7 @@ backend/
                               revenuecat-webhook, admob-ssv (+ .env.example for their secrets)
   supabase/tests/             SQL + RLS tests on a throwaway local Postgres
   cloudflare/                 media Worker (tokens, playlist rewrite, edge cache) + load test
+  cloudflare-links/           share-link Worker: landing page for /k482 and /e/<id>, App/Universal Links files
   media/                      packaging: package_hls.py, package_incoming.py (job worker), r2.py
   hermes/publish_episode.py   Hermes upload script
 docs/
@@ -75,6 +76,7 @@ screenshots/                  app screenshots (demo data)
 | [`admin/README.md`](admin/README.md) | running and deploying the admin panel |
 | [`backend/supabase/README.md`](backend/supabase/README.md) | schema, functions, tests |
 | [`backend/cloudflare/README.md`](backend/cloudflare/README.md) | the media Worker, R2, load test |
+| [`backend/cloudflare-links/README.md`](backend/cloudflare-links/README.md) | the share-link page (Instagram → install → that part) |
 | [`backend/media/worker_package.md`](backend/media/worker_package.md) | the video packaging server |
 | [`app/lib/SCREENS.md`](app/lib/SCREENS.md) | the app's screens and code map |
 
@@ -106,10 +108,11 @@ python3 -m unittest discover -s backend/media/tests            # packaging (need
   hold for 2×, scrub bar, Episodes sheet, EN · हिं switch, share. At the end: **Next up** with a 3-second
   autoplay ring, cancel / play now, "Put it on your Status" and a small sponsored card.
 - **Ads (AdMob):** a short ad break after every 3 finished episodes (at most one every 3 minutes, never
-  mid-story), a rewarded ad that unlocks one locked episode, a native ad after every 6th Short, a banner on
-  Home. Google's consent form (UMP) is shown before any ad. Premium viewers never see ads.
-- **Unlock sheet & Premium:** "Watch a short ad" or "Get Premium". Yearly / monthly plans with a 7-day trial;
-  prices come from the store through RevenueCat, with restore purchases and the auto-renew notice.
+  mid-story), a rewarded ad that unlocks the next 3 locked parts of a series (`AD_UNLOCK_EPISODES`), a
+  native ad after every 6th Short, a banner on Home. Google's consent form (UMP) is shown before any ad. Premium viewers never see ads.
+- **Unlock sheet & Premium:** "Watch a short ad" or "Get Premium" (every part, no ads, exclusive series).
+  Yearly / monthly plans with a 7-day trial; prices come from the store through RevenueCat, with restore
+  purchases and the auto-renew notice. New episodes come out for everyone at `publish_at` (no early access).
 - **Shorts tab:** endless vertical clips, each with **Watch full story · N episodes** (opens episode 1).
 - **App codes & links:** reels show a code like `K482`. Typing it in Search jumps to that episode, and
   `kahani://episode/<id>`, `kahani://code/K482` and `https://<your domain>/k482` open it straight away.
@@ -164,6 +167,7 @@ Premium. Fill in what you have and run or build with `--dart-define-from-file=co
 | `ADMOB_INTERSTITIAL_ANDROID` / `_IOS` | Google test id | ad break between episodes |
 | `ADMOB_REWARDED_ANDROID` / `_IOS` | Google test id | "watch a short ad" unlock |
 | `ADMOB_NATIVE_ANDROID` / `_IOS` | Google test id | Shorts, Next up and ad-break cards |
+| `AD_UNLOCK_EPISODES` | `3` | parts one rewarded ad unlocks (same value as the Edge Function secret) |
 | `INTERSTITIAL_EVERY` | `3` | ad break after this many finished episodes |
 | `INTERSTITIAL_GAP_MINUTES` | `3` | minimum gap between ad breaks |
 | `SHORTS_NATIVE_AD_EVERY` | `6` | a native ad after every N Shorts |

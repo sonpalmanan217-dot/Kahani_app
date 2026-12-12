@@ -52,12 +52,14 @@ class DownloadService extends ChangeNotifier {
     Future<Directory> Function()? baseDir,
     this.tokens,
     bool Function(String episodeId)? unlockedByAd,
+    bool Function(Episode e)? exclusiveOf,
     DateTime Function()? clock,
     OfflineKeyVault? vault,
     OfflineHlsServer? server,
   }) : _client = client ?? http.Client(),
        _baseDir = baseDir ?? getApplicationSupportDirectory,
        _unlockedByAd = unlockedByAd, // ignore: prefer_initializing_formals
+       _exclusiveOf = exclusiveOf, // ignore: prefer_initializing_formals
        _clock = clock ?? DateTime.now {
     _index = _readIndex();
     _vault = vault ?? OfflineKeyVault(_baseDir);
@@ -74,6 +76,11 @@ class DownloadService extends ChangeNotifier {
   /// Signed playback tokens; null or disabled = demo mp4 downloads only.
   final VideoTokenService? tokens;
   bool Function(String episodeId)? _unlockedByAd;
+
+  /// Exclusive (Premium-only) series: saved as `premium`, so it stops playing
+  /// offline when Premium ends.
+  final bool Function(Episode e)? _exclusiveOf;
+  EpisodeAccess _accessOf(Episode e) => effectiveAccess(e, exclusive: _exclusiveOf?.call(e) ?? false);
   final DateTime Function() _clock;
   late final OfflineKeyVault _vault;
   late final OfflineHlsServer _server;
@@ -233,7 +240,7 @@ class DownloadService extends ChangeNotifier {
         await sink.close();
       }
       await tmp.rename(file.path);
-      _index[e.id] = _Entry(name, received, access: e.access, verifiedAt: _clock().toUtc(), watermark: watermark);
+      _index[e.id] = _Entry(name, received, access: _accessOf(e), verifiedAt: _clock().toUtc(), watermark: watermark);
       await _writeIndex();
       return DownloadResult.done;
     } catch (err) {
@@ -292,7 +299,7 @@ class DownloadService extends ChangeNotifier {
         dirName,
         bytes,
         kind: _Kind.hls,
-        access: e.access,
+        access: _accessOf(e),
         verifiedAt: _clock().toUtc(),
         watermark: source.watermark,
       );

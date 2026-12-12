@@ -52,19 +52,18 @@ export function formatIst(iso: string | null | undefined, withZone = true): stri
   return `${d} ${MONTHS[m - 1]} ${y}, ${h12}:${pad(mm)} ${ampm}${withZone ? ' IST' : ''}`;
 }
 
-export type ScheduleState = 'draft' | 'rejected' | 'live' | 'early' | 'scheduled';
+export type ScheduleState = 'draft' | 'rejected' | 'live' | 'scheduled';
 
 /**
  * How the app will treat a row right now:
- * live = everyone sees it; early = only Premium (within 24 h before publish_at);
- * scheduled = nobody yet; draft = pending review; rejected.
+ * live = everyone sees it; scheduled = nobody yet, Premium included (until publish_at);
+ * draft = pending review; rejected.
  */
 export function scheduleState(status: string, publishAt: string | null | undefined, now = Date.now()): ScheduleState {
   if (status === 'rejected') return 'rejected';
   if (status !== 'published') return 'draft';
   const t = publishAt ? Date.parse(publishAt) : now;
   if (Number.isNaN(t) || t <= now) return 'live';
-  if (t - now <= 24 * 3600_000) return 'early';
   return 'scheduled';
 }
 

@@ -49,7 +49,7 @@ describe('scheduleState', () => {
     expect(scheduleState('pending_review', null, now)).toBe('draft');
     expect(scheduleState('rejected', null, now)).toBe('rejected');
     expect(scheduleState('published', '2026-12-05T00:00:00Z', now)).toBe('live');
-    expect(scheduleState('published', '2026-12-06T12:00:00Z', now)).toBe('early');
+    expect(scheduleState('published', '2026-12-06T12:00:00Z', now)).toBe('scheduled'); // no Premium early access
     expect(scheduleState('published', '2026-12-08T00:00:00Z', now)).toBe('scheduled');
   });
 });

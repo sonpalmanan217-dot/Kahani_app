@@ -4,13 +4,19 @@
 Python 3.9+ standard library + the ffmpeg/ffprobe command-line tools.
 
   input.mp4 ──► v/<id>/<ver>/master.m3u8                   (episodes; shorts use s/)
-                v/<id>/<ver>/720p/index.m3u8 + seg_00001.ts…   720x1280 ~1.8 Mbps
-                v/<id>/<ver>/480p/index.m3u8 + seg_00001.ts…   480x854  ~0.8 Mbps
+                v/<id>/<ver>/480p/index.m3u8 + seg_00001.ts…   480x854  ≤0.9 Mbps (listed first)
+                v/<id>/<ver>/720p/…                           720x1280 ≤1.6 Mbps
+                v/<id>/<ver>/360p/…                           360x640  ≤0.5 Mbps
+                v/<id>/<ver>/240p/…                           240x426  ≤0.28 Mbps
                 k/<id>/<ver>/key.bin                          16-byte AES-128 key (private)
                 p/<episode|short>/<id>/<hash>.webp|.jpg       poster (public)
                 p/clip/<id>/<hash>.mp4                        15 s watermarked share clip (public)
 
-Segments are 4 s, AES-128 encrypted with a fresh random key per (id, ver).
+Video is capped CRF (quality-based, with a peak cap), so quiet scenes use
+fewer bits. Episodes: the first two segments are 2 s (fast start), then 4 s.
+Shorts: 2 s throughout. Keyframes are forced at the same times in every
+rendition, so players can switch rung at any segment boundary.
+Segments are AES-128 encrypted with a fresh random key per (id, ver).
 Every run makes a NEW <ver>, so edge caches never mix old and new segments.
 The key URI in the playlists is `/k/<id>/<ver>/key.bin` (root-relative to
 MEDIA_BASE_URL); the Worker appends the viewer's token at play time.
@@ -46,14 +52,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 KEY_URI_PLACEHOLDER = "KEY_URI_PLACEHOLDER"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 VER_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
-SEGMENT_SECONDS = 4
+SEGMENT_SECONDS = 4      # episodes, after the short start segments
+START_SEGMENT_SECONDS = 2
+START_SEGMENTS = 2       # episodes: 2 s, 2 s, then 4 s
+SHORT_SEGMENT_SECONDS = 2
 CLIP_SECONDS = 15
+# Master playlist order = this order. iPhones start on the FIRST entry, so a
+# modest rung goes first; Android (ExoPlayer) picks by measured bandwidth.
 RENDITIONS = [
-    # name, width, height, video kbps, maxrate, bufsize
-    ("720p", 720, 1280, 1800, 1980, 3600),
-    ("480p", 480, 854, 800, 880, 1600),
+    # name, width, height, crf, maxrate kbps, bufsize kbps, audio kbps
+    ("480p", 480, 854, 23, 900, 1800, 96),
+    ("720p", 720, 1280, 23, 1600, 3200, 96),
+    ("360p", 360, 640, 24, 500, 1000, 64),
+    ("240p", 240, 426, 26, 280, 560, 48),
 ]
-AUDIO_KBPS = 96
+AUDIO_KBPS = 96          # share clip
+# One-time offline encode, so a slower preset is worth it (~15-20% fewer bits
+# than veryfast). KAHANI_X264_PRESET=veryfast for a quicker run.
+X264_PRESET = "medium"
 
 CONTENT_TYPES = {
     ".m3u8": "application/vnd.apple.mpegurl",
@@ -142,6 +158,17 @@ def fit(w: int, h: int) -> str:
     """Scale into WxH keeping aspect (letterbox), square pixels."""
     return (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")
+
+
+def keyframe_expr(kind: str) -> str:
+    """ffmpeg -force_key_frames expression. Each forced keyframe starts a new
+    segment (hls_time is the short length), so this sets the segment plan."""
+    if kind == "short":
+        return f"expr:gte(t,n_forced*{SHORT_SEGMENT_SECONDS})"
+    head = START_SEGMENT_SECONDS * START_SEGMENTS
+    # n_forced counts keyframes already placed (the first is at t=0).
+    return (f"expr:if(lt(t,{head}),gte(t,n_forced*{START_SEGMENT_SECONDS}),"
+            f"gte(t,{head}+(n_forced-{START_SEGMENTS})*{SEGMENT_SECONDS}))")
 
 
 def new_ver() -> str:
@@ -253,23 +280,27 @@ def package(src: str, item_id: str, kind: str = "episode", ver: Optional[str] = 
     with open(keyinfo, "w") as f:
         f.write(f"{KEY_URI_PLACEHOLDER}\n{key_file}\n")
 
-    # 2) two renditions in one ffmpeg pass, aligned 4 s keyframes
+    # 2) all renditions in one ffmpeg pass, keyframes aligned across them
     split = f"[0:v]split={len(RENDITIONS)}" + "".join(f"[s{i}]" for i in range(len(RENDITIONS)))
     chains = [f"[s{i}]{fit(w, h)}[v{i}]" for i, (_, w, h, *_r) in enumerate(RENDITIONS)]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-v", "error", "-i", src,
            "-filter_complex", ";".join([split] + chains)]
     vsm = []
-    for i, (name, _w, _h, kbps, maxrate, buf) in enumerate(RENDITIONS):
+    for i, (name, _w, _h, crf, maxrate, buf, akbps) in enumerate(RENDITIONS):
         cmd += ["-map", f"[v{i}]"]
         if has_audio:
-            cmd += ["-map", "0:a:0"]
-        cmd += [f"-b:v:{i}", f"{kbps}k", f"-maxrate:v:{i}", f"{maxrate}k", f"-bufsize:v:{i}", f"{buf}k"]
+            cmd += ["-map", "0:a:0", f"-b:a:{i}", f"{akbps}k"]
+        # capped CRF: quality target, peak limited by the VBV (maxrate/bufsize)
+        cmd += [f"-crf:v:{i}", str(crf), f"-maxrate:v:{i}", f"{maxrate}k", f"-bufsize:v:{i}", f"{buf}k"]
         vsm.append(f"v:{i},a:{i},name:{name}" if has_audio else f"v:{i},name:{name}")
-    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-pix_fmt", "yuv420p",
-            "-sc_threshold", "0", "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})"]
+    preset = os.environ.get("KAHANI_X264_PRESET") or X264_PRESET
+    cmd += ["-c:v", "libx264", "-preset", preset, "-profile:v", "main", "-pix_fmt", "yuv420p",
+            "-sc_threshold", "0", "-force_key_frames", keyframe_expr(kind)]
     if has_audio:
-        cmd += ["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ac", "2", "-ar", "48000"]
-    cmd += ["-f", "hls", "-hls_time", str(SEGMENT_SECONDS), "-hls_playlist_type", "vod",
+        cmd += ["-c:a", "aac", "-ac", "2", "-ar", "48000"]
+    # Segments are cut at each forced keyframe once hls_time has passed.
+    cmd += ["-f", "hls", "-hls_time", str(START_SEGMENT_SECONDS if kind == "episode" else SHORT_SEGMENT_SECONDS),
+            "-hls_playlist_type", "vod",
             "-hls_flags", "independent_segments", "-hls_key_info_file", keyinfo,
             "-start_number", "1",
             "-hls_segment_filename", os.path.join(hls_dir, "%v", "seg_%05d.ts"),

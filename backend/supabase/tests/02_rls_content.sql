@@ -12,9 +12,9 @@ insert into public.episodes (id, series_id, episode_number, title, status, publi
   ('legacy-prem', 'mahabharat-untold', 97, 'x', 'published', now() - interval '1 day', 'premium', 'https://cdn.example/p.mp4'),
   ('legacy-ad',   'mahabharat-untold', 96, 'x', 'published', now() - interval '1 day', 'ad',      'https://cdn.example/a.mp4'),
   ('legacy-free', 'mahabharat-untold', 95, 'x', 'published', now() - interval '1 day', 'free',    'https://cdn.example/f.mp4'),
-  ('legacy-early','mahabharat-untold', 94, 'x', 'published', now() + interval '2 hours', 'free',  'https://cdn.example/e.mp4'),
+  ('legacy-soon', 'mahabharat-untold', 94, 'x', 'published', now() + interval '2 hours', 'free',  'https://cdn.example/e.mp4'),
   ('hidden-ep',   'legacy-series',     90, 'x', 'published', now() - interval '1 day', 'free',    ''),
-  ('early-hls',   'mahabharat-untold', 93, 'x', 'published', now() + interval '2 hours', 'premium', '');
+  ('soon-hls',    'mahabharat-untold', 93, 'x', 'published', now() + interval '2 hours', 'premium', '');
 insert into public.shorts (id, series_id, title, status, publish_at)
 values ('hidden-short', 'legacy-series', 'x', 'published', now() - interval '1 hour');
 
@@ -29,17 +29,17 @@ select set_config('request.jwt.claim.sub', '', true);
 select t.ok((select count(*) from public.genres) = 9, 'anon reads genres');
 select t.ok((select count(*) from public.series) = 10, 'anon reads series, hidden series excluded');
 select t.ok((select count(*) from public.episodes where id = 'legacy-ep-02') = 0, 'anon: pending episode hidden');
-select t.ok((select count(*) from public.episodes where id = 'future-ep') = 0, 'anon: episode >24h ahead hidden');
+select t.ok((select count(*) from public.episodes where id = 'future-ep') = 0, 'anon: episode days ahead hidden');
 select t.ok((select count(*) from public.episodes where source = 'demo') = current_setting('t.demo_public')::int,
             'anon: legacy demo rows visible only when free + released');
 select t.ok((select count(*) from public.episodes where id in ('mahabharat-untold-11', 'mahabharat-untold-12'))
             = (select count(*) from public.episodes where id in ('mahabharat-untold-11', 'mahabharat-untold-12')),
             'anon read of episodes works');
 select t.ok((select count(*) from public.shorts where id = 'future-short') = 0, 'anon: future short hidden');
-select t.ok((select count(*) from public.episodes where id in ('legacy-prem', 'legacy-ad', 'legacy-early')) = 0,
-            'anon: legacy public video_url of premium / ad / early episodes is not readable');
+select t.ok((select count(*) from public.episodes where id in ('legacy-prem', 'legacy-ad', 'legacy-soon')) = 0,
+            'anon: legacy public video_url of premium / ad / not-yet-out episodes is not readable');
 select t.ok((select count(*) from public.episodes where id = 'legacy-free') = 1, 'anon: released free legacy row listed');
-select t.ok((select count(*) from public.episodes where id = 'early-hls') = 1, 'anon: HLS episode in the 24 h early window listed');
+select t.ok((select count(*) from public.episodes where id = 'soon-hls') = 0, 'anon: HLS episode 2 h ahead hidden (no early access)');
 select t.ok((select count(*) from public.episodes where id = 'hidden-ep') = 0, 'anon: episode of hidden series hidden');
 select t.ok((select count(*) from public.shorts where id = 'hidden-short') = 0, 'anon: short of hidden series hidden');
 select t.fails($$insert into public.genres (id, title) values ('x', 'x')$$, 'anon cannot insert genre');
@@ -131,4 +131,19 @@ reset role;
 set local role service_role;
 select t.ok((select count(*) from public.episodes where id = 'legacy-ep-02') = 1, 'service role reads everything');
 reset role;
+
+-- ---------------------------------------------------------------- exclusive (Premium-only) series
+-- Its legacy public mp4 rows are never listed as free; HLS rows are listed (video-token decides).
+insert into public.series (id, genre, title, exclusive) values ('excl-series', 'mythology', 'x', true);
+insert into public.episodes (id, series_id, episode_number, title, status, publish_at, access, video_url) values
+  ('excl-legacy-free', 'excl-series', 1, 'x', 'published', now() - interval '1 day', 'free', 'https://cdn.example/x.mp4'),
+  ('excl-hls-free',    'excl-series', 2, 'x', 'published', now() - interval '1 day', 'free', '');
+set local role anon;
+select set_config('request.jwt.claim.sub', '', true);
+select t.ok((select exclusive from public.series where id = 'excl-series'), 'anon sees the exclusive flag');
+select t.ok((select count(*) from public.episodes where id = 'excl-legacy-free') = 0,
+            'anon: legacy public video_url of an exclusive series is not readable, even when free');
+select t.ok((select count(*) from public.episodes where id = 'excl-hls-free') = 1, 'anon: exclusive HLS episode listed');
+reset role;
+select t.ok((select count(*) from public.episodes where id = 'legacy-free') = 1, 'non-exclusive free legacy row untouched');
 rollback;

@@ -18,6 +18,7 @@ const ShortEdit = lazy(() => import('./pages/ShortEdit'));
 const Review = lazy(() => import('./pages/Review'));
 const Users = lazy(() => import('./pages/Users'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Analytics = lazy(() => import('./pages/Analytics'));
 
 function RequireAdmin({ children }: { children: ReactNode }) {
   const { status } = useAuth();
@@ -49,6 +50,7 @@ export default function App() {
               >
                 <Route index element={<Dashboard />} />
                 <Route path="review" element={<Review />} />
+                <Route path="analytics" element={<Analytics />} />
                 <Route path="genres" element={<Genres />} />
                 <Route path="series" element={<SeriesList />} />
                 <Route path="series/:id" element={<SeriesEdit />} />

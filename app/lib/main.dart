@@ -14,8 +14,12 @@ import 'data/content_repository.dart';
 import 'design/theme.dart';
 import 'l10n/strings.dart';
 import 'services/ad_service.dart';
+import 'services/analytics.dart';
 import 'services/auth_service.dart';
+import 'services/crash_reporting.dart';
 import 'services/download_service.dart';
+import 'services/install_handoff.dart';
+import 'services/platform_extras.dart';
 import 'services/premium_service.dart';
 import 'services/screen_security.dart';
 import 'services/share_service.dart';
@@ -36,17 +40,27 @@ Future<void> main() async {
       repository: createRepository(prefs: prefs.raw),
     ),
   );
+  // Crashlytics only when the Firebase files are in the build; never blocks start-up.
+  unawaited(CrashReporting.init());
 }
 
 /// Root widget: creates every service, provides them, and runs the Navigator.
 ///
 /// [platformServices] = false skips ads, store, deep-link plugins (tests).
+/// [installHandoff] replaces the first-launch referrer/clipboard check (tests).
 class KahaniApp extends StatefulWidget {
-  const KahaniApp({super.key, required this.prefs, required this.repository, this.platformServices = true});
+  const KahaniApp({
+    super.key,
+    required this.prefs,
+    required this.repository,
+    this.platformServices = true,
+    this.installHandoff,
+  });
 
   final UserPrefs prefs;
   final ContentRepository repository;
   final bool platformServices;
+  final InstallHandoff? installHandoff;
 
   @override
   State<KahaniApp> createState() => _KahaniAppState();
@@ -66,16 +80,24 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     isPremium: () => premium.isPremium,
     premiumAvailable: () => premium.available,
     premiumChanges: premium,
+    seriesEpisodesOf: (id) {
+      final e = catalog.episodeById(id);
+      return e == null ? const [] : catalog.episodesOf(e.seriesId);
+    },
+    exclusiveOf: (e) => catalog.seriesOf(e)?.exclusive ?? false,
+    adUnlockCount: AppConfig.adUnlockEpisodes,
   );
   late final VideoTokenService tokens = VideoTokenService(
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
     adUnlocked: (id) => access.unlockedByAd.contains(id),
+    adWatchedFor: (id) => access.adWatchedFor(id),
   );
   late final DownloadService downloads = DownloadService(
     prefs.raw,
     isPremium: () => premium.isPremium,
     tokens: tokens,
     unlockedByAd: (id) => access.unlockedByAd.contains(id),
+    exclusiveOf: (e) => catalog.seriesOf(e)?.exclusive ?? false,
   );
   late final ShareService share = ShareService();
   late final VideoPool videos = VideoPool(downloads: downloads, tokens: tokens);
@@ -93,6 +115,18 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   String? _lastUserId;
   late final ShellController shell = ShellController();
   late final DeepLinkController links = DeepLinkController(enabled: widget.platformServices);
+  late final InstallHandoff handoff =
+      widget.installHandoff ??
+      InstallHandoff(
+        prefs.raw,
+        shareBaseUrl: AppConfig.shareBaseUrl,
+        enabled: widget.platformServices && AppConfig.installHandoff,
+      );
+  late final Analytics analytics = Analytics(
+    prefs.raw,
+    accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
+    enabled: widget.platformServices ? null : false,
+  );
 
   @override
   void initState() {
@@ -100,8 +134,24 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     unawaited(catalog.load());
     links.addListener(_onLink);
-    // New rights (Premium bought, ad unlock, other account) → new tokens.
-    access.addListener(tokens.invalidateAll);
+    final newViewer = !prefs.onboardingDone;
+    Analytics.install(analytics);
+    analytics
+      ..appOpen(newViewer: newViewer)
+      ..start();
+    // First open after installing from a share link: the splash waits for
+    // the install referrer / clipboard marker, then opens that part.
+    links.waitFor(
+      handoff.run(newViewer: newViewer).then((uri) {
+        analytics.installChecked(link: uri, openedByLink: uri == null && links.pending != null);
+        if (uri != null && links.pending == null) links.handle(uri);
+      }),
+    );
+    // New rights (Premium bought or lapsed, ad unlock) → new tokens; other
+    // account → _onAuth.
+    _lastPremium = access.isPremium;
+    _lastAdUnlocked = access.unlockedByAd;
+    access.addListener(_onAccess);
     auth.addListener(_onAuth);
     if (widget.platformServices) {
       // Every install gets a Supabase user id (anonymous) for tokens, ad
@@ -109,11 +159,42 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       unawaited(auth.load().then((_) => auth.ensureSession()));
       links.start();
       security.start();
+      // Low-RAM Android: 2 live videos instead of 3.
+      unawaited(
+        PlatformExtras.isLowRamDevice().then((low) {
+          if (low) videos.maxAlive = 2;
+        }),
+      );
       sync.start();
-      unawaited(premium.init());
-      // Ads after the first frame so consent UI never blocks the splash.
-      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(ads.init()));
+      // Store and ads SDKs start after the first frame: on Android their
+      // native setup shares the UI thread, so the splash draws first. Ads
+      // wait a little longer (consent UI never blocks the splash, and nothing
+      // needs an ad while it animates).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(premium.init());
+        Timer(const Duration(milliseconds: 1200), () => unawaited(ads.init()));
+      });
     }
+  }
+
+  bool _lastPremium = false;
+  Set<String> _lastAdUnlocked = const {};
+
+  /// Access notifies often (Premium refresh, ads, unlock bookkeeping); the
+  /// token cache is only wiped when Premium really flipped. A new ad unlock
+  /// only drops those episodes' tokens.
+  void _onAccess() {
+    final premium = access.isPremium;
+    final unlocked = access.unlockedByAd;
+    if (premium != _lastPremium) {
+      tokens.invalidateAll();
+    } else {
+      for (final id in unlocked.difference(_lastAdUnlocked)) {
+        tokens.invalidate(MediaKind.episode, id);
+      }
+    }
+    _lastPremium = premium;
+    _lastAdUnlocked = unlocked;
   }
 
   void _onAuth() {
@@ -123,6 +204,8 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     // under the old guest id along.
     final switched = _lastUserId != null && uid != null && auth.isSignedIn;
     _lastUserId = uid;
+    CrashReporting.setUser(uid);
+    ads.userChanged(); // rewarded ads need the id for SSV
     tokens.invalidateAll();
     if (widget.platformServices) unawaited(premium.identify(uid, syncStore: switched));
   }
@@ -150,22 +233,27 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       unawaited(videos.pauseAll());
       unawaited(sync.flushNow());
+      unawaited(analytics.onPause());
     }
     // Refresh on resume when offline or stale, so a link to an episode
     // published since the last session (Instagram Part 2) resolves.
-    if (state == AppLifecycleState.resumed) unawaited(catalog.refreshIfStale());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(catalog.refreshIfStale());
+      analytics.onResume();
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     links.removeListener(_onLink);
-    access.removeListener(tokens.invalidateAll);
+    access.removeListener(_onAccess);
     auth.removeListener(_onAuth);
     sync.dispose();
     links.dispose();
     videos.dispose();
     ads.dispose();
+    analytics.dispose();
     super.dispose();
   }
 
@@ -215,9 +303,10 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
             navigatorObservers: [routeObserver],
             builder: (context, child) {
               final mq = QaScreens.enabled ? QaScreens.simulateDevice(MediaQuery.of(context)) : MediaQuery.of(context);
-              // Allow large text but cap at 1.3x so layouts hold.
+              // Allow large text but cap at 1.6x so layouts hold (checked by
+              // test/responsive_matrix_test.dart at 2.0).
               return MediaQuery(
-                data: mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 1.3)),
+                data: mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 1.6)),
                 child: StringsScope(strings: S.forLang(lang), child: child ?? const SizedBox.shrink()),
               );
             },

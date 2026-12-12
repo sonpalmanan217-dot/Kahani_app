@@ -6,15 +6,20 @@
 // Authorization: Bearer <user access token> (anonymous sessions are fine)
 //
 // 200 { url, expires_at, expires_in, watermark, protected, kind, id }
-// 401 { error: "unauthorized" }        403 { error: "locked", reason: "needs_ad"|"needs_premium"|"early_access"|"offline_needs_premium" }
+// 401 { error: "unauthorized" }        403 { error: "locked", reason: "needs_ad"|"needs_premium"|"offline_needs_premium" }
 // 404 { error: "not_found" }           429 { error: "rate_limited" } (+ Retry-After)
 // 503 { error: "auth_unavailable" } (+ Retry-After): Supabase Auth is struggling; retry, do not lock.
 //
 // Rate limits (per user, fixed hour): episodes VIDEO_TOKEN_PER_HOUR (300), shorts
 // SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds.
 // Client ad claims (no SSV callback): off unless ADMOB_SSV_REQUIRED=false; then limited to
-// AD_CLAIMS_PER_DAY per user and refused for accounts younger than AD_CLAIM_MIN_ACCOUNT_AGE_SEC.
+// AD_CLAIMS_PER_DAY per user; optionally refused for accounts younger than
+// AD_CLAIM_MIN_ACCOUNT_AGE_SEC (default 0 = no wait).
+// Episodes of an exclusive series (series.exclusive) need Premium; ad claims don't open them.
+// An accepted claim unlocks the same batch as an SSV callback (AD_UNLOCK_EPISODES parts, see
+// _shared/ad_unlocks.ts) and counts as ONE claim.
 import { type Access, type ContentRow, decideAccess, type Kind } from "../_shared/access.ts";
+import { adUnlockCount } from "../_shared/ad_unlocks.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import { boolEnv, type EnvGet, intEnv } from "../_shared/env.ts";
 import { AuthUnavailableError, type AuthUser } from "../_shared/rest.ts";
@@ -31,7 +36,14 @@ export interface VideoTokenDb {
   getRow(kind: Kind, id: string): Promise<MediaRow | null>;
   premiumUntil(userId: string): Promise<string | null>;
   hasAdUnlock(userId: string, episodeId: string): Promise<boolean>;
-  addAdUnlock(userId: string, episodeId: string, source: "client" | "ssv"): Promise<void>;
+  /** Unlocks the ad batch that starts at `episodeId` (idempotent); returns the unlocked ids. */
+  addAdUnlocks(
+    userId: string,
+    episodeId: string,
+    source: "client" | "ssv",
+    count: number,
+    now: Date,
+  ): Promise<string[]>;
   rateLimit(userId: string, bucket: string, windowSec: number, max: number): Promise<boolean>;
 }
 
@@ -82,18 +94,27 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     const limit = kind === "short"
       ? { bucket: "video_token_short", max: intEnv(env, "SHORT_TOKEN_PER_HOUR", 1500) }
       : { bucket: "video_token", max: intEnv(env, "VIDEO_TOKEN_PER_HOUR", 300) };
-    if (!await db.rateLimit(user.id, limit.bucket, 3600, limit.max)) {
+    // One round of parallel queries instead of 3 sequential hops (every play start
+    // on high-latency 4G waits for this). The rate limit is still decided first:
+    // when it says no, the other results are dropped. The ad-unlock lookup runs for
+    // every episode (cheap primary-key read) and is used only for 'ad' parts.
+    const allowed = db.rateLimit(user.id, limit.bucket, 3600, limit.max);
+    const facts = Promise.all([
+      db.getRow(kind, id),
+      db.isAdmin(user.id),
+      db.premiumUntil(user.id),
+      kind === "episode" ? db.hasAdUnlock(user.id, id) : Promise.resolve(false),
+    ]);
+    facts.catch(() => {}); // may be dropped unread (rate limited); errors surface on await below
+    if (!await allowed) {
       const retry = 3600 - (Math.floor(now().getTime() / 1000) % 3600);
       return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.max(retry, 1)) });
     }
 
-    const [row, admin, premiumUntil] = await Promise.all([
-      db.getRow(kind, id),
-      db.isAdmin(user.id),
-      db.premiumUntil(user.id),
-    ]);
-    const needsUnlockCheck = kind === "episode" && row?.access === ("ad" as Access);
-    const hasAdUnlock = needsUnlockCheck ? await db.hasAdUnlock(user.id, id) : false;
+    const [row, admin, premiumUntil, unlocked] = await facts;
+    // Exclusive series are Premium-only: an ad unlock never opens them.
+    const needsUnlockCheck = kind === "episode" && row?.access === ("ad" as Access) && row?.exclusive !== true;
+    const hasAdUnlock = needsUnlockCheck ? unlocked : false;
     const t = now();
     let decision = decideAccess(kind, row, { isAdmin: admin, premiumUntil, hasAdUnlock }, t);
 
@@ -104,16 +125,16 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       (body.ad_completed === true || body.ad_unlocked === true) &&
       !boolEnv(env, "ADMOB_SSV_REQUIRED", true)
     ) {
-      // Throwaway anonymous accounts must not reset the daily claim limit.
+      // Optional wait for new accounts (default 0: instant unlocks; the daily cap stays).
       const created = Date.parse(user.created_at ?? "");
-      const minAgeMs = intEnv(env, "AD_CLAIM_MIN_ACCOUNT_AGE_SEC", 600) * 1000;
-      if (!Number.isFinite(created) || t.getTime() - created < minAgeMs) {
+      const minAgeMs = intEnv(env, "AD_CLAIM_MIN_ACCOUNT_AGE_SEC", 0) * 1000;
+      if (minAgeMs > 0 && (!Number.isFinite(created) || t.getTime() - created < minAgeMs)) {
         return json({ error: "locked", reason: "needs_ad" }, 403);
       }
       if (!await db.rateLimit(user.id, "ad_claim", 86400, intEnv(env, "AD_CLAIMS_PER_DAY", 10))) {
         return json({ error: "rate_limited", reason: "ad_claims_per_day" }, 429);
       }
-      await db.addAdUnlock(user.id, id, "client");
+      await db.addAdUnlocks(user.id, id, "client", adUnlockCount(env), t);
       decision = decideAccess(kind, row, { isAdmin: admin, premiumUntil, hasAdUnlock: true }, t);
     }
 

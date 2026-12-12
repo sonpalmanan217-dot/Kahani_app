@@ -180,3 +180,12 @@ export async function r2Put(
   delete h["host"];
   return fetchFn(url, { method: "PUT", headers: h, body: body as BodyInit });
 }
+
+/** HEAD of one object (status, ETag, Last-Modified, x-amz-meta-* headers). */
+export async function r2Head(cfg: R2Config, key: string, fetchFn: typeof fetch = fetch): Promise<Response> {
+  const url = r2ObjectUrl(cfg, key);
+  const signed = await signRequest(r2Credentials(cfg), { method: "HEAD", url });
+  const h = { ...signed.headers };
+  delete h["host"];
+  return fetchFn(url, { method: "HEAD", headers: h });
+}

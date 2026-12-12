@@ -25,7 +25,7 @@ class EpisodeRowInfo {
   final bool locked;
 
   /// Row state for [e] (Series.dc.html: Watched / X sec left / Free /
-  /// Premium or watch 1 ad / Premium / Premium · a day early).
+  /// Premium or watch 1 ad / Premium).
   static EpisodeRowInfo of(S s, Episode e, UserPrefs prefs, AccessController access) {
     final dur = formatDuration(e.duration);
     final gate = access.gate(e);
@@ -43,9 +43,9 @@ class EpisodeRowInfo {
       );
     }
     final String state = switch (gate) {
-      Gate.open => e.access == EpisodeAccess.free ? s.free : '',
+      Gate.open => e.access == EpisodeAccess.free && !access.isExclusive(e) ? s.free : '',
       Gate.adOrPremium => s.premiumOrAd,
-      Gate.premiumOnly => access.isEarly(e) ? s.earlyAccess : s.premiumOnlyLabel,
+      Gate.premiumOnly => s.premiumOnlyLabel,
       Gate.hidden => s.premiumOnlyLabel,
     };
     return EpisodeRowInfo(
@@ -135,24 +135,33 @@ class EpisodeRow extends StatelessWidget {
             RepaintBoundary(child: thumb),
             const SizedBox(width: KSpace.s3),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(color: highlight ? c.primary : ink),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    info.meta,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(color: muted, fontWeight: FontWeight.w400),
-                  ),
-                ],
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  // Fixed-height rows (the player's Episodes sheet) at very large
+                  // text: the title gets one line so the meta line still fits.
+                  final scale = MediaQuery.textScalerOf(context);
+                  final twoLines = scale.scale(22) * 2 + 2 + scale.scale(18);
+                  final titleLines = box.maxHeight.isFinite && box.maxHeight < twoLines ? 1 : 2;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: titleLines,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.bodyStrong.copyWith(color: highlight ? c.primary : ink),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        info.meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.caption.copyWith(color: muted, fontWeight: FontWeight.w400),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ],

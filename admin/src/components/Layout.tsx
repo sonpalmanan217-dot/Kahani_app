@@ -12,6 +12,7 @@ import { useToast } from './toastContext';
 const NAV = [
   { to: '/', label: 'Dashboard', icon: 'dashboard', end: true },
   { to: '/review', label: 'Review queue', icon: 'review', badge: true },
+  { to: '/analytics', label: 'Analytics', icon: 'chart' },
   { section: 'Content' },
   { to: '/series', label: 'Series', icon: 'series' },
   { to: '/episodes', label: 'Episodes', icon: 'episodes' },
