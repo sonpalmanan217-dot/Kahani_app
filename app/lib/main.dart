@@ -119,9 +119,12 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   void _onAuth() {
     final uid = auth.userId;
     if (uid == _lastUserId) return;
+    // Signed in to an existing account (new id): bring store purchases made
+    // under the old guest id along.
+    final switched = _lastUserId != null && uid != null && auth.isSignedIn;
     _lastUserId = uid;
     tokens.invalidateAll();
-    if (widget.platformServices) unawaited(premium.identify(uid));
+    if (widget.platformServices) unawaited(premium.identify(uid, syncStore: switched));
   }
 
   /// A link that arrives while the app is already past the splash opens at once.

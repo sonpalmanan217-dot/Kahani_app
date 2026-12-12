@@ -7,6 +7,8 @@ export interface AuthUser {
   email?: string | null;
   phone?: string | null;
   is_anonymous?: boolean;
+  /** Linked sign-in identities (google, apple, phone...). */
+  identities?: { provider: string; id?: string; provider_id?: string; identity_data?: { sub?: string } }[];
 }
 
 export class RestError extends Error {
@@ -80,6 +82,23 @@ export class Rest {
       headers: this.headers({ prefer: prefer.join(",") }),
       body: JSON.stringify(rows),
     }).then((r) => (r ?? []) as T[]);
+  }
+
+  /** DELETE /rest/v1/<table>?<query> (the query must filter). */
+  async remove(table: string, query: string): Promise<void> {
+    if (!query.includes("=")) throw new Error("remove without a filter");
+    await this.call(`/rest/v1/${table}?${query}`, {
+      method: "DELETE",
+      headers: this.headers({ prefer: "return=minimal" }),
+    });
+  }
+
+  /** Deletes an Auth user (Auth admin API). Rows referencing it cascade. */
+  async deleteUser(id: string): Promise<void> {
+    await this.call(`/auth/v1/admin/users/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: this.headers(),
+    });
   }
 
   rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {

@@ -29,6 +29,15 @@ enum SocialSignInResult {
   failed,
 }
 
+/// Outcome of Profile › Delete account.
+enum DeleteAccountResult {
+  deleted,
+
+  /// The viewer closed Apple's confirmation sheet: nothing was deleted.
+  cancelled,
+  failed,
+}
+
 /// Supabase Auth session + optional Google / Apple (and, behind
 /// [AppConfig.phoneLogin], phone OTP) sign-in.
 ///
@@ -46,12 +55,19 @@ enum SocialSignInResult {
 ///   request with the anonymous access token as Bearer and `link_identity:
 ///   true`; GoTrue adds the identity to that user and clears is_anonymous, so
 ///   the id, unlocks and purchases stay). If that Google/Apple account
-///   already belongs to a Kahani user (HTTP 422 `identity_already_exists` or
-///   400 `email_exists`), it signs in to that account instead and
-///   `UserSyncService` merges this phone's list/progress into it.
+///   already belongs to a Kahani user (error_code `identity_already_exists`
+///   or `email_exists`; any other refusal is a failure), it signs in to that
+///   account instead. Then only My List, likes and watch progress follow
+///   (`UserSyncService` merges this phone's copies); ad unlocks and Premium
+///   granted to the abandoned guest id are moved by the `merge-guest` Edge
+///   Function (best effort, [_mergeGuest]), and the app asks RevenueCat to
+///   sync store purchases to the new id (main.dart).
+/// * [deleteAccount]: Profile › Delete account (stores require it once
+///   accounts exist): the `delete-account` function deletes the user and
+///   every row (FK cascade) and revokes Sign in with Apple.
 /// * Without a backend: demo mode, the code is always [AppConfig.demoOtpCode]
-///   (1234), Google/Apple sign-in is simulated (see [signInWith]) and there
-///   is no user id.
+///   (1234), Google/Apple sign-in is simulated (see [signInWith]; debug and
+///   profile builds only, never in a release build) and there is no user id.
 ///
 /// Access tokens are refreshed before they expire ([validAccessToken]).
 /// The session lives in `<app support dir>/secure/session.json`, excluded
@@ -65,11 +81,15 @@ class AuthService extends ChangeNotifier {
     DateTime Function()? clock,
     bool? backend,
     SocialSignIn? social,
+    bool? release,
+    String? functionsUrl,
   }) : _client = client ?? http.Client(),
        _social = social ?? NativeSocialSignIn(),
        _baseDir = baseDir ?? getApplicationSupportDirectory,
        _clock = clock ?? DateTime.now,
-       _backend = backend ?? AppConfig.hasBackend {
+       _backend = backend ?? AppConfig.hasBackend,
+       _release = release ?? kReleaseMode,
+       _functionsUrl = functionsUrl ?? AppConfig.functionsUrl {
     // Sessions saved by older builds (SharedPreferences): usable at once,
     // moved to the private file by [load].
     _phone = _prefs.getString(_kPhone);
@@ -90,6 +110,8 @@ class AuthService extends ChangeNotifier {
   final Future<Directory> Function() _baseDir;
   final DateTime Function() _clock;
   final bool _backend;
+  final bool _release;
+  final String _functionsUrl;
   final SocialSignIn _social;
   String? _phone;
   String? _name;
@@ -133,6 +155,7 @@ class AuthService extends ChangeNotifier {
 
   /// Reads the saved session (and migrates one from older builds).
   Future<void> load() async {
+    unawaited(_prepareSocial());
     // Web (design QA build): no app-private files; the session stays in memory.
     if (kIsWeb) return;
     try {
@@ -156,6 +179,9 @@ class AuthService extends ChangeNotifier {
       _anonymous = j['anonymous'] == true;
       final exp = j['expires_at'];
       _expiresAt = exp is num ? DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true) : null;
+      // A demo (simulated) sign-in saved by a build without a backend, or an
+      // account whose session is gone: not signed in on a backend build.
+      if (_backend && (_access == null || _anonymous)) _forgetAccount();
       notifyListeners();
     } catch (e) {
       debugPrint('Auth session load failed: ${e.runtimeType}');
@@ -180,8 +206,24 @@ class AuthService extends ChangeNotifier {
   bool get isDemo => !_backend;
 
   /// Signed in with Google, Apple or a phone number (anonymous device users
-  /// are not).
-  bool get isSignedIn => _phone != null || _provider != null;
+  /// are not). On a backend build this needs a real, non-anonymous session.
+  bool get isSignedIn => (_phone != null || _provider != null) && (isDemo || (_access != null && !_anonymous));
+
+  void _forgetAccount() {
+    _provider = null;
+    _phone = null;
+    _name = null;
+    _email = null;
+  }
+
+  Future<void> _prepareSocial() async {
+    try {
+      await _social.prepare();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Sign-in setup check failed: ${e.runtimeType}');
+    }
+  }
 
   /// Google or Apple, when signed in with one of them.
   SocialProvider? get provider => _provider;
@@ -194,11 +236,12 @@ class AuthService extends ChangeNotifier {
     return e;
   }
 
-  /// The Google sheet can be shown (always true in the demo, simulated there).
-  bool get googleAvailable => isDemo || _social.googleReady;
+  /// The Google sheet can be shown (always true in a debug demo, simulated
+  /// there; never in a release build without a backend).
+  bool get googleAvailable => isDemo ? !_release : _social.googleReady;
 
-  /// Sign in with Apple can be shown (iPhone; always true in the demo).
-  bool get appleAvailable => isDemo || _social.appleReady;
+  /// Sign in with Apple can be shown (iPhone; always true in a debug demo).
+  bool get appleAvailable => isDemo ? !_release : _social.appleReady;
 
   /// E.164, e.g. +919876543210.
   String? get phone => _phone;
@@ -350,6 +393,9 @@ class AuthService extends ChangeNotifier {
     _userId = (user is Map ? user['id'] as String? : null) ?? claims?['sub'] as String? ?? _userId;
     final anon = (user is Map ? user['is_anonymous'] : null) ?? claims?['is_anonymous'];
     _anonymous = anon == true;
+    // An anonymous session never carries an account (e.g. a fresh guest
+    // after the old session expired).
+    if (_anonymous) _forgetAccount();
     final phone = user is Map ? user['phone'] as String? : null;
     if (phone != null && phone.isNotEmpty && !_anonymous) {
       _phone = phone.startsWith('+') ? phone : '+$phone';
@@ -417,6 +463,8 @@ class AuthService extends ChangeNotifier {
       return OtpVerifyResult.ok;
     }
     final type = _otpType[phone] ?? 'sms';
+    // SMS sign-in to an existing account leaves this guest behind.
+    final guest = type == 'sms' && _anonymous ? _access : null;
     try {
       final bearer = type == 'phone_change' ? await validAccessToken() : null;
       final res = await _client
@@ -440,6 +488,7 @@ class AuthService extends ChangeNotifier {
         _otpType.remove(phone);
         notifyListeners();
         unawaited(_persist());
+        if (guest != null) unawaited(_mergeGuest(guest));
         return OtpVerifyResult.ok;
       }
       return (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403)
@@ -459,15 +508,18 @@ class AuthService extends ChangeNotifier {
 
   /// Native Google / Apple sheet, then the Supabase id_token exchange.
   ///
-  /// DEMO MODE (no backend): nothing can be exchanged, so the sign-in is
-  /// simulated: a signed-in "Demo viewer" with an e-mail-like label, so the
-  /// whole flow (login screen, Profile header, sign out) can be tried on a
-  /// simulator. Only Google with its client ids configured
-  /// (GOOGLE_WEB_CLIENT_ID [+ GOOGLE_IOS_CLIENT_ID]) still opens the real
-  /// sheet there and shows the chosen account's name/e-mail. Apple is always
-  /// simulated in the demo (its sheet needs a paid team's provisioning).
+  /// DEMO MODE (no backend, debug/profile builds only): nothing can be
+  /// exchanged, so the sign-in is simulated: a signed-in "Demo viewer" with
+  /// an e-mail-like label, so the whole flow (login screen, Profile header,
+  /// sign out) can be tried on a simulator. Only Google with its client ids
+  /// configured (GOOGLE_WEB_CLIENT_ID, plus Google.xcconfig on iPhone) still
+  /// opens the real sheet there and shows the chosen account's name/e-mail.
+  /// Apple is always simulated in the demo (its sheet needs a paid team's
+  /// provisioning). A release build without a backend refuses (unavailable).
   Future<SocialSignInResult> signInWith(SocialProvider provider) async {
     try {
+      if (isDemo && _release) return SocialSignInResult.unavailable;
+      if (isDemo && provider == SocialProvider.google) await _social.prepare();
       if (isDemo && !(provider == SocialProvider.google && _social.googleReady)) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
         _signedInLocally(provider, name: demoName, email: demoEmail);
@@ -518,6 +570,7 @@ class AuthService extends ChangeNotifier {
     };
     await ensureSession();
     http.Response? res;
+    String? guest;
     // 1. Link to the anonymous user (keeps the id and everything on it).
     if (_anonymous) {
       final bearer = await validAccessToken();
@@ -525,13 +578,18 @@ class AuthService extends ChangeNotifier {
         final linked = await _idTokenGrant({...body, 'link_identity': true}, bearer: bearer);
         if (linked.statusCode == 200) {
           res = linked;
-        } else if (linked.statusCode >= 500) {
-          debugPrint('Identity link failed: HTTP ${linked.statusCode}');
-          return SocialSignInResult.failed;
         } else {
-          // 422 identity_already_exists / 400 email_exists: this Google or
-          // Apple account already has a Kahani user → sign in to that one.
-          debugPrint('Identity link not possible (HTTP ${linked.statusCode}); signing in instead');
+          final code = _errorCode(linked);
+          // Only "this Google/Apple account already has a Kahani user" means
+          // sign in to that one. Anything else (5xx, bad token or nonce,
+          // email_not_confirmed: GoTrue may even have committed the link) is
+          // a failure; retrying as a plain sign-in would not help.
+          if (code != 'identity_already_exists' && code != 'email_exists') {
+            debugPrint('Identity link failed: HTTP ${linked.statusCode} ${code ?? ''}');
+            return SocialSignInResult.failed;
+          }
+          debugPrint('Identity already has an account ($code); signing in to it');
+          guest = bearer;
         }
       }
     }
@@ -547,7 +605,14 @@ class AuthService extends ChangeNotifier {
     _email = null;
     _phone = null;
     _applySession(j);
-    _anonymous = false;
+    if (_anonymous) {
+      // The server did not turn this into an account (e.g. an unverified
+      // e-mail waiting for confirmation): still a guest.
+      debugPrint('Sign-in answered with an anonymous session');
+      notifyListeners();
+      unawaited(_persist());
+      return SocialSignInResult.failed;
+    }
     _provider = cred.provider;
     _email ??= cred.email;
     if (_name == null && cred.name != null) {
@@ -558,7 +623,91 @@ class AuthService extends ChangeNotifier {
     }
     notifyListeners();
     unawaited(_persist());
+    if (guest != null && jwtSubject(guest) != _userId) unawaited(_mergeGuest(guest));
     return SocialSignInResult.ok;
+  }
+
+  /// GoTrue's machine-readable error (`error_code`, or a string `code` on
+  /// some versions), or null.
+  static String? _errorCode(http.Response res) {
+    try {
+      final j = jsonDecode(utf8.decode(res.bodyBytes));
+      if (j is! Map) return null;
+      final code = j['error_code'] ?? j['code'];
+      return code is String ? code : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Uri _function(String name) => Uri.parse('$_functionsUrl/$name');
+
+  /// Moves ad unlocks and Premium of the guest left behind by a sign-in to
+  /// an existing account (proof: both sessions). Best effort: on failure the
+  /// viewer keeps what the account already had (Premium bought in the store
+  /// comes back through RevenueCat / Restore purchases).
+  Future<void> _mergeGuest(String guestToken) async {
+    final bearer = _access;
+    if (bearer == null || _functionsUrl.isEmpty) return;
+    try {
+      final res = await _client
+          .post(
+            _function('merge-guest'),
+            headers: _headers(bearer: bearer),
+            body: jsonEncode({'guest_token': guestToken}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) debugPrint('merge-guest: HTTP ${res.statusCode}');
+    } catch (e) {
+      debugPrint('merge-guest failed: ${e.runtimeType}');
+    }
+  }
+
+  /// Profile › Delete account: deletes the account and everything stored
+  /// with it on the server, then continues as a fresh guest. Apple accounts
+  /// confirm once more in Apple's sheet (its one-time code lets the server
+  /// revoke the app's Sign in with Apple access). In the demo the simulated
+  /// account is just forgotten.
+  Future<DeleteAccountResult> deleteAccount() async {
+    if (!isSignedIn) return DeleteAccountResult.failed;
+    if (isDemo) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await signOut();
+      return DeleteAccountResult.deleted;
+    }
+    try {
+      String? appleCode;
+      if (_provider == SocialProvider.apple && _social.appleReady) {
+        try {
+          appleCode = await _social.appleAuthorizationCode();
+          if (appleCode == null) return DeleteAccountResult.cancelled;
+        } on SocialSignInUnavailable catch (e) {
+          // Deleting still works; the server logs that Apple was not revoked.
+          debugPrint('Apple re-check unavailable: ${e.reason}');
+        }
+      }
+      if (_functionsUrl.isEmpty) return DeleteAccountResult.failed;
+      final bearer = await validAccessToken();
+      if (bearer == null || _anonymous) return DeleteAccountResult.failed;
+      final res = await _client
+          .post(
+            _function('delete-account'),
+            headers: _headers(bearer: bearer),
+            body: jsonEncode({'apple_authorization_code': ?appleCode}),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) {
+        debugPrint('delete-account: HTTP ${res.statusCode}');
+        return DeleteAccountResult.failed;
+      }
+    } catch (e) {
+      debugPrint('Account deletion failed: ${e.runtimeType}');
+      return DeleteAccountResult.failed;
+    }
+    if (_provider == SocialProvider.google) unawaited(_social.signOut());
+    await _clearSession();
+    unawaited(ensureSession());
+    return DeleteAccountResult.deleted;
   }
 
   Future<void> _saveName(String name) async {

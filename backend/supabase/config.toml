@@ -64,3 +64,11 @@ verify_jwt = false
 # Called by Google AdMob (signed query string, no JWT).
 [functions.admob-ssv]
 verify_jwt = false
+
+# The signed-in viewer (Profile › Delete account); checks the user's JWT itself.
+[functions.delete-account]
+verify_jwt = false
+
+# The app after signing in to an existing account (needs both sessions' tokens).
+[functions.merge-guest]
+verify_jwt = false

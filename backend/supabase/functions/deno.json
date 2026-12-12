@@ -1,6 +1,6 @@
 {
   "tasks": {
-    "check": "deno check video-token/index.ts publish-catalog/index.ts r2-upload-url/index.ts revenuecat-webhook/index.ts admob-ssv/index.ts",
+    "check": "deno check video-token/index.ts publish-catalog/index.ts r2-upload-url/index.ts revenuecat-webhook/index.ts admob-ssv/index.ts delete-account/index.ts merge-guest/index.ts",
     "test": "deno test --allow-read --allow-env=UPDATE_FIXTURES tests/"
   },
   "compilerOptions": {

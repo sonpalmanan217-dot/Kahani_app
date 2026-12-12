@@ -85,8 +85,27 @@ import UIKit
       } catch {
         result(false)
       }
+    case "googleClientId":
+      result(googleClientId())
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// lib/services/platform_extras.dart googleIosClientId(): GIDClientID from
+  /// Info.plist (ios/Flutter/Google.xcconfig), but only when it is a real id
+  /// AND its reversed form is a registered URL scheme. Without that scheme
+  /// the GoogleSignIn SDK raises an NSException (uncatchable from Swift) as
+  /// soon as the sheet opens, so the app then hides Google instead.
+  private static func googleClientId() -> String? {
+    let info = Bundle.main.infoDictionary ?? [:]
+    guard let id = (info["GIDClientID"] as? String)?.trimmingCharacters(in: .whitespaces),
+      id.hasSuffix(".apps.googleusercontent.com"), !id.contains("placeholder"), !id.contains("$(")
+    else { return nil }
+    let prefix = String(id.dropLast(".apps.googleusercontent.com".count))
+    let reversed = "com.googleusercontent.apps.\(prefix)"
+    let types = info["CFBundleURLTypes"] as? [[String: Any]] ?? []
+    let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+    return schemes.contains(reversed) ? id : nil
   }
 }

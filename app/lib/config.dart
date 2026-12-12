@@ -71,14 +71,15 @@ class AppConfig {
   /// Not a secret (it ships inside every app), but kept out of the repo.
   static const googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 
-  /// Google OAuth **iOS** client id. Also set `GOOGLE_IOS_CLIENT_ID` and
-  /// `GOOGLE_REVERSED_CLIENT_ID` in ios/Flutter/Google.xcconfig (Info.plist).
-  static const googleIosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
-
-  /// The native Google sheet can run: Android needs the web client id
-  /// (plus the Android OAuth client registered with the app's SHA-1 in Google
-  /// Cloud, nothing in code); iOS also needs the iOS client id.
-  static bool get googleConfigured => googleWebClientId.isNotEmpty && (!_isIos || googleIosClientId.isNotEmpty);
+  /// The web client id is set. Android needs nothing else in code (its
+  /// OAuth client is matched by package name + SHA-1 in Google Cloud). The
+  /// iPhone also needs its **iOS** client id, which has ONE source of truth:
+  /// ios/Flutter/Google.xcconfig (`GOOGLE_IOS_CLIENT_ID` → Info.plist
+  /// `GIDClientID`, plus `GOOGLE_REVERSED_CLIENT_ID` → the callback URL
+  /// scheme). The app reads it from Info.plist at run time and only offers
+  /// Google when both values are real and match (a missing URL scheme would
+  /// crash the Google SDK). See `NativeSocialSignIn.googleReady`.
+  static bool get googleConfigured => googleWebClientId.isNotEmpty;
 
   // ---- iPhone ad tracking question (Apple "Allow / Ask App Not to Track"). ----
   /// OFF: Kahani never shows Apple's tracking question or Google's "Our app

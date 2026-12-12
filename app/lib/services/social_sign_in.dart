@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../config.dart';
+import 'platform_extras.dart';
 
 /// Google or Apple.
 enum SocialProvider {
@@ -51,6 +52,10 @@ class SocialCredential {
 /// them. Every method returns null when the viewer cancels and throws
 /// [SocialSignInUnavailable] when the provider is not set up on this build.
 abstract class SocialSignIn {
+  /// Reads native configuration once (the iOS Google client id from
+  /// Info.plist). [googleReady] is reliable after this completes.
+  Future<void> prepare();
+
   /// The Google sheet can run on this build (client ids configured).
   bool get googleReady;
 
@@ -59,6 +64,11 @@ abstract class SocialSignIn {
 
   Future<SocialCredential?> google();
   Future<SocialCredential?> apple();
+
+  /// Account deletion: asks Apple once more and returns a fresh one-time
+  /// authorization code, which the `delete-account` function exchanges and
+  /// revokes at Apple (App Store guideline 5.1.1(v)). Null = cancelled.
+  Future<String?> appleAuthorizationCode();
 
   /// Forgets the provider account (so the next sign-in shows the chooser).
   Future<void> signOut();
@@ -91,10 +101,19 @@ class NativeSocialSignIn implements SocialSignIn {
   Future<void>? _googleInit;
   String? _googleRawNonce;
 
+  /// iOS client id from Info.plist (null: not set up / scheme missing).
+  String? _iosClientId;
+  Future<void>? _prepared;
+
   static bool get _isIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   @override
-  bool get googleReady => AppConfig.googleConfigured;
+  Future<void> prepare() => _prepared ??= () async {
+    if (_isIos) _iosClientId = await PlatformExtras.googleIosClientId();
+  }();
+
+  @override
+  bool get googleReady => AppConfig.googleConfigured && (!_isIos || _iosClientId != null);
 
   @override
   bool get appleReady => _isIos;
@@ -104,9 +123,10 @@ class NativeSocialSignIn implements SocialSignIn {
     _googleRawNonce = raw;
     return GoogleSignIn.instance
         .initialize(
-          // iOS needs its own client id; Android finds its OAuth client by
-          // package name + SHA-1 (registered in Google Cloud), so null there.
-          clientId: _isIos ? AppConfig.googleIosClientId : null,
+          // iOS: the GIDClientID that Info.plist really has (checked against
+          // its URL scheme by [prepare]); one source of truth, Google.xcconfig.
+          // Android finds its OAuth client by package name + SHA-1, so null.
+          clientId: _isIos ? _iosClientId : null,
           // The id token's audience: the Web client id configured in Supabase.
           serverClientId: AppConfig.googleWebClientId,
           nonce: sha256Hex(raw),
@@ -119,6 +139,7 @@ class NativeSocialSignIn implements SocialSignIn {
 
   @override
   Future<SocialCredential?> google() async {
+    await prepare();
     if (!googleReady) throw const SocialSignInUnavailable('google client ids missing');
     await _initGoogle();
     final GoogleSignInAccount account;
@@ -171,6 +192,20 @@ class NativeSocialSignIn implements SocialSignIn {
       name: name.isEmpty ? null : name,
       email: cred.email,
     );
+  }
+
+  @override
+  Future<String?> appleAuthorizationCode() async {
+    if (!appleReady) throw const SocialSignInUnavailable('apple: iOS only');
+    try {
+      final cred = await SignInWithApple.getAppleIDCredential(scopes: const []);
+      return cred.authorizationCode;
+    } on SignInWithAppleAuthorizationException catch (e) {
+      if (e.code == AuthorizationErrorCode.canceled) return null;
+      rethrow;
+    } on SignInWithAppleNotSupportedException {
+      throw const SocialSignInUnavailable('apple: not supported on this device');
+    }
   }
 
   @override

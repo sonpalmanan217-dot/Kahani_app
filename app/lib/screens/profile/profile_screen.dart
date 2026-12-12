@@ -14,6 +14,7 @@ import '../../services/ad_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/premium_service.dart';
 import '../../state/user_prefs.dart';
+import '../onboarding/login_screen.dart';
 
 /// Screen 15 — Profile & settings.
 class ProfileScreen extends StatefulWidget {
@@ -114,6 +115,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final s = S.of(context);
     await context.read<AuthService>().signOut();
     if (mounted) AppNav.toast(context, s.signedOut);
+  }
+
+  bool _deleting = false;
+
+  /// Delete account (App Store 5.1.1(v), Google Play account deletion):
+  /// confirm, then the server deletes the account and its data; the app
+  /// continues as a fresh guest.
+  Future<void> _deleteAccount() async {
+    if (_deleting) return;
+    final s = S.of(context);
+    final auth = context.read<AuthService>();
+    final ok = await showKSheet<bool>(
+      context,
+      builder: (ctx) {
+        final c = ctx.colors;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(s.deleteAccountTitle, style: KText.title.copyWith(color: c.ink)),
+              const SizedBox(height: KSpace.s1),
+              Text(s.deleteAccountBody, style: KText.body.copyWith(color: c.inkMuted)),
+              const SizedBox(height: KSpace.s5),
+              KButton(
+                key: const ValueKey('confirm-delete-account'),
+                label: s.deleteAccount,
+                onTap: () => Navigator.of(ctx).pop(true),
+              ),
+              const SizedBox(height: KSpace.s2),
+              KButton(label: s.cancel, variant: KButtonVariant.secondary, onTap: () => Navigator.of(ctx).pop(false)),
+            ],
+          ),
+        );
+      },
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _deleting = true);
+    final r = await auth.deleteAccount();
+    if (!mounted) return;
+    setState(() => _deleting = false);
+    switch (r) {
+      case DeleteAccountResult.deleted:
+        AppNav.toast(context, s.accountDeleted);
+      case DeleteAccountResult.failed:
+        AppNav.toast(context, s.deleteAccountFailed);
+      case DeleteAccountResult.cancelled:
+        break;
+    }
   }
 
   @override
@@ -226,6 +277,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 onTap: () => _launch(Uri.parse(AppConfig.privacyUrl)),
               ),
               if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
+              if (auth.isSignedIn)
+                _Row(
+                  icon: Icons.person_remove_outlined,
+                  iconColor: c.danger,
+                  label: s.deleteAccount,
+                  trailing: _deleting
+                      ? SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
+                        )
+                      : null,
+                  onTap: _deleting ? null : _deleteAccount,
+                ),
             ],
           ),
           const SizedBox(height: KSpace.s5),
@@ -253,9 +317,13 @@ class _Header extends StatelessWidget {
     final c = context.colors;
     final signedIn = auth.isSignedIn;
     final email = auth.email;
+    // Signed in but nothing to show (Apple "Hide My Email", name not shared):
+    // a neutral label, never "Guest", which would look like sign-in failed.
     final name = (auth.displayName?.trim().isNotEmpty ?? false)
         ? auth.displayName!.trim()
-        : (signedIn && email != null ? email.split('@').first : s.guest);
+        : !signedIn
+        ? s.guest
+        : (email != null ? email.split('@').first : s.yourAccount);
     // Google / Apple: the account e-mail ("Signed in with Apple" for Apple's
     // hidden relay address); phone accounts: the masked number.
     final provider = switch (auth.provider) {
@@ -306,7 +374,7 @@ class _Header extends StatelessWidget {
             ],
           ),
         ),
-        if (!signedIn) ...[
+        if (!signedIn && LoginScreen.offersSignIn(auth)) ...[
           const SizedBox(width: 12),
           // Compact 40 visual, 48 hit height.
           SizedBox(

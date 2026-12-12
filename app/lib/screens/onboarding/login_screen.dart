@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +34,21 @@ class LoginScreen extends StatefulWidget {
   static bool? debugPhoneLogin;
 
   static bool get phoneLoginEnabled => debugPhoneLogin ?? AppConfig.phoneLogin;
+
+  /// Debug builds show the Google button even when it is not set up (a tap
+  /// explains), so a missing client id is noticed. Release builds hide it:
+  /// a store reviewer must never meet a button that cannot work.
+  @visibleForTesting
+  static bool debugShowUnconfigured = kDebugMode;
+
+  /// Google button on this build (Android and iPhone).
+  static bool showGoogle(AuthService auth) => auth.googleAvailable || debugShowUnconfigured;
+
+  /// Sign in with Apple: iPhone only, placed first (App Store guideline 4.8).
+  static bool showApple(AuthService auth) => defaultTargetPlatform == TargetPlatform.iOS && auth.appleAvailable;
+
+  /// At least one way to sign in exists (Profile hides "Sign in" otherwise).
+  static bool offersSignIn(AuthService auth) => phoneLoginEnabled || showGoogle(auth) || showApple(auth);
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -268,22 +283,23 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     final s = S.of(context);
     final c = context.colors;
     final codeLength = context.select<AuthService, int>((a) => a.codeLength);
-    final (isDemo, appleOk) = context.select<AuthService, (bool, bool)>((a) => (a.isDemo, a.appleAvailable));
+    final (isDemo, apple, google) = context.select<AuthService, (bool, bool, bool)>(
+      (a) => (a.isDemo, LoginScreen.showApple(a), LoginScreen.showGoogle(a)),
+    );
     final reduce = context.reduceMotion;
     final phoneLogin = LoginScreen.phoneLoginEnabled;
 
     // Apple first and only on iPhone; Android shows Google alone.
-    final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final social = _SocialButtons(
-      apple: ios && appleOk,
-      // Shown even when not configured on a backend build (googleAvailable false):
-      // the tap then explains it is not set up, so a missing client id is
-      // noticed instead of the button silently vanishing.
-      google: true,
+      apple: apple,
+      google: google,
       busy: _socialBusy,
       locked: _busy,
       error: _socialError,
-      demoNote: isDemo ? s.demoSignInNote : null,
+      demoNote: isDemo && (apple || google)
+          ? s.demoSignInNote
+          // Release build with nothing set up: say so instead of an empty page.
+          : (!apple && !google && !phoneLogin ? s.signInUnavailable : null),
       onTap: _social,
     );
 

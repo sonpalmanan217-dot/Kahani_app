@@ -5,9 +5,11 @@
 // of shared repos if you prefer: an untracked Google.local.xcconfig can override them.
 //   GOOGLE_IOS_CLIENT_ID      = 1234567890-abcdefg.apps.googleusercontent.com
 //   GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.1234567890-abcdefg
-// Also pass the same iOS client id to the app: --dart-define=GOOGLE_IOS_CLIENT_ID=...
-// (plus GOOGLE_WEB_CLIENT_ID). Note: "//" starts a comment in xcconfig files; these
-// values contain no slashes.
+// This file is the ONLY source of the iOS client id: the app reads GIDClientID from
+// Info.plist at run time and offers Google only when it is real and its reversed form
+// is the registered URL scheme (so a mismatch hides Google instead of crashing the
+// Google SDK). The app still needs --dart-define=GOOGLE_WEB_CLIENT_ID=... (prod.json).
+// Note: "//" starts a comment in xcconfig files; these values contain no slashes.
 GOOGLE_IOS_CLIENT_ID = 000000000000-placeholder.apps.googleusercontent.com
 GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.000000000000-placeholder
 #include? "Google.local.xcconfig"

@@ -90,9 +90,15 @@ class PremiumService extends ChangeNotifier {
   String? _appUserId;
   String? _loggedInAs;
 
-  /// Links purchases to the Supabase user (anonymous or phone). Safe to call
-  /// before [init]: the id is used when RevenueCat is configured.
-  Future<void> identify(String? userId) async {
+  /// Links purchases to the Supabase user (anonymous or signed in). Safe to
+  /// call before [init]: the id is used when RevenueCat is configured.
+  ///
+  /// [syncStore]: the viewer just switched from a guest id to an existing
+  /// account. `Purchases.logIn` does not move a subscription bought under the
+  /// old custom id, so the store receipt is synced to the new id as well
+  /// (silent, unlike Restore purchases; RevenueCat then transfers it and
+  /// sends a TRANSFER webhook).
+  Future<void> identify(String? userId, {bool syncStore = false}) async {
     if (userId == null || userId.isEmpty || userId == _appUserId) return;
     _appUserId = userId;
     if (!_configured || _loggedInAs == userId) return;
@@ -100,8 +106,9 @@ class PremiumService extends ChangeNotifier {
       final r = await Purchases.logIn(userId);
       _loggedInAs = userId;
       _apply(r.customerInfo);
+      if (syncStore && !_isPremium) _apply((await Purchases.syncPurchasesForResult()).customerInfo);
     } catch (e) {
-      debugPrint('RevenueCat logIn failed: ${e.runtimeType}');
+      debugPrint('RevenueCat logIn/sync failed: ${e.runtimeType}');
     }
   }
 

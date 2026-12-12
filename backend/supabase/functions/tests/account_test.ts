@@ -1,0 +1,171 @@
+// delete-account and merge-guest handlers (fake Supabase, fake Apple).
+import { assert, assertEquals } from "./assert.ts";
+import { appleClientSecret, jwtSub } from "../_shared/apple.ts";
+import { b64Decode, b64urlEncode, utf8 } from "../_shared/encoding.ts";
+import { createDeleteAccountHandler } from "../delete-account/handler.ts";
+import { createMergeGuestHandler } from "../merge-guest/handler.ts";
+import { envOf, fakeRest, USERS } from "./fakes.ts";
+
+const NOW = new Date("2026-12-12T10:00:00Z");
+const ACCOUNT = "00000000-0000-0000-0000-00000000000a";
+const GUEST = "00000000-0000-0000-0000-000000000003"; // fakes.ts "jwt-viewer" (anonymous)
+USERS["jwt-account"] = { id: ACCOUNT };
+(USERS as Record<string, unknown>)["jwt-apple"] = {
+  id: ACCOUNT,
+  identities: [{ provider: "apple", provider_id: "apple-sub-1", identity_data: { sub: "apple-sub-1" } }],
+};
+
+const post = (path: string, body: unknown, auth?: string) =>
+  new Request(`https://fn/${path}`, {
+    method: "POST",
+    headers: auth ? { authorization: auth } : {},
+    body: JSON.stringify(body),
+  });
+
+async function p8(): Promise<{ pem: string; publicKey: CryptoKey }> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  const b64 = btoa(String.fromCharCode(...der));
+  // Secrets often arrive with literal "\n" escapes.
+  return { pem: `-----BEGIN PRIVATE KEY-----\\n${b64}\\n-----END PRIVATE KEY-----`, publicKey: pair.publicKey };
+}
+
+const idToken = (sub: string) => `x.${b64urlEncode(utf8.encode(JSON.stringify({ sub })))}.y`;
+
+Deno.test("apple client secret: ES256 JWT that verifies with the key", async () => {
+  const { pem, publicKey } = await p8();
+  const jwt = await appleClientSecret(
+    { teamId: "TEAM", keyId: "KEY", privateKey: pem, clientId: "com.kahani.kahani" },
+    NOW,
+  );
+  const [h, p, s] = jwt.split(".");
+  assertEquals(JSON.parse(new TextDecoder().decode(b64Decode(h))), { alg: "ES256", kid: "KEY" });
+  const claims = JSON.parse(new TextDecoder().decode(b64Decode(p)));
+  assertEquals(claims.iss, "TEAM");
+  assertEquals(claims.sub, "com.kahani.kahani");
+  assertEquals(claims.aud, "https://appleid.apple.com");
+  assertEquals(claims.exp - claims.iat, 300);
+  const ok = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    publicKey,
+    b64Decode(s) as Uint8Array<ArrayBuffer>,
+    utf8.encode(`${h}.${p}`),
+  );
+  assert(ok, "signature verifies");
+  assertEquals(jwtSub(idToken("abc")), "abc");
+});
+
+Deno.test("delete-account: deletes the caller (rows cascade); Google has nothing to revoke", async () => {
+  const { rest, calls } = fakeRest(() => ({}));
+  const handler = createDeleteAccountHandler({ rest, env: envOf({}), now: () => NOW });
+  assertEquals((await handler(post("delete-account", {}))).status, 401);
+  assertEquals((await handler(post("delete-account", {}, "Bearer nope"))).status, 401);
+  const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { deleted: true, apple: "not_apple" });
+  const del = calls.filter((c) => c.method === "DELETE");
+  assertEquals(del.map((c) => c.path), [`/auth/v1/admin/users/${ACCOUNT}`]);
+});
+
+Deno.test("delete-account: Apple code is exchanged and the refresh token revoked before deleting", async () => {
+  const { pem } = await p8();
+  const order: string[] = [];
+  const apple: typeof fetch = (input, init) => {
+    const url = String(input);
+    const form = new URLSearchParams(String(init?.body));
+    order.push(url.replace("https://appleid.apple.com", ""));
+    assertEquals(form.get("client_id"), "com.kahani.kahani");
+    assert((form.get("client_secret") ?? "").split(".").length === 3, "client secret JWT");
+    if (url.endsWith("/auth/token")) {
+      assert(["fresh-code", "c"].includes(form.get("code") ?? ""), "code sent");
+      assertEquals(form.get("grant_type"), "authorization_code");
+      return Promise.resolve(Response.json({ refresh_token: "rt", access_token: "at", id_token: idToken(sub) }));
+    }
+    assertEquals(form.get("token"), "rt");
+    assertEquals(form.get("token_type_hint"), "refresh_token");
+    return Promise.resolve(new Response("", { status: 200 }));
+  };
+  let sub = "apple-sub-1";
+  const { rest, calls } = fakeRest((c) => {
+    if (c.method === "DELETE") order.push("delete user");
+    return {};
+  });
+  const env = envOf({
+    APPLE_TEAM_ID: "T",
+    APPLE_KEY_ID: "K",
+    APPLE_PRIVATE_KEY: pem,
+    APPLE_CLIENT_ID: "com.kahani.kahani",
+  });
+  const handler = createDeleteAccountHandler({ rest, env, fetchFn: apple, now: () => NOW });
+  const j =
+    await (await handler(post("delete-account", { apple_authorization_code: "fresh-code" }, "Bearer jwt-apple")))
+      .json();
+  assertEquals(j, { deleted: true, apple: "revoked" });
+  assertEquals(order, ["/auth/token", "/auth/revoke", "delete user"]);
+
+  // A code from another Apple ID is never used to revoke; the deletion still happens.
+  order.length = 0;
+  sub = "someone-else";
+  const k = await (await handler(post("delete-account", { apple_authorization_code: "c" }, "Bearer jwt-apple"))).json();
+  assertEquals(k, { deleted: true, apple: "wrong_account" });
+  assertEquals(order, ["/auth/token", "delete user"]);
+
+  // Not configured / no code: still deleted (logged).
+  const bare = createDeleteAccountHandler({ rest, env: envOf({}), fetchFn: apple, now: () => NOW });
+  assertEquals(
+    (await (await bare(post("delete-account", { apple_authorization_code: "c" }, "Bearer jwt-apple")))
+      .json())
+      .apple,
+    "not_configured",
+  );
+  assertEquals((await (await handler(post("delete-account", {}, "Bearer jwt-apple"))).json()).apple, "no_code");
+  assertEquals(calls.filter((c) => c.method === "DELETE").length, 4);
+});
+
+Deno.test("merge-guest: moves the guest's ad unlocks and longer Premium to the account", async () => {
+  const later = "2027-01-01T00:00:00Z";
+  const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/ad_unlocks" && c.method === "GET") {
+      return [{ episode_id: "ep-1", source: "ssv", created_at: "2026-12-01T00:00:00Z" }];
+    }
+    if (c.path === "/rest/v1/entitlements" && c.method === "GET") {
+      return c.query.includes(GUEST)
+        ? [{ premium_until: later, source: "revenuecat", product_id: "p", store: "PLAY_STORE", last_event_at: null }]
+        : [];
+    }
+    return [];
+  });
+  const handler = createMergeGuestHandler({ rest, env: envOf({}), now: () => NOW });
+  const res = await handler(post("merge-guest", { guest_token: "jwt-viewer" }, "Bearer jwt-account"));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { moved_unlocks: 1, moved_premium: true });
+  const writes = calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path} ${c.query}`);
+  assertEquals(writes, [
+    "POST /rest/v1/ad_unlocks ?on_conflict=user_id,episode_id",
+    `DELETE /rest/v1/ad_unlocks ?user_id=eq.${GUEST}`,
+    "POST /rest/v1/entitlements ?on_conflict=user_id",
+    `DELETE /rest/v1/entitlements ?user_id=eq.${GUEST}`,
+  ]);
+  const ent = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/entitlements")!.body as Record<
+    string,
+    unknown
+  >;
+  assertEquals(ent.user_id, ACCOUNT);
+  assertEquals(ent.premium_until, later);
+  const unl = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/ad_unlocks")!.body as Record<
+    string,
+    unknown
+  >[];
+  assertEquals(unl[0].user_id, ACCOUNT);
+});
+
+Deno.test("merge-guest: needs both sessions, an anonymous guest and a real account", async () => {
+  const { rest, calls } = fakeRest(() => []);
+  const handler = createMergeGuestHandler({ rest, env: envOf({}), now: () => NOW });
+  assertEquals((await handler(post("merge-guest", { guest_token: "jwt-viewer" }))).status, 401);
+  assertEquals((await handler(post("merge-guest", { guest_token: "jwt-viewer" }, "Bearer jwt-viewer"))).status, 401);
+  assertEquals((await handler(post("merge-guest", { guest_token: "nope" }, "Bearer jwt-account"))).status, 400);
+  assertEquals((await handler(post("merge-guest", { guest_token: "jwt-admin" }, "Bearer jwt-account"))).status, 400);
+  assertEquals((await handler(post("merge-guest", {}, "Bearer jwt-account"))).status, 400);
+  assertEquals(calls.filter((c) => c.method !== "GET").length, 0);
+});

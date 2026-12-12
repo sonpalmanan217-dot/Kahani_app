@@ -489,6 +489,25 @@ class S {
   String get signInToSave => _t('Sign in to save your stories', 'अपनी कहानियाँ सेव करने के लिए साइन इन करें');
   String get signIn => _t('Sign in', 'साइन इन करें');
   String get signOut => _t('Sign out', 'साइन आउट');
+
+  /// Header name when signed in but no name or e-mail is known (Apple
+  /// "Hide My Email" without a shared name).
+  String get yourAccount => _t('Your account', 'आपका अकाउंट');
+
+  // Delete account (App Store 5.1.1(v), Google Play account deletion policy).
+  String get deleteAccount => _t('Delete account', 'अकाउंट डिलीट करें');
+  String get deleteAccountTitle => _t('Delete your account?', 'अपना अकाउंट डिलीट करें?');
+  String get deleteAccountBody => _t(
+    'This permanently deletes your Kahani account and what is saved with it: My List, likes, watch progress and unlocked episodes. '
+        'It does not cancel a Premium subscription: do that in your Play Store or App Store subscriptions. This cannot be undone.',
+    'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
+        'Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे Play Store या App Store की सब्सक्रिप्शन में रद्द करें। यह वापस नहीं हो सकता।',
+  );
+  String get accountDeleted => _t('Your account was deleted', 'आपका अकाउंट डिलीट हो गया');
+  String get deleteAccountFailed => _t(
+    "Couldn't delete your account. Check your internet and try again.",
+    'अकाउंट डिलीट नहीं हो सका। इंटरनेट जाँचें और फिर कोशिश करें।',
+  );
   String get goPremium => _t('Go Premium', 'प्रीमियम लें');
   String get goPremiumSub => _t('No ads · every episode · offline', 'कोई विज्ञापन नहीं · हर एपिसोड · ऑफ़लाइन');
   String get tryFree => _t('Try free', 'फ़्री आज़माएँ');

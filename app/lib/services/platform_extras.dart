@@ -32,4 +32,20 @@ class PlatformExtras {
       debugPrint('excludeFromBackup failed: $e');
     }
   }
+
+  /// The Google Sign-In **iOS** client id from Info.plist (`GIDClientID`,
+  /// set in ios/Flutter/Google.xcconfig), or null when it is still the
+  /// placeholder or when the matching reversed-id URL scheme is not
+  /// registered (the Google SDK would raise an uncatchable exception and
+  /// crash the app). Always null off iOS.
+  static Future<String?> googleIosClientId() async {
+    if (!_isIos) return null;
+    try {
+      final id = await _channel.invokeMethod<String>('googleClientId');
+      return (id == null || id.isEmpty) ? null : id;
+    } catch (e) {
+      debugPrint('googleClientId failed: $e');
+      return null;
+    }
+  }
 }

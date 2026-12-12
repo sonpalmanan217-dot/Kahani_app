@@ -4,6 +4,7 @@ library;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:kahani/app/shell.dart';
 import 'package:kahani/config.dart';
 import 'package:kahani/l10n/strings.dart';
@@ -11,7 +12,10 @@ import 'package:kahani/screens/home/home_screen.dart';
 import 'package:kahani/screens/onboarding/login_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
 import 'package:kahani/services/auth_service.dart';
+import 'package:kahani/services/social_sign_in.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_app.dart';
 
@@ -60,6 +64,22 @@ void main() {
     expect(find.text(AuthService.demoName), findsOneWidget);
     expect(find.text(AuthService.demoEmail), findsOneWidget);
     expect(find.text(s.signInToSave), findsNothing);
+
+    // Delete account (stores require it): confirm sheet, then a guest again.
+    final list = find.descendant(of: find.byType(ProfileScreen), matching: find.byType(Scrollable)).first;
+    await tester.drag(list, const Offset(0, -2000));
+    await advance(tester);
+    await tester.tap(find.text(s.deleteAccount));
+    await advance(tester);
+    expect(find.text(s.deleteAccountTitle), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-delete-account')));
+    await advance(tester);
+    // The session file is deleted with real I/O: let it finish.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await advance(tester, const Duration(milliseconds: 300));
+    expect(auth.isSignedIn, isFalse);
+    expect(find.text(s.accountDeleted), findsOneWidget);
+    expect(find.text(s.deleteAccount), findsNothing);
     expectNoErrors(tester);
     await shutDown(tester);
   });
@@ -126,4 +146,39 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  test('release builds hide Google when it is not set up (debug builds show it to explain)', () async {
+    SharedPreferences.setMockInitialValues({});
+    final auth = AuthService(
+      await SharedPreferences.getInstance(),
+      client: MockClient((req) async => fail('no network')),
+      backend: true,
+      social: _NotSetUp(),
+    );
+    addTearDown(() => LoginScreen.debugShowUnconfigured = kDebugMode);
+    LoginScreen.debugShowUnconfigured = true;
+    expect(LoginScreen.showGoogle(auth), isTrue);
+    LoginScreen.debugShowUnconfigured = false;
+    expect(LoginScreen.showGoogle(auth), isFalse);
+    expect(LoginScreen.showApple(auth), isFalse);
+    expect(LoginScreen.offersSignIn(auth), isFalse, reason: 'Profile then hides "Sign in"');
+  });
+}
+
+/// Backend build whose Google / Apple sheets are not configured.
+class _NotSetUp implements SocialSignIn {
+  @override
+  Future<void> prepare() async {}
+  @override
+  bool get googleReady => false;
+  @override
+  bool get appleReady => false;
+  @override
+  Future<SocialCredential?> google() async => null;
+  @override
+  Future<SocialCredential?> apple() async => null;
+  @override
+  Future<String?> appleAuthorizationCode() async => null;
+  @override
+  Future<void> signOut() async {}
 }

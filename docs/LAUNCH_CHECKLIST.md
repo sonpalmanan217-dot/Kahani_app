@@ -17,7 +17,7 @@ keeps `.env` files out of Git; do not remove it.
 | `REVENUECAT_WEBHOOK_AUTH` | you generate it (step 7.4) | Supabase function secret **and** RevenueCat webhook settings |
 | Android upload keystore + passwords | you generate it (step 10.3) | your computer only (`app/android/key.properties`) |
 | Google **Web** client **secret** | Google Cloud › Credentials (step 1b.4) | Supabase › Auth › Providers › Google only |
-| Apple Sign in **key** (`.p8`) | Apple Developer › Keys (step 1c.4) | your password manager; only needed for Apple's web flow |
+| Apple Sign in **key** (`.p8`) | Apple Developer › Keys (step 1c.4) | Supabase function secret `APPLE_PRIVATE_KEY` (account deletion revokes Apple sign-in) and your password manager |
 
 Public values (fine to put in the app and admin panel): Supabase URL, Supabase **anon**
 key, media domain, AdMob ids, RevenueCat **public SDK** keys, Google OAuth **client ids**
@@ -48,7 +48,7 @@ brew install node supabase/tap/supabase python@3.12 ffmpeg
 4. [ ] Optional, for testing only: paste `backend/supabase/seed.sql` › **Run** (demo stories). Delete demo rows before launch (the commands are at the top of `seed.sql`).
 5. [ ] **Authentication › Sign In / Providers**:
    - [ ] **Allow anonymous sign-ins: ON** (every phone gets a user id for tokens and limits).
-   - [ ] **Allow manual linking: ON** (Google/Apple sign-in upgrades the anonymous user in place, so viewers keep their list, unlocks and Premium).
+   - [ ] **Allow manual linking: ON** (Google/Apple sign-in upgrades the anonymous user in place, so viewers keep their list, unlocks and Premium). If that Google/Apple account already has a Kahani user, the app signs in to that one instead: My List, likes and progress from this phone are merged into it by the app, ad unlocks and Premium of the guest are moved by the `merge-guest` function (step 3), and store purchases follow through RevenueCat (the app syncs them; **Restore purchases** in Premium also works).
    - [ ] **Google: ON** and **Apple: ON** — the values come from steps 1b and 1c below.
    - [ ] **Phone: leave OFF for launch.** Sign-in is Google (Android + iPhone) and Apple (iPhone). Phone OTP needs Indian DLT registration (slow); the code is kept in the app and switched off. Later: turn Phone ON with an SMS provider (MSG91, Twilio, Vonage…) after DLT approval, add `"PHONE_LOGIN": "true"` to `config/prod.json` and release an update.
    - [ ] **Email: ON** (only the admin panel uses e-mail sign-in).
@@ -82,13 +82,13 @@ create **three OAuth clients** in one Google Cloud project. Have your final app 
 5. [ ] **Create credentials › OAuth client ID › iOS**, name `Kahani iOS`, bundle id `com.kahani.kahani` (your final one), App Store ID / Team ID optional. Copy:
    - **Client ID** → `GOOGLE_IOS_CLIENT_ID`;
    - **iOS URL scheme** (the client id reversed, `com.googleusercontent.apps.…`) → `GOOGLE_REVERSED_CLIENT_ID`.
-   Put both in `app/ios/Flutter/Google.xcconfig` (replace the `000000000000-placeholder` values; or put them in an untracked `app/ios/Flutter/Google.local.xcconfig`, which overrides it).
+   Put both in `app/ios/Flutter/Google.xcconfig` (replace the `000000000000-placeholder` values; or put them in an untracked `app/ios/Flutter/Google.local.xcconfig`, which overrides it). This file is the **only** place for the iOS client id: the app reads it from Info.plist at run time. The two values must belong together (the scheme is the id reversed); if one is still a placeholder or they do not match, the iPhone simply does not offer Google (instead of the Google SDK crashing the app).
 6. [ ] Supabase › **Authentication › Sign In / Providers › Google** › Enable:
    - **Client IDs**: `<WEB client id>,<iOS client id>` (comma-separated, **Web first**). Android tokens are issued for the Web client (the app passes it as `serverClientId`), so the Android client id is not needed here.
    - **Client Secret**: the Web client's secret.
    - **Skip nonce checks: OFF** (the app sends a nonce). Only if iPhone Google sign-in fails with "Passed nonce and nonce in id_token should either both exist or not", turn it ON.
    - Save.
-7. [ ] `app/config/prod.json`: `"GOOGLE_WEB_CLIENT_ID": "<WEB client id>"`, `"GOOGLE_IOS_CLIENT_ID": "<iOS client id>"`.
+7. [ ] `app/config/prod.json`: `"GOOGLE_WEB_CLIENT_ID": "<WEB client id>"` (the iOS id is not repeated here; step 5 covers it). Release builds hide the Google button when it is not set up; debug builds show it and explain.
 8. [ ] Test on a real Android phone (`flutter run --dart-define-from-file=config/prod.json`), Profile › Sign in › **Continue with Google**: Profile then shows your name and Gmail address, and Supabase › Authentication › Users shows the same user id as before with a Google identity (not a new user).
 
 ---
@@ -101,12 +101,12 @@ guideline 4.8). The iOS project already has the capability (`app/ios/Runner/Runn
 1. [ ] https://developer.apple.com/account › **Certificates, IDs & Profiles › Identifiers** › your App ID (`com.kahani.kahani` or your final bundle id) › tick **Sign In with Apple** (Enable as a primary App ID) › Save. (Xcode's automatic signing then refreshes the provisioning profile; a **free** Apple ID cannot use this capability — see `docs/IOS_SETUP.md`.)
 2. [ ] Native iPhone sign-in needs nothing else: Apple's ID token audience is the bundle id.
 3. [ ] Optional (only for a future web/Android Apple button): **Identifiers › + › Services IDs**, e.g. `com.kahani.kahani.signin`, enable Sign In with Apple, primary App ID = yours, domain `<PROJECT_REF>.supabase.co`, return URL `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
-4. [ ] Optional (same reason): **Keys › +**, tick Sign In with Apple, configure with your App ID, download the `.p8` once (keep it in your password manager), note the **Key ID** and your **Team ID**. Supabase's Apple provider page has a generator for the client-secret JWT (valid 6 months — set a reminder to renew it).
+4. [ ] **Required** (account deletion must revoke Apple sign-in, guideline 5.1.1(v)): **Keys › +**, tick Sign In with Apple, configure with your App ID, download the `.p8` once (keep it in your password manager), note the **Key ID** and your **Team ID** (Membership details). Put them in `supabase/functions/.env` (step 3): `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID` = your bundle id, `APPLE_PRIVATE_KEY` = the whole `.p8` file. The `delete-account` function signs its own short-lived client secret from it (nothing to renew). Only for the optional web flow: Supabase's Apple provider page has a generator for the 6-month client-secret JWT.
 5. [ ] Supabase › **Authentication › Sign In / Providers › Apple** › Enable:
    - **Client IDs**: `com.kahani.kahani` (your bundle id; add the Services ID after a comma if you made one).
    - **Secret Key (for OAuth)**: the JWT from step 4, or leave empty for native-only.
    - Save.
-6. [ ] Test on a real iPhone: Profile › Sign in › **Continue with Apple** (button shown first, above Google). Apple shares the name and e-mail only on the **first** sign-in; the app stores the name on the account. "Hide My Email" users show as "Signed in with Apple".
+6. [ ] Test on a real iPhone: Profile › Sign in › **Continue with Apple** (button shown first, above Google). Apple shares the name and e-mail only on the **first** sign-in; the app stores the name on the account. "Hide My Email" users without a shared name show as "Your account · Signed in with Apple".
 
 ---
 
@@ -163,12 +163,13 @@ open -e supabase/functions/.env                  # fill it in (see below), save
    - `REVENUECAT_WEBHOOK_AUTH` = `Bearer ` + a new random secret (`openssl rand -base64 32`)
    - `ADMOB_AD_UNIT_IDS` = your **rewarded** ad unit numbers (step 6.3); leave for now and come back
    - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=false`
-2. [ ] Upload the secrets and deploy all five functions:
+   - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID`, `APPLE_PRIVATE_KEY` from step 1c.4 (account deletion)
+2. [ ] Upload the secrets and deploy all seven functions:
    ```sh
    supabase secrets set --env-file supabase/functions/.env
    supabase functions deploy
    ```
-3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`.
+3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account` (Profile › Delete account), `merge-guest` (moves a guest's ad unlocks / Premium when someone signs in to an account they already had).
 4. [ ] Whenever you change a value in `.env`, run `supabase secrets set --env-file supabase/functions/.env` again.
 
 ---
@@ -267,13 +268,12 @@ python3 package_incoming.py --once    # "no queued job" = working
 
 ## 9. Build the app with real settings
 
-1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` and `GOOGLE_IOS_CLIENT_ID` (step 1b), `SHARE_BASE_URL`, `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
+1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
    ```json
    "GOOGLE_WEB_CLIENT_ID": "1234567890-abc.apps.googleusercontent.com",
-   "GOOGLE_IOS_CLIENT_ID": "1234567890-def.apps.googleusercontent.com",
    "PHONE_LOGIN": "false",
    ```
-2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there.
+2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there. Then try **Profile › Delete account** with a throw-away account: you are a guest again and the user is gone from Supabase › Authentication › Users.
 
 ---
 
@@ -293,6 +293,7 @@ python3 package_incoming.py --once    # "no queued job" = working
    ```
    Upload `app/build/app/outputs/bundle/release/app-release.aab`. Keep `build/debug-info` for crash symbols.
 5. [ ] Store listing, screenshots (`screenshots/`), **Data safety** (ads, purchases, device id, optional account sign-in: name + e-mail address from Google), **Ads: yes**, content rating, target audience (not for children), privacy policy URL.
+   **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.app/delete-account`, that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
    Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
 6. [ ] **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
 7. [ ] Optional App Links for `https://yourdomain.com/k482`: host `/.well-known/assetlinks.json` and un-comment the App Link block in `AndroidManifest.xml`.
@@ -310,7 +311,7 @@ python3 package_incoming.py --once    # "no queued job" = working
    flutter build ipa --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
-5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Also add an in-app **account deletion** path before review if you have not (guideline 5.1.1(v)): e.g. a "Delete account" mail link to `SUPPORT_EMAIL` handled within 7 days, or a Supabase function.
+5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Account deletion (guideline 5.1.1(v)) is in the app: **Profile › Delete account** (shown when signed in) deletes the account and its data through the `delete-account` function, and for Sign in with Apple users asks Apple once more and revokes the app's Apple tokens (needs the step 1c.4 key in the function secrets). Mention it in the review note: "Account deletion: Profile › Delete account (after signing in)".
 6. [ ] TestFlight with a few real users first.
 7. [ ] Optional universal links: Associated Domains `applinks:yourdomain.com` + host `apple-app-site-association`.
 
@@ -362,7 +363,8 @@ Store fees on subscriptions: Google and Apple keep 15 % (first $1M a year with t
 | Video does not start, Worker returns 403 `bad_signature` | the two `MEDIA_TOKEN_SECRET` values differ |
 | Rewarded ad never unlocks | `ADMOB_AD_UNIT_IDS`, SSV URL on **both** rewarded units, `admob-ssv` logs (`ignored: ad_unit` = wrong id) |
 | Premium bought but not active | RevenueCat › webhook deliveries; app user id must be the Supabase user id |
-| Google sign-in: "isn't set up yet" | `GOOGLE_WEB_CLIENT_ID` (and on iPhone `GOOGLE_IOS_CLIENT_ID`) missing from `prod.json` |
+| Google button missing (release) or "isn't set up yet" (debug) | `GOOGLE_WEB_CLIENT_ID` missing from `prod.json`; on iPhone also `Google.xcconfig` still has placeholders, or `GOOGLE_IOS_CLIENT_ID` and `GOOGLE_REVERSED_CLIENT_ID` do not belong to the same client (step 1b.5) |
+| Delete account: "Couldn't delete your account" | `delete-account` deployed? Its logs; `Apple authorization not revoked (not_configured)` = Apple secrets from step 1c.4 missing (the account is still deleted) |
 | Google sign-in fails only for Play Store installs | the Play App Signing SHA-1 has no Android OAuth client (step 1b.4) |
 | Google/Apple sign-in fails after the sheet closes | Supabase › Logs › Auth: `Unacceptable audience` = client id missing from the provider's **Client IDs**; `nonce` errors = step 1b.6 |
 | Admin upload stuck on "packaging" | `journalctl -u kahani-packager -f` on the server; stuck jobs are re-queued automatically after 1 hour |

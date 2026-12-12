@@ -5,7 +5,6 @@
   "MEDIA_BASE_URL": "",
   "FUNCTIONS_URL": "",
   "GOOGLE_WEB_CLIENT_ID": "",
-  "GOOGLE_IOS_CLIENT_ID": "",
   "PHONE_LOGIN": "false",
   "OTP_LENGTH": "6",
   "PREMIUM_ENABLED": "true",

@@ -39,8 +39,11 @@ class SignInButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final (Color fill, Color fg, Color? border) = switch (brand) {
-      SignInBrand.apple => dark ? (Colors.white, Colors.black, null) : (Colors.black, Colors.white, null),
+    final (Color fill, Color fg, Color border) = switch (brand) {
+      // Apple: no visible outline, but the same 1 dp border width as Google
+      // so both buttons are always exactly the same size (guideline 4.8).
+      SignInBrand.apple =>
+        dark ? (Colors.white, Colors.black, Colors.white) : (Colors.black, Colors.white, Colors.black),
       SignInBrand.google =>
         dark
             ? (_googleDarkFill, _googleDarkText, _googleDarkBorder)
@@ -72,17 +75,20 @@ class SignInButton extends StatelessWidget {
             decoration: BoxDecoration(
               color: fill,
               borderRadius: BorderRadius.circular(KRadius.md),
-              border: border == null ? null : Border.all(color: border),
+              border: Border.all(color: border),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 logo,
                 const SizedBox(width: 12),
+                // Brand rules want the whole label: at large text sizes on a
+                // narrow phone it wraps to a second line instead of "Goo…".
                 Flexible(
                   child: Text(
                     label,
-                    maxLines: 1,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
                     style: KText.bodyStrong.copyWith(fontSize: 16, height: 22 / 16, color: fg),
                   ),

@@ -59,9 +59,11 @@ The Simulator is not affected.
 - Without a backend (demo build) both buttons simulate a signed-in "Demo viewer", so
   the flow works on the Simulator with no setup.
 - Real Google sign-in: put your iOS OAuth client values in `app/ios/Flutter/Google.xcconfig`
-  (`GOOGLE_IOS_CLIENT_ID`, `GOOGLE_REVERSED_CLIENT_ID`) and run with
-  `--dart-define=GOOGLE_WEB_CLIENT_ID=… --dart-define=GOOGLE_IOS_CLIENT_ID=…`
-  (or `--dart-define-from-file=config/prod.json`).
+  (`GOOGLE_IOS_CLIENT_ID`, `GOOGLE_REVERSED_CLIENT_ID`; the only place for the iOS id, the app
+  reads it from Info.plist) and run with `--dart-define=GOOGLE_WEB_CLIENT_ID=…`
+  (or `--dart-define-from-file=config/prod.json`). While either value is a placeholder, or the
+  two do not match, the iPhone does not offer Google (the Google SDK would otherwise crash on a
+  missing URL scheme).
 - Real Apple sign-in: enable Sign In with Apple on the App ID (paid team) — see
   `docs/LAUNCH_CHECKLIST.md` steps 1b and 1c.
 
