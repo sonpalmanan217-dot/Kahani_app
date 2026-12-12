@@ -24,6 +24,7 @@ import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
 import '../series/episode_row.dart';
 import 'next_up_overlay.dart';
+import 'video_chrome.dart';
 
 /// Share button green (Player.dc.html #25a35a) and liked-heart red.
 const _shareGreen = KAccent.shareGreen;
@@ -223,6 +224,24 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
 
   void _close() => Navigator.of(context).maybePop();
 
+  /// Series title tapped: back to the series page if the player was opened
+  /// from it, otherwise replace the player with that series page.
+  void _openSeries(String seriesId) {
+    final nav = Navigator.of(context, rootNavigator: true);
+    var first = true;
+    var seriesBelow = false;
+    // Pops exactly the player and peeks at the route underneath.
+    nav.popUntil((r) {
+      if (first) {
+        first = false;
+        return false;
+      }
+      seriesBelow = r.settings.name == Routes.series && r.settings.arguments == seriesId;
+      return true;
+    });
+    if (!seriesBelow) unawaited(nav.pushNamed(Routes.series, arguments: seriesId));
+  }
+
   // ---------------------------------------------------------------- build
 
   @override
@@ -257,6 +276,7 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
             active: i == _index && !_covered && !_backgrounded,
             heroTag: ep.id == widget.episodeId ? HeroTags.episode(ep.id) : null,
             onClose: _close,
+            onSeries: () => _openSeries(ep.seriesId),
             onPlayNext: () => _goTo(i + 1),
             onEpisodes: _showEpisodes,
             onUnlock: () async {
@@ -272,9 +292,14 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
       child: Scaffold(
         backgroundColor: Colors.black,
         resizeToAvoidBottomInset: false,
-        body: DefaultTextStyle.merge(
-          style: const TextStyle(color: Colors.white),
-          child: body,
+        // The player is always black: token-driven widgets (badges, buttons)
+        // use the video palette whatever the app theme is.
+        body: Theme(
+          data: Theme.of(context).copyWith(extensions: const [KahaniColors.video]),
+          child: DefaultTextStyle.merge(
+            style: const TextStyle(color: Colors.white),
+            child: body,
+          ),
         ),
       ),
     );
@@ -295,6 +320,7 @@ class _EpisodePage extends StatefulWidget {
     required this.active,
     required this.heroTag,
     required this.onClose,
+    required this.onSeries,
     required this.onPlayNext,
     required this.onEpisodes,
     required this.onUnlock,
@@ -313,6 +339,7 @@ class _EpisodePage extends StatefulWidget {
   final bool current;
   final Object? heroTag;
   final VoidCallback onClose;
+  final VoidCallback onSeries;
   final VoidCallback onPlayNext;
   final VoidCallback onEpisodes;
   final VoidCallback onUnlock;
@@ -345,6 +372,10 @@ class _EpisodePageState extends State<_EpisodePage> {
 
   /// Center play/pause icon flash after a tap.
   int _flash = 0;
+
+  /// Last seen buffering / initialized state, to rebuild only on changes.
+  bool _buffering = false;
+  bool _initialized = false;
   final List<_Burst> _bursts = [];
   int _burstId = 0;
 
@@ -496,6 +527,12 @@ class _EpisodePageState extends State<_EpisodePage> {
       setState(() => _error = true);
       return;
     }
+    if (v.isBuffering != _buffering || v.isInitialized != _initialized) {
+      setState(() {
+        _buffering = v.isBuffering;
+        _initialized = v.isInitialized;
+      });
+    }
     if (!v.isInitialized) return;
     if (v.position > Duration.zero) _lastPos = v.position;
     if (!_armed) {
@@ -595,6 +632,9 @@ class _EpisodePageState extends State<_EpisodePage> {
     final c = _ours ? _c : null;
     final ready = c != null && c.value.isInitialized;
     final series = widget.series;
+    // Loading or buffering: an indeterminate sweep on the scrub bar (and a
+    // soft pulse in the middle if it lasts), so slow phones never look frozen.
+    final waiting = widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
 
     Widget poster = KImage(ep.poster, seed: ep.id, placeholderColor: Colors.black);
     if (widget.heroTag != null) poster = Hero(tag: widget.heroTag!, child: poster);
@@ -613,20 +653,20 @@ class _EpisodePageState extends State<_EpisodePage> {
         ),
       ),
       if (widget.locked) const Positioned.fill(child: ColoredBox(color: Color(0x99000000))),
-      // Flat scrims from the design (top 130 @ .35, bottom 300 @ .55).
+      // Soft gradient scrims (no hard edge across the video).
       const Positioned(
         left: 0,
         right: 0,
         top: 0,
-        height: 130,
+        height: 140,
         child: IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0x59000000), Color(0x59000000), Color(0x00000000)],
-                stops: [0, 0.75, 1],
+                colors: [Color(0x73000000), Color(0x26000000), Color(0x00000000)],
+                stops: [0, 0.6, 1],
               ),
             ),
           ),
@@ -636,18 +676,9 @@ class _EpisodePageState extends State<_EpisodePage> {
         left: 0,
         right: 0,
         bottom: 0,
-        height: 300,
+        height: 340,
         child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x00000000), Color(0x8C000000), Color(0x8C000000)],
-                stops: [0, 0.15, 1],
-              ),
-            ),
-          ),
+          child: DecoratedBox(decoration: BoxDecoration(gradient: videoBottomScrim)),
         ),
       ),
       // Gesture surface: tap = play/pause, double tap = like, hold = 2x.
@@ -684,6 +715,14 @@ class _EpisodePageState extends State<_EpisodePage> {
           ),
         ),
       ),
+      Positioned.fill(
+        child: IgnorePointer(
+          child: Align(
+            alignment: const Alignment(0, -0.12),
+            child: _LoadingPulse(waiting: waiting && !_userPaused),
+          ),
+        ),
+      ),
       for (final b in _bursts)
         _HeartBurst(key: ValueKey(b.id), at: b.at, onDone: () => setState(() => _bursts.remove(b))),
       if (_fast)
@@ -707,6 +746,7 @@ class _EpisodePageState extends State<_EpisodePage> {
           episodeLine: s.episodeOf(ep.episodeNumber, widget.total),
           closeLabel: s.closePlayer,
           onClose: widget.onClose,
+          onSeries: widget.onSeries,
         ),
       ),
       // Right rail.
@@ -750,6 +790,7 @@ class _EpisodePageState extends State<_EpisodePage> {
           controller: ready ? c : null,
           fallbackDuration: ep.duration,
           onSeek: _seek,
+          loading: waiting,
           positionText: (pos, dur) => s.positionOf(formatDuration(pos), formatDuration(dur)),
           hint: widget.next == null ? '' : s.swipeUpFor(widget.next!.episodeNumber),
         ),
@@ -818,12 +859,16 @@ class _TopBar extends StatelessWidget {
     required this.episodeLine,
     required this.closeLabel,
     required this.onClose,
+    required this.onSeries,
   });
 
   final String seriesTitle;
   final String episodeLine;
   final String closeLabel;
   final VoidCallback onClose;
+
+  /// Series title tapped: open the series page.
+  final VoidCallback onSeries;
 
   @override
   Widget build(BuildContext context) {
@@ -835,30 +880,50 @@ class _TopBar extends StatelessWidget {
           child: const _RoundIcon(icon: Icons.keyboard_arrow_down_rounded, size: 48, iconSize: 30),
         ),
         const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                seriesTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+        Flexible(
+          child: Pressable(
+            onTap: onSeries,
+            scale: .98,
+            semanticLabel: seriesTitle,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: KSize.tapTarget),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          seriesTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          episodeLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.caption.copyWith(
+                            fontSize: 12,
+                            color: const Color(0xD9FFFFFF),
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xB3FFFFFF)),
+                ],
               ),
-              Text(
-                episodeLine,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: KText.caption.copyWith(
-                  fontSize: 12,
-                  color: const Color(0xD9FFFFFF),
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
+        // Keeps the tappable title off the right edge (room for the rail).
+        const SizedBox(width: KSpace.s8),
       ],
     );
   }
@@ -929,7 +994,7 @@ class _Rail extends StatelessWidget {
             color: liked ? _heartRed : Colors.white,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: railGap),
         _RailButton(
           label: saved ? s.saved : s.save,
           onTap: () async {
@@ -942,14 +1007,14 @@ class _Rail extends StatelessWidget {
             color: Colors.white,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: railGap),
         _RailButton(
           label: s.share,
           bg: _shareGreen,
           onTap: () => AppNav.showShareSheet(context, episode.id),
           child: const Icon(Icons.ios_share_rounded, size: 24, color: Colors.white),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: railGap),
         _RailButton(
           label: s.episodes,
           onTap: onEpisodes,
@@ -983,7 +1048,7 @@ class _RailButton extends StatelessWidget {
             Container(
               width: 48,
               height: 48,
-              decoration: BoxDecoration(color: bg ?? const Color(0x73000000), shape: BoxShape.circle),
+              decoration: bg == null ? railCircle : BoxDecoration(color: bg, shape: BoxShape.circle),
               alignment: Alignment.center,
               child: child,
             ),
@@ -997,7 +1062,7 @@ class _RailButton extends StatelessWidget {
                 fontSize: 12,
                 color: Colors.white,
                 fontWeight: FontWeight.w600,
-                shadows: const [Shadow(color: Color(0x80000000), blurRadius: 4)],
+                shadows: railLabelShadows,
               ),
             ),
           ],
@@ -1164,6 +1229,69 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The play circle, faded and softly pulsing, while a slow load or buffer
+/// lasts more than 600 ms (a Timer, so fast loads never flash it).
+class _LoadingPulse extends StatefulWidget {
+  const _LoadingPulse({required this.waiting});
+  final bool waiting;
+
+  @override
+  State<_LoadingPulse> createState() => _LoadingPulseState();
+}
+
+class _LoadingPulseState extends State<_LoadingPulse> with SingleTickerProviderStateMixin {
+  static const _delay = Duration(milliseconds: 600);
+  late final AnimationController _pulse = AnimationController(vsync: this, duration: KMotion.slow);
+  late final Animation<double> _opacity = Tween<double>(begin: 0.35, end: 0.7).animate(_pulse);
+  Timer? _timer;
+  bool _show = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_LoadingPulse old) {
+    super.didUpdateWidget(old);
+    if (old.waiting != widget.waiting) _sync();
+  }
+
+  void _sync() {
+    _timer?.cancel();
+    if (widget.waiting) {
+      _timer = Timer(_delay, () {
+        if (!mounted) return;
+        setState(() => _show = true);
+        if (!context.reduceMotion) _pulse.repeat(reverse: true);
+      });
+    } else {
+      _pulse.stop();
+      if (_show) setState(() => _show = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const icon = _RoundIcon(icon: Icons.play_arrow_rounded, size: 72, iconSize: 40, bg: Color(0x66000000));
+    return AnimatedOpacity(
+      opacity: _show ? 1 : 0,
+      duration: KMotion.base,
+      child: context.reduceMotion
+          ? const Opacity(opacity: 0.6, child: icon)
+          : FadeTransition(opacity: _opacity, child: icon),
     );
   }
 }
@@ -1367,9 +1495,13 @@ class _ScrubBar extends StatefulWidget {
     required this.onSeek,
     required this.positionText,
     required this.hint,
+    this.loading = false,
   });
 
   final VideoPlayerController? controller;
+
+  /// Loading / buffering: indeterminate sweep, no thumb.
+  final bool loading;
   final Duration fallbackDuration;
   final Future<void> Function(double fraction) onSeek;
   final String Function(Duration pos, Duration dur) positionText;
@@ -1382,6 +1514,10 @@ class _ScrubBar extends StatefulWidget {
 class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_onTick);
   final _fraction = ValueNotifier<double>(0);
+
+  /// Indeterminate sweep phase 0..1 (one pass every 1.2 s) while loading.
+  final _sweep = ValueNotifier<double>(0);
+  static const _sweepPeriod = 1200;
   double? _drag;
 
   // Last plugin update, for interpolation.
@@ -1402,6 +1538,35 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
   void didUpdateWidget(_ScrubBar old) {
     super.didUpdateWidget(old);
     if (!identical(old.controller, widget.controller)) _bind(old.controller, widget.controller);
+    if (old.loading != widget.loading) _syncTicker();
+  }
+
+  /// Reduce motion, cached in didChangeDependencies (initState can't read it).
+  bool _reduce = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = context.reduceMotion;
+    if (reduce != _reduce) {
+      _reduce = reduce;
+      _syncTicker();
+    }
+  }
+
+  bool get _sweeping => widget.loading && !_reduce;
+
+  /// Runs the ticker while playing (smooth fill) or loading (sweep).
+  void _syncTicker() {
+    final playing = widget.controller?.value.isPlaying ?? false;
+    final run = playing || _sweeping;
+    if (run && !_ticker.isActive) {
+      _ticker.start();
+      _now = Duration.zero;
+      _baseAt = Duration.zero;
+    } else if (!run && _ticker.isActive) {
+      _ticker.stop();
+    }
   }
 
   void _bind(VideoPlayerController? old, VideoPlayerController? c) {
@@ -1415,24 +1580,22 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
     if (c == null) {
       _fraction.value = 0;
       _second.value = 0;
-      if (_ticker.isActive) _ticker.stop();
+      _syncTicker();
       return;
     }
     final v = c.value;
     _basePos = v.position;
     _baseAt = _now;
-    if (v.isPlaying && !_ticker.isActive) {
-      _ticker.start();
-      _now = Duration.zero;
-      _baseAt = Duration.zero;
-    } else if (!v.isPlaying && _ticker.isActive) {
-      _ticker.stop();
-    }
+    _syncTicker();
     _update(v.position);
   }
 
   void _onTick(Duration elapsed) {
     _now = elapsed;
+    if (widget.loading) {
+      _sweep.value = (elapsed.inMilliseconds % _sweepPeriod) / _sweepPeriod;
+      return;
+    }
     final c = widget.controller;
     if (c == null) return;
     final v = c.value;
@@ -1458,6 +1621,7 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
     widget.controller?.removeListener(_onValue);
     _ticker.dispose();
     _fraction.dispose();
+    _sweep.dispose();
     _second.dispose();
     super.dispose();
   }
@@ -1508,9 +1672,12 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
                 child: CustomPaint(
                   painter: _BarPainter(
                     fraction: _fraction,
+                    sweep: _sweep,
                     color: saffron,
-                    thumb: enabled,
+                    thumb: enabled && !widget.loading,
                     thumbRadius: dragging ? 9 : 7,
+                    loading: widget.loading,
+                    reduceMotion: context.reduceMotion,
                   ),
                 ),
               ),
@@ -1553,13 +1720,25 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
 }
 
 class _BarPainter extends CustomPainter {
-  _BarPainter({required this.fraction, required this.color, required this.thumb, required this.thumbRadius})
-    : super(repaint: fraction);
+  _BarPainter({
+    required this.fraction,
+    required this.sweep,
+    required this.color,
+    required this.thumb,
+    required this.thumbRadius,
+    required this.loading,
+    required this.reduceMotion,
+  }) : super(repaint: Listenable.merge([fraction, sweep]));
 
   final ValueNotifier<double> fraction;
+  final ValueNotifier<double> sweep;
   final Color color;
   final bool thumb;
   final double thumbRadius;
+  final bool loading;
+  final bool reduceMotion;
+
+  static const _sweepWidth = 80.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1573,12 +1752,35 @@ class _BarPainter extends CustomPainter {
         Paint()..color = color,
       );
     }
+    if (loading) {
+      final paint = Paint()..color = color.withValues(alpha: .8);
+      if (reduceMotion) {
+        // Static hint instead of motion.
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromLTWH(0, y - 2, size.width * 0.4, 4), const Radius.circular(2)),
+          paint,
+        );
+      } else {
+        final left = -_sweepWidth + (size.width + _sweepWidth) * sweep.value;
+        final l = math.max(0.0, left);
+        final r = math.min(size.width, left + _sweepWidth);
+        if (r > l) {
+          canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(l, y - 2, r, y + 2), const Radius.circular(2)), paint);
+        }
+      }
+    }
     if (thumb) canvas.drawCircle(Offset(x, y), thumbRadius, Paint()..color = Colors.white);
   }
 
   @override
   bool shouldRepaint(_BarPainter old) =>
-      old.color != color || old.thumb != thumb || old.thumbRadius != thumbRadius || old.fraction != fraction;
+      old.color != color ||
+      old.thumb != thumb ||
+      old.thumbRadius != thumbRadius ||
+      old.fraction != fraction ||
+      old.sweep != sweep ||
+      old.loading != loading ||
+      old.reduceMotion != reduceMotion;
 }
 
 // ==================================================================== sheet + misc

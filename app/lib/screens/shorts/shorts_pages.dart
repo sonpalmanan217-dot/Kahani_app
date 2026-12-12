@@ -1,11 +1,11 @@
 part of 'shorts_screen.dart';
 
 /// Design colours that are not tokens: the share button uses WhatsApp green,
-/// rail circles are 40 % black, the CTA keeps the light-theme saffron with
-/// white text (exact design values on every theme).
-const _railBg = Color(0x66000000);
+/// the CTA keeps the light-theme saffron with white text (exact design values
+/// on every theme). Rail circles and scrims are shared with the Player
+/// (`video_chrome.dart`).
+const _pauseBg = Color(0x66000000);
 const _shareGreen = KAccent.shareGreen;
-const _scrim = Color(0x8C000000);
 
 // ---------------------------------------------------------------- clip page
 
@@ -180,20 +180,22 @@ class _ClipPageState extends State<_ClipPage> {
                   child: Container(
                     width: 72,
                     height: 72,
-                    decoration: const BoxDecoration(color: _railBg, shape: BoxShape.circle),
+                    decoration: const BoxDecoration(color: _pauseBg, shape: BoxShape.circle),
                     child: const Icon(Icons.play_arrow_rounded, size: 44, color: Colors.white),
                   ),
                 ),
               ),
             ),
 
-            // Bottom scrim (design: 330 px from the screen bottom incl. 72 tab bar).
+            // Soft bottom scrim behind the text block and CTA (same ramp as the Player).
             const Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height: 258,
-              child: IgnorePointer(child: ColoredBox(color: _scrim)),
+              height: 320,
+              child: IgnorePointer(
+                child: DecoratedBox(decoration: BoxDecoration(gradient: videoBottomScrim)),
+              ),
             ),
 
             for (final b in _bursts)
@@ -238,7 +240,7 @@ class _ClipPageState extends State<_ClipPage> {
                     pop: liked,
                     onTap: () => unawaited(_toggleLike()),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: railGap),
                   _RailButton(
                     icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
                     label: saved ? s.saved : s.save,
@@ -246,7 +248,7 @@ class _ClipPageState extends State<_ClipPage> {
                     pop: saved,
                     onTap: () => unawaited(_toggleSave(s)),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: railGap),
                   _RailButton(
                     icon: Icons.ios_share_rounded,
                     background: _shareGreen,
@@ -263,7 +265,11 @@ class _ClipPageState extends State<_ClipPage> {
               left: KSpace.gutter,
               right: 76,
               bottom: 78,
-              child: IgnorePointer(
+              // Tap the series line / title to open the series.
+              child: Pressable(
+                onTap: series == null ? null : () => unawaited(AppNav.openSeries(context, short.seriesId)),
+                scale: .98,
+                semanticLabel: series?.titleFor(s.lang),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
@@ -388,7 +394,7 @@ class _RailButton extends StatelessWidget {
     required this.semanticLabel,
     required this.onTap,
     this.iconColor = Colors.white,
-    this.background = _railBg,
+    this.background,
     this.pop = false,
   });
 
@@ -397,7 +403,9 @@ class _RailButton extends StatelessWidget {
   final String semanticLabel;
   final VoidCallback onTap;
   final Color iconColor;
-  final Color background;
+
+  /// Fill colour; null = the shared translucent rail circle.
+  final Color? background;
   final bool pop;
 
   @override
@@ -413,7 +421,7 @@ class _RailButton extends StatelessWidget {
             Container(
               width: 48,
               height: 48,
-              decoration: BoxDecoration(color: background, shape: BoxShape.circle),
+              decoration: background == null ? railCircle : BoxDecoration(color: background, shape: BoxShape.circle),
               alignment: Alignment.center,
               child: _Pop(
                 on: pop,
@@ -436,6 +444,7 @@ class _RailButton extends StatelessWidget {
                 fontSize: 12,
                 height: 16 / 12,
                 fontWeight: FontWeight.w600,
+                shadows: railLabelShadows,
               ),
             ),
           ],

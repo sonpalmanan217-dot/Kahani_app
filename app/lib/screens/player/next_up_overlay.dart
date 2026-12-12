@@ -10,8 +10,6 @@ import '../../models/models.dart';
 import '../../services/ad_service.dart';
 import '../../state/rules.dart';
 
-/// "EPISODE 9 COMPLETE" label colour (NextUp.dc.html #f5c451).
-const _completeGold = KAccent.goldOnBlack;
 const _statusGreen = KAccent.shareGreen;
 
 /// Episode-end overlay (screen 08), shown by PlayerScreen on top of the
@@ -53,6 +51,10 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
   late final AnimationController _ring = AnimationController(vsync: this, duration: KMotion.autoplay);
   late final AnimationController _enter = AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
   bool _cancelled = false;
+
+  /// When Cancel switched the outline button to "Back to series"; taps in the
+  /// next 400 ms are ignored so a double tap on Cancel never leaves the story.
+  DateTime? _cancelledAt;
   NativeAd? _ad;
   bool _adLoaded = false;
 
@@ -103,7 +105,14 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
 
   void _cancel() {
     _ring.stop();
+    _cancelledAt = DateTime.now();
     setState(() => _cancelled = true);
+  }
+
+  void _backToSeries() {
+    final at = _cancelledAt;
+    if (at != null && DateTime.now().difference(at) < const Duration(milliseconds: 400)) return;
+    widget.onClose();
   }
 
   void _share() {
@@ -130,133 +139,152 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
 
     final showAd = _ad != null && _adLoaded;
     final bottomPad = math.max(media.padding.bottom, 16.0) + 8;
-    final content = SingleChildScrollView(
+    // Close stays top-left; everything else sits at the bottom, in thumb
+    // reach, and still scrolls when text is scaled up.
+    final content = CustomScrollView(
       physics: const ClampingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(20, media.padding.top + 12, 20, bottomPad + (showAd ? 132 : 0)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Pressable(
-              onTap: widget.onClose,
-              semanticLabel: s.close,
-              child: Container(
-                width: KSize.tapTarget,
-                height: KSize.tapTarget,
-                decoration: const BoxDecoration(color: Color(0x1FFFFFFF), shape: BoxShape.circle),
-                child: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
-              ),
-            ),
-          ),
-          const SizedBox(height: 40),
-          Text(
-            s.episodeComplete(widget.finished.episodeNumber),
-            style: KText.caption.copyWith(color: _completeGold, fontWeight: FontWeight.w600, letterSpacing: 0.8),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            next == null ? s.allCaughtUp : (cliff.isNotEmpty ? cliff : widget.finished.titleFor(lang)),
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            next == null ? s.newEpisodeTomorrow : s.findOutNext,
-            style: KText.body.copyWith(fontSize: 14, color: const Color(0xD9FFFFFF)),
-          ),
-          const SizedBox(height: 20),
-          if (next != null) ...[
-            _Rise(
-              animation: _enter,
-              reduce: reduce,
-              child: _NextCard(next: next, ring: _ring, counting: _counting, onTap: _playNext),
-            ),
-            const SizedBox(height: 20),
-          ],
-          Row(
-            children: [
-              Expanded(
-                flex: 10,
-                child: _OutlineButton(
-                  label: _counting ? s.cancel : s.backToSeries,
-                  onTap: _counting ? _cancel : widget.onClose,
-                ),
-              ),
-              if (next != null) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 14,
+      slivers: [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          // Padding inside the filler (a SliverPadding's trailing inset would
+          // end up below the fold).
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, media.padding.top + 12, 20, bottomPad + (showAd ? 132 : 0)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
                   child: Pressable(
-                    onTap: _playNext,
-                    semanticLabel: s.playNow,
+                    onTap: widget.onClose,
+                    semanticLabel: s.close,
                     child: Container(
-                      height: KSize.buttonHeight,
-                      decoration: BoxDecoration(
-                        color: KahaniColors.light.primary,
-                        borderRadius: BorderRadius.circular(KRadius.md),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              s.playNow,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: KText.bodyStrong.copyWith(color: Colors.white),
-                            ),
-                          ),
-                        ],
-                      ),
+                      width: KSize.tapTarget,
+                      height: KSize.tapTarget,
+                      decoration: const BoxDecoration(color: Color(0x1FFFFFFF), shape: BoxShape.circle),
+                      child: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
                     ),
                   ),
                 ),
+                const SizedBox(height: 24),
+                const Spacer(),
+                Text(
+                  s.episodeComplete(widget.finished.episodeNumber),
+                  style: KText.caption.copyWith(
+                    color: KahaniColors.video.primary,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  next == null ? s.allCaughtUp : (cliff.isNotEmpty ? cliff : widget.finished.titleFor(lang)),
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  next == null ? s.newEpisodeTomorrow : s.findOutNext,
+                  style: KText.body.copyWith(fontSize: 14, color: const Color(0xD9FFFFFF)),
+                ),
+                const SizedBox(height: 20),
+                if (next != null) ...[
+                  _Rise(
+                    animation: _enter,
+                    reduce: reduce,
+                    child: _NextCard(next: next, ring: _ring, counting: _counting, onTap: _playNext),
+                  ),
+                  const SizedBox(height: 20),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 10,
+                      child: _OutlineButton(
+                        label: _counting ? s.cancel : s.backToSeries,
+                        onTap: _counting ? _cancel : _backToSeries,
+                      ),
+                    ),
+                    if (next != null) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 14,
+                        child: Pressable(
+                          onTap: _playNext,
+                          semanticLabel: s.playNow,
+                          child: Container(
+                            height: KSize.buttonHeight,
+                            decoration: BoxDecoration(
+                              color: KahaniColors.light.primary,
+                              borderRadius: BorderRadius.circular(KRadius.md),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    s.playNow,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: KText.bodyStrong.copyWith(color: Colors.white),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (widget.onShare != null) ...[
+                  const SizedBox(height: 20),
+                  _StatusPrompt(title: s.lovedItStatus, subtitle: s.statusTargets, onTap: _share),
+                ],
               ],
-            ],
+            ),
           ),
-          if (widget.onShare != null) ...[
-            const SizedBox(height: 20),
-            _StatusPrompt(title: s.lovedItStatus, subtitle: s.statusTargets, onTap: _share),
-          ],
-        ],
-      ),
+        ),
+      ],
     );
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const ColoredBox(color: Colors.black),
-        // Blurred still of the finished episode behind a 72% black veil.
-        RepaintBoundary(
-          child: ImageFiltered(
-            imageFilter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-            child: Transform.scale(
-              scale: 1.1,
-              child: KImage(widget.finished.poster, seed: widget.finished.id, cacheWidth: 360),
+    return Theme(
+      data: Theme.of(context).copyWith(extensions: const [KahaniColors.video]),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: Colors.black),
+          // Blurred still of the finished episode behind a 72% black veil.
+          RepaintBoundary(
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+              child: Transform.scale(
+                scale: 1.1,
+                child: KImage(widget.finished.poster, seed: widget.finished.id, cacheWidth: 360),
+              ),
             ),
           ),
-        ),
-        const ColoredBox(color: Color(0xB8000000)),
-        DefaultTextStyle.merge(
-          style: const TextStyle(color: Colors.white),
-          child: content,
-        ),
-        if (showAd)
-          Positioned(
-            left: 20,
-            right: 20,
-            bottom: bottomPad,
-            child: FadeTransition(
-              opacity: _enter,
-              child: _SponsoredCard(ad: _ad!, label: s.sponsored),
-            ),
+          const ColoredBox(color: Color(0xB8000000)),
+          DefaultTextStyle.merge(
+            style: const TextStyle(color: Colors.white),
+            child: content,
           ),
-      ],
+          if (showAd)
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: bottomPad,
+              child: FadeTransition(
+                opacity: _enter,
+                child: _SponsoredCard(ad: _ad!, label: s.sponsored),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -354,7 +382,7 @@ class _NextCard extends StatelessWidget {
                                 final sec = left.clamp(1, KMotion.autoplay.inSeconds);
                                 return Row(
                                   children: [
-                                    _Ring(value: ring.value, label: '$sec'),
+                                    _Ring(value: ring.value),
                                     const SizedBox(width: 8),
                                     Flexible(
                                       child: Text(
@@ -381,23 +409,18 @@ class _NextCard extends StatelessWidget {
   }
 }
 
-/// 30 px countdown ring: saffron arc filling over 3 s on a faint track.
+/// 22 px countdown ring: saffron arc filling over 3 s on a faint track.
+/// No number inside: "Playing in N sec" beside it already says it.
 class _Ring extends StatelessWidget {
-  const _Ring({required this.value, required this.label});
+  const _Ring({required this.value});
   final double value;
-  final String label;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 30,
-      height: 30,
-      child: CustomPaint(
-        painter: _RingPainter(value, KahaniColors.video.primary),
-        child: Center(
-          child: Text(label, style: KText.label.copyWith(fontSize: 12, color: Colors.white, letterSpacing: 0)),
-        ),
-      ),
+      width: 22,
+      height: 22,
+      child: CustomPaint(painter: _RingPainter(value, KahaniColors.video.primary)),
     );
   }
 }
@@ -455,11 +478,15 @@ class _OutlineButton extends StatelessWidget {
           border: Border.all(color: const Color(0x66FFFFFF), width: 1.5),
         ),
         alignment: Alignment.center,
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: KText.bodyStrong.copyWith(color: Colors.white),
+        child: AnimatedSwitcher(
+          duration: KMotion.base,
+          child: Text(
+            label,
+            key: ValueKey(label),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: KText.bodyStrong.copyWith(color: Colors.white),
+          ),
         ),
       ),
     );

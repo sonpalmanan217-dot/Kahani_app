@@ -2,7 +2,7 @@
 //
 // Status preview card (rendered to a PNG when "Poster" is picked), editable
 // caption with the episode link, 15s clip / Poster choice, and targets:
-// WhatsApp Status, Instagram Story, WhatsApp chat, Copy link.
+// WhatsApp Status, Instagram Story, WhatsApp chat, Copy link, More.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -277,24 +277,27 @@ class _ShareSheetState extends State<ShareSheet> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          if (hasClip)
+                      // Only a real choice is shown: with no clip the poster
+                      // is used and the caption gets the space.
+                      if (hasClip) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
                             _MediaChip(
                               label: s.clip15s,
                               selected: _media == ShareMedia.clip,
                               onTap: () => setState(() => _media = ShareMedia.clip),
                             ),
-                          _MediaChip(
-                            label: s.poster,
-                            selected: _media == ShareMedia.poster || !hasClip,
-                            onTap: () => setState(() => _media = ShareMedia.poster),
-                          ),
-                        ],
-                      ),
+                            _MediaChip(
+                              label: s.poster,
+                              selected: _media == ShareMedia.poster,
+                              onTap: () => setState(() => _media = ShareMedia.poster),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -314,7 +317,7 @@ class _ShareSheetState extends State<ShareSheet> {
                   icon: const CustomPaint(size: Size.square(24), painter: _DashedRingPainter(Colors.white)),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               Expanded(
                 child: _Target(
                   label: s.instagramStory,
@@ -324,7 +327,7 @@ class _ShareSheetState extends State<ShareSheet> {
                   icon: const CustomPaint(size: Size.square(22), painter: _InstagramPainter(Colors.white)),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               Expanded(
                 child: _Target(
                   label: s.whatsappChat,
@@ -334,7 +337,7 @@ class _ShareSheetState extends State<ShareSheet> {
                   icon: const Icon(Icons.chat_bubble_outline_rounded, size: 22, color: KAccent.shareGreen),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               Expanded(
                 child: _Target(
                   label: _copied ? s.linkCopied : s.copyLink,
@@ -351,6 +354,17 @@ class _ShareSheetState extends State<ShareSheet> {
                       color: _copied ? c.primary : c.ink,
                     ),
                   ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              // Any other app (Telegram, SMS, Facebook…) via the system sheet.
+              Expanded(
+                child: _Target(
+                  label: s.more,
+                  background: c.surface,
+                  busy: _busy == ShareTarget.system,
+                  onTap: () => _share(ep, ShareTarget.system),
+                  icon: Icon(Icons.more_horiz_rounded, size: 24, color: c.ink),
                 ),
               ),
             ],
@@ -468,21 +482,24 @@ class _PreviewCard extends StatelessWidget {
                   right: 8,
                   bottom: 10,
                   child: Container(
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                     decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          cta,
-                          maxLines: 2,
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
-                          style: base.copyWith(
-                            fontSize: 9,
-                            height: 12 / 9,
-                            fontWeight: FontWeight.w700,
-                            color: _saffron,
+                        // One line, scaled down to fit (sharp at the 1080 px export).
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            cta,
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            style: base.copyWith(
+                              fontSize: 9,
+                              height: 12 / 9,
+                              fontWeight: FontWeight.w700,
+                              color: _saffron,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 1),
@@ -493,11 +510,19 @@ class _PreviewCard extends StatelessWidget {
                           style: base.copyWith(fontSize: 11, height: 14 / 11, fontWeight: FontWeight.w700, color: _ink),
                         ),
                         const SizedBox(height: 1),
-                        Text(
-                          link,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: base.copyWith(fontSize: 8, height: 11 / 8, fontWeight: FontWeight.w400, color: _muted),
+                        // The full link, never cut: viewers of the Status image type it.
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            link,
+                            maxLines: 1,
+                            style: base.copyWith(
+                              fontSize: 8,
+                              height: 11 / 8,
+                              fontWeight: FontWeight.w400,
+                              color: _muted,
+                            ),
+                          ),
                         ),
                       ],
                     ),
