@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../design/gallery.dart';
 import '../design/widgets/widgets.dart';
 import '../screens/player/ad_break_screen.dart';
 import '../screens/player/next_up_overlay.dart';
@@ -166,6 +167,8 @@ class _QaLauncherState extends State<_QaLauncher> {
         unawaited(AppNav.openPlayer(ctx, q['id'] ?? '$_series-09'));
         await Future<void>.delayed(const Duration(milliseconds: 900));
         if (ctx.mounted) unawaited(AppNav.showShareSheet(ctx, q['id'] ?? '$_series-09'));
+      case 'gallery':
+        unawaited(nav.pushReplacement(MaterialPageRoute<void>(builder: (_) => const DesignGallery())));
       default:
         shellTab(AppTab.home);
     }

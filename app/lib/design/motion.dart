@@ -38,6 +38,46 @@ class KMotion {
 
   /// Like heart peak scale.
   static const likeScale = 1.35;
+
+  // ------------------------------------------------------------- Jump Cut
+
+  /// Toggles, chip fills, icon swaps, and every reduce-motion fade.
+  static const micro = Duration(milliseconds: 160);
+
+  /// Poster → first video frame ([PosterVideoStack]).
+  static const videoFade = Duration(milliseconds: 180);
+
+  /// Cards rising, numeral rolls, hero landings.
+  static const reveal = Duration(milliseconds: 360);
+
+  /// Card → full screen ("Turn the Page").
+  static const expand = Duration(milliseconds: 380);
+
+  /// One digit roll in [OdometerText].
+  static const odometer = Duration(milliseconds: 300);
+
+  /// Seal Break, streak, crowning (one-shot celebrations).
+  static const celebrate = Duration(milliseconds: 900);
+
+  /// Delay between staggered items ([StaggerIn]); at most [staggerMaxItems]
+  /// items are staggered and the whole run stays under 600 ms.
+  static const staggerStep = Duration(milliseconds: 40);
+  static const staggerMaxItems = 8;
+
+  /// One Ken Burns cycle (then it holds).
+  static const kenBurns = Duration(seconds: 12);
+
+  /// Entrances: cubic-bezier(.05,.7,.1,1).
+  static const emphasized = Cubic(0.05, 0.7, 0.1, 1);
+
+  /// Card → full screen, tab pill slide: cubic-bezier(.2,.8,.2,1).
+  static const expandCurve = Cubic(0.2, 0.8, 0.2, 1);
+
+  /// Drag-release spring (Shorts first-visit nudge).
+  static const dragSpring = SpringDescription(mass: 1, stiffness: 380, damping: 26);
+
+  /// Press scale for cards ≥ 120 dp (small controls keep [pressScale]).
+  static const cardPressScale = 0.97;
 }
 
 /// Hero tags shared by thumbnails and the player (thumbnail → player zoom).

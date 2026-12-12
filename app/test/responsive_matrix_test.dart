@@ -661,6 +661,10 @@ Future<void> _loadRealFonts() async {
     }
     await loader.load();
   }
+  // Rozha One (display face: one weight).
+  await (FontLoader(
+    'RozhaOne',
+  )..addFont(Future.value(ByteData.sublistView(File('assets/fonts/RozhaOne-Regular.ttf').readAsBytesSync())))).load();
   final flutterRoot = Platform.environment['FLUTTER_ROOT'];
   if (flutterRoot != null) {
     final icons = File('$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');

@@ -11,6 +11,7 @@ import 'app/routes.dart';
 import 'app/shell.dart';
 import 'config.dart';
 import 'data/content_repository.dart';
+import 'design/perf.dart';
 import 'design/theme.dart';
 import 'l10n/strings.dart';
 import 'services/ad_service.dart';
@@ -34,6 +35,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
   final prefs = await UserPrefs.open();
+  unawaited(KPerf.init());
   runApp(
     KahaniApp(
       prefs: prefs,
@@ -285,8 +287,8 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
             debugShowCheckedModeBanner: false,
             scrollBehavior: const KahaniScrollBehavior(),
             navigatorKey: AppNav.navigatorKey,
-            theme: KahaniTheme.light(),
-            darkTheme: KahaniTheme.dark(),
+            theme: KahaniTheme.lightCached,
+            darkTheme: KahaniTheme.darkCached,
             themeMode: mode,
             // Framework strings stay English; app copy comes from StringsScope (en/hi).
             locale: const Locale('en'),

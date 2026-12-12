@@ -29,10 +29,10 @@ design; dark theme comes free from tokens. Read the spec `BUILD_SPEC.md` rules.
   play / progress / active / links; gold `c.gold` only for Premium; genre as a
   word, never a colour; players/shorts/ads/end screens pure `Colors.black`
   (use `KahaniColors.video` there for saffron etc.).
-- **Motion:** use `Pressable` for every tap target (scale .94 + haptic), `KMotion.*`
-  durations/curves, `showKSheet` for sheets, `Shimmer`+`Skeleton` for loading
-  (never spinners), `KImage`/`Thumb` (200 ms fade-in). If `context.reduceMotion`
-  → fades only. Hero tags: `HeroTags.episode(id)`, `HeroTags.series(id)`.
+- **Motion:** use `Pressable` for every tap target (scale .94 + haptic via `KHaptics`), `KMotion.*`
+  durations/curves, `showKSheet` for sheets, `Shimmer`+`Skeleton` for loading and `EmberSweep`
+  for in-progress actions (never spinners), `KImage`/`Thumb` (200 ms fade-in). If `context.reduceMotion`
+  → fades only. Hero tags: `HeroTags.episode(id)`, `HeroTags.series(id)`. See §0a (Jump Cut).
 - **Layout:** no overflow at textScale 1.6 (the app's cap) and with Hindi: `Flexible`/`Expanded`
   + `maxLines` + `TextOverflow.ellipsis`. Respect safe areas. Tablets/foldables:
   wrap page content in `KContentWidth` (600 dp, centred); sheets cap at 640 dp.
@@ -43,6 +43,155 @@ design; dark theme comes free from tokens. Read the spec `BUILD_SPEC.md` rules.
 - **Navigation:** only through `AppNav` (`lib/app/routes.dart`). Popping your own
   route with `Navigator.of(context).pop(result)` is fine.
 - `flutter analyze` must be clean for your files.
+
+## 0a. Design system v4 — "Jump Cut", light edition (Dec 2026)
+
+Spec: `REDESIGN_SPEC.md` + the owner's amendments (light default). Everything below is exported by
+`design/widgets/widgets.dart` (which now also exports `theme.dart`, `perf.dart`, `haptics.dart`).
+Live reference of every block: QA build, `?screen=gallery` (`&theme=dark`) → `lib/design/gallery.dart`.
+
+**Theme.** New installs default to **light** (warm paper); a saved choice is kept; the dark-mode
+row stays in Profile. Use `KahaniTheme.lightCached` / `darkCached` (built once).
+**Stages:** only video contexts are always dark: Player, Shorts, NextUp, AdBreak and sheets over
+video (Unlock sheet, `showKSheet(dark: true)`). Wrap them in `KStage(child:)`. Splash, Onboarding,
+Series, FromInsta, Premium **follow the theme** (art-led hero fading into paper: `KScrim.fadeTo(c.bg)`).
+Players/shorts/ads stay `Colors.black` under their chrome.
+
+### Tokens (`design/tokens.dart`)
+- `KahaniColors` (light | dark): `bg` #FFFBF6 | #0B0A09, `surface` #F5EFE7 | #171513,
+  **`surfaceRaised`** #FFFFFF | #211E1B, `border` #E8DFD3 | #2E2A26, `ink` #17130F | #F6F1EA,
+  `inkMuted` #6B635B | #A8A098, `primary` #A84A0A | #F08A3C (text-safe saffron), `onPrimary` white | #1B1712,
+  `primarySoft` #FFEBDA | #3A2414, **`ember`** #F07A22 | #FF9A3D (GRAPHICS ONLY, never text),
+  **`veil`** 72 % black, `gold` #F5C451 | #E8B93F (Premium only, never text on paper),
+  **`goldText`** #8A6100 | #E8B93F (gold TEXT), `goldSoft`, `goldBorder`, `onGold`, `scrim`, `danger`,
+  `toggleOff`, `cardShadow` (= `KShadows.soft` on light, empty on dark), getter `isLight`.
+- `KAccent`: `saffronText` #A84A0A, new `goldText`, `emberOnVideo` #FF9A3D, `railDisc` (35 % black),
+  `stageBlack` #0B0A09, `onPlay` #1B1712 (label on the play gradient). `shareGreen`, `heartRed`,
+  `goldOnBlack`, `ctaOnVideo` unchanged.
+- `KGradients.play` (saffron → marigold, 115°; dark label) — ONE gradient play per screen, lower half;
+  `KGradients.gold` (Premium CTA on paper).
+- `KShadows.soft` (search, pills, plan/settings cards), `.play`, `.gold`, `.art(tint, depth)`
+  (art-tinted, `0 22 34 -20`). Static cards only, light only, never on animating rows.
+- `KScrim.fadeTo(bg)` (poster → page), `KScrim.nextUpTint`.
+- `KFonts.display = 'RozhaOne'`, `KFonts.displayWeight = w400` (never bold Rozha).
+- `KText` new: `numeral` 64/60, `numeralCard` 44/42, `marquee` 30/36, `cliff` 26/32, `section` 26/32
+  (all Rozha); `countdown` 17/20 tabular, `kicker` 13/18 +1.6 (UPPERCASE text), `kickerSmall` 12/16 +1.2
+  (over video), `rail` 12/16, `button` 16/22, `badge` 13/18, `captionSoft` 14/20 italic, `tab` 13/18.
+  `KText.forText(style, text)` → taller lines when the text has Devanagari; `KText.hasDevanagari(text)`.
+- `KSpace.s10/s12`, `KRadius.poster` 16 / `sheet` 28 (lg 20, xl 24 for paper cards), `KSize.ctaHeight` 56,
+  `tabBar` 64 (grows with text), `railButton` 48, `rowThumbW/H` 64×96.
+- **Rozha rules:** only ≥ 26 sp, never in list rows/chips/buttons/over playing video, maxLines ≤ 2
+  (cliff 4), text scale clamped to 1.15 → use `KDisplayText`. Rozha ships Latin + Devanagari, so
+  Hindi titles render in Rozha's own Devanagari (fallback Noto Sans Devanagari).
+- **Paper rules:** text ≥ 13 px on paper, AA pairs only, gold text = `goldText`.
+
+### Motion, haptics, perf
+- `KMotion` new: `micro` 160, `videoFade` 180, `reveal` 360, `expand` 380, `odometer` 300, `celebrate` 900,
+  `staggerStep` 40 / `staggerMaxItems` 8, `kenBurns` 12 s, `emphasized`, `expandCurve`, `dragSpring`,
+  `cardPressScale` 0.97.
+- `KHaptics.selection/light/medium/heavy` — the only haptics (80 ms throttle, `enabled` flag). Grammar
+  in `haptics.dart`. `Pressable` uses it (`onLongPressHaptic` = medium on long press).
+- `KPerf.lowEnd` (low-RAM Android; set by `KPerf.init()` in main.dart, also sizes the image cache),
+  `KPerf.ambient(context)` (Ken Burns / drift / sheen allowed), `KPerf.particles(n)`.
+- No Timers in widgets: delays run on the widget's ticker. Nothing loops in a settled screen
+  (`EmberSweep` and `Shimmer` only while loading).
+
+### New widgets (signatures)
+```dart
+KStage({required Widget child})
+KGrain({double intensity = 1, bool onDark = false})          // static film grain overlay (paper only)
+KDisplayText(String text, {required TextStyle style, int maxLines = 2, TextAlign? textAlign, String? semanticsLabel, double maxScale = 1.15})
+KStar({double size = 10, Color? color})                      // painted ✦
+KStarLine(List<String> parts, {required TextStyle style, int maxLines = 1, Color? starColor, TextAlign? textAlign})
+KEmber.glow(Color ember, {double alpha = .55}) → RadialGradient
+KEmberGlow({required double size, double opacity = 1, Color? color})
+EmberProgress({double value = 0, ValueListenable<double>? listenable, double height = 3, Color? trackColor,
+  Color? fillColor, bool head = true, bool buffering = false, double radius = 2, bool onVideo = false})
+EmberSweep({double height = 2, Color? color})                // replaces every spinner
+EmberDot({double size = 8, int pulses = 3, Color? color})    // footprint 2×size (glow)
+OdometerText(String text, {required TextStyle style, String? semanticsLabel, Duration duration = KMotion.odometer, TextAlign? textAlign})
+int partNumberOf(Episode ep)
+PartNumeral({required int number, PartNumeralSize size = card, int? rollFrom, Duration rollDelay = zero,
+  Color color = Colors.white, Color? kickerColor, Color? barColor, bool shadow = false})   // enum PartNumeralSize { card, hero }
+VeilReveal({required Widget child, required bool locked, bool showLock = true, double lockSize = 28,
+  int shakeTick = 0, bool premium = false, bool lockDisc = false})
+AnimatedLockGlyph({required bool open, double size = 28, Color color = Colors.white, double? progress})
+ShakeX({required Widget child, required Object? trigger, double amplitude = 6})
+PopIn({required Widget child, bool visible = true, Duration duration = 260ms, Duration delay = zero, Alignment alignment = center})
+StaggerIn({required int index, required Widget child, String? onceKey, double rise = 16, Duration duration = KMotion.reveal, Duration step = KMotion.staggerStep})
+KenBurns({required Widget child, double scale = 1.05, Duration duration = KMotion.kenBurns}); KenBurns.reset(GlobalKey<KenBurnsState>)
+Sheen({required Widget child, required BorderRadius borderRadius, Duration firstDelay = 1 s, Duration every = 5 s, int maxRuns = 3})
+KBurst.show(context, {required Offset globalPosition, required BurstKind kind})      // enum BurstKind { hearts, embers, gold }
+CountdownRing({required Animation<double> progress, double size = 40, double stroke = 3, Widget? child, Color? color})
+CountdownBorder({required Animation<double> progress, required double radius, required Widget child, double stroke = 3, Color? color})
+PosterVideoStack({required String poster, required Widget? video, required bool showVideo, int? posterCacheWidth, BoxFit fit = cover, Alignment alignment = center})
+PosterBlur({required String source, Color tint = KScrim.nextUpTint})                // the ONLY blur
+enum SpineState { watched, current, open, ad, premium, upcoming }; enum SpineLine { none, done, todo, batch }
+SpineNode(SpineState state, {double? size, bool? onDark})
+SpineGutter({required SpineState node, SpineLine above = none, SpineLine below = none, double width = 32, double nodeAlignY = 0})
+ThreadStop({required String label, required SpineState state})
+StoryThread({required List<ThreadStop> stops, bool animate = true, bool onDark = true, String? semanticsLabel})   // onDark: false on paper
+TicketBorder({double radius = 10, double notch = 5, BorderSide side = none})        // OutlinedBorder
+CodeTicket(String code, {bool matched = false, bool onDark = false, CodeTicketSize size = small})   // small 24 dp, medium 32 dp
+StreakFlame({double size = 20, bool lit = true, int flickerTrigger = 0})
+KSegmented({required List<String> labels, required int index, required ValueChanged<int> onChanged, double height = 48, bool onDark = false})
+KRefresh({required Future<void> Function() onRefresh, required Widget child})
+KahaniLogoFill({required double height, required Animation<double> fill})
+KPlayButton({required VoidCallback? onTap, required String semanticLabel, double size = 64, bool glow = false, bool shadow = true})
+ResumeCard({required String image, required String eyebrow, required String title, required String meta,
+  required double progress, required VoidCallback? onTap, required String playLabel, VoidCallback? onPlay, Object? heroTag, String? semanticLabel})
+KArtTint.cached(source) / KArtTint.resolve(source) → Future<Color?>
+ArtShadow({required String source, required Widget child, BorderRadius borderRadius = 20, double depth = 1})
+KImage.cacheWidthFor(BuildContext, double logicalWidth) → int   // DPR capped at 2; use for EVERY KImage/Thumb/precache
+```
+
+### Changed shared widgets (same APIs, new look)
+- `KButton`: pill shape; new variants `outline`, `video` (ctaOnVideo + white), `play` (THE gradient
+  CTA); `gold` is a gold gradient + glow on paper; height ≥ 56 → `KText.button`; `busy` = label pulse
+  + ember sweep.
+- `KBadge`: 13/18 text, 8 dp corners (`compact: true` = old 11/14 for tight spots over video).
+- `KChip`: 14/20, 16 dp padding, 180 ms fill crossfade. `StreakBadge(label, onTap, count)`: white
+  pill + soft shadow, ember flame, rolling `count`. `PremiumPill`: gold + glow + one sheen.
+- `SectionHeader(title, actionLabel, onAction, padding, gap, caption)`: Rozha 26/32 title
+  (22/28 under 340 dp), optional italic `caption` (shown only when it fits), "See all" 14/20.
+  `slopAbove(gap)` now uses the 32 dp title line (`SectionHeader.titleLine`).
+- `Thumb`: ember progress bar; new `locked`, `lockPremium`, `lockSize` (veil + lock, wipes on
+  unlock; semantics add `s.lockedLabel`) and `artShadow` (paper only). `ProgressLine` is legacy.
+- `KImage.defaultPlaceholder` warm charcoal #1E1B18. `Shimmer` warm (#EFE7DC / #1E1B18);
+  `Skeleton.card(width, height)` (20 dp corners).
+- `KBottomSheet`/`showKSheet`: 28 dp corners, 36×4 handle, paper on light / `surface` on dark;
+  `dark: true` → content wrapped in `KStage`; inputs on a surface sheet use `surfaceRaised`.
+- `KTabBar`: 64 dp + safe area, ONE sliding 56×32 `primarySoft` pill (280 ms), filled saffron active
+  icon (pop), 13/18 labels (ink active), re-tap bounce, black on Shorts. `KTabItem.dot` → `EmberDot`
+  (My List: a saved series has a part out today). `KToggle`: 200 ms overshoot knob.
+- `KEmptyState(..., illustration: Widget?)`: custom illustration slot; title in Rozha.
+- `SignInButton`: look unchanged (brand rules); busy adds an ember sweep along its bottom edge.
+- `AppShell`: static `KGrain` over the paper tabs (not Shorts, not dark).
+
+### Amendments to the contracts below
+- Ground rules: "players/shorts/ads/end screens pure black" stays; **stages are always dark via
+  `KStage`** (video contexts only, see above); everything else follows the theme (light default).
+- Loading: **`Shimmer` + `Skeleton` for content, `EmberSweep` for in-progress actions; never spinners.**
+- Every progress bar is `EmberProgress`. Every poster under video is `PosterVideoStack`.
+- Unlock sheet: earned → `access.unlockWithAd`, in-sheet Seal Break + `SemanticsService.announce(s.unlockedPartsToast(n))`,
+  pop(true) (no toast).
+- NextUpOverlay: new optional `streakDay` (int?) param.
+- VideoBackdrop: now takes `source` and uses `PosterBlur`.
+- Prices: real prices always come from the store (RevenueCat). In demo mode (no store) show
+  `AppConfig.demoPrices` (`monthly` ₹199, `yearly` ₹999, `yearlyPerMonth` ₹83, `savePercent` 58,
+  `trialDays` 7) with `s.perMonth / perYear / perMonthApprox / bestValueSave / trialThenYearly`.
+- New strings (strings.dart, "redesign v4" block): `partWord, threadOnInstagram, threadNow,
+  part1OnInstagram, watchedOnInstagramKicker(n), watchedOnInstagram, partsAlreadyHere(from,to),
+  readyToPlay, gettingReady, nextPartReady(n), swipeUpShort, oneAdUnlocks(n), appOnlyFromHere,
+  partsUnlocked(n), unlockPartN(n), lockedLabel, streakDayN(n), streakMilestone(n), daysToFlame(left,goal),
+  sharedToast, copied, remindMe, wherePaused, newTonight, freshPartsEvening, genreForYou(genre),
+  rightWhereReelEnded, gettingStories, trialThenYearly(days), perMonthApprox(price), premiumParts`.
+  `s.fromInstagramRow` now reads "Part 2s from Instagram".
+- Home order (light edition): compact Today's Pick hero (~250 dp) → `ResumeCard` "Continue watching"
+  (only when something is in progress) → "Part 2s from Instagram" (giant "2" + `CodeTicket`) →
+  New tonight → genre rows.
+- Horizontal shelves with `artShadow`/`ArtShadow` cards: give the list `clipBehavior: Clip.none` (or
+  bottom padding) and top-align the cards, or the shadow is clipped.
 
 ## 1. Providers (all from `main.dart`)
 

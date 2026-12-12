@@ -1,11 +1,14 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../haptics.dart';
 import '../motion.dart';
 import '../tokens.dart';
 
-/// Anything tappable: scales to 94% while pressed, springs back in 120 ms,
-/// and gives a selection tick (a light impact with [strongHaptic]). Use instead of InkWell (no ripples).
+/// Anything tappable: scales to 94% while pressed (pass
+/// `scale: KMotion.cardPressScale` (0.97) for cards ≥ 120 dp), springs back in
+/// 120 ms, and gives a selection tick (a light impact with [strongHaptic];
+/// a medium one on long press). Haptics go through [KHaptics]. Use instead
+/// of InkWell (no ripples).
 class Pressable extends StatefulWidget {
   const Pressable({
     super.key,
@@ -19,6 +22,7 @@ class Pressable extends StatefulWidget {
     this.semanticLabel,
     this.button = true,
     this.behavior = HitTestBehavior.opaque,
+    this.onLongPressHaptic = true,
   });
 
   final Widget child;
@@ -34,6 +38,9 @@ class Pressable extends StatefulWidget {
   final String? semanticLabel;
   final bool button;
   final HitTestBehavior behavior;
+
+  /// Medium haptic when [onLongPress] fires (peek).
+  final bool onLongPressHaptic;
 
   @override
   State<Pressable> createState() => _PressableState();
@@ -67,7 +74,7 @@ class _PressableState extends State<Pressable> {
           ? null
           : () {
               if (widget.haptic) {
-                widget.strongHaptic ? HapticFeedback.lightImpact() : HapticFeedback.selectionClick();
+                widget.strongHaptic ? KHaptics.light() : KHaptics.selection();
               }
               widget.onTap!();
             },
@@ -75,7 +82,7 @@ class _PressableState extends State<Pressable> {
           ? null
           : () {
               _set(false);
-              HapticFeedback.mediumImpact();
+              if (widget.onLongPressHaptic) KHaptics.medium();
               widget.onLongPress!();
             },
       onDoubleTap: widget.onDoubleTap,

@@ -5,11 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../motion.dart';
 import '../tokens.dart';
 import 'content_width.dart';
+import 'k_stage.dart';
 
 /// Shows a bottom sheet that slides up with a small overshoot (320 ms),
-/// 24 px top corners, a drag handle, and safe-area padding.
+/// 28 px top corners, a drag handle, and safe-area padding.
 ///
-/// [dark] = black sheet (over the player / NextUp); otherwise theme bg.
+/// [dark] = a dark-stage sheet (over the player / NextUp / Shorts): the
+/// content gets the dark theme ([KStage]); otherwise it follows the theme.
 /// Returns what the sheet pops with.
 Future<T?> showKSheet<T>(
   BuildContext context, {
@@ -110,9 +112,20 @@ class _KBottomSheetState extends State<KBottomSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.dark && context.colors.isLight) {
+      // Re-enter with the dark palette so `context.colors` below is dark.
+      return KStage(child: Builder(builder: _sheet));
+    }
+    return _sheet(context);
+  }
+
+  Widget _sheet(BuildContext context) {
     final c = context.colors;
-    final bg = widget.dark ? const Color(0xFF111113) : c.bg;
-    final handle = widget.dark ? const Color(0x4DFFFFFF) : c.border;
+    // Paper sheets on light; the raised warm-black surface on dark (and on
+    // every dark stage).
+    final onSurface = !c.isLight;
+    final bg = onSurface ? c.surface : c.bg;
+    final handle = c.border;
     final media = MediaQuery.of(context);
     // Content budget: 92% of the room above the keyboard, never under the
     // status bar. Same as before while the keyboard is down.
@@ -141,7 +154,7 @@ class _KBottomSheetState extends State<KBottomSheet> {
             constraints: const BoxConstraints(maxWidth: KContentWidth.sheetMaxWidth),
             child: Material(
               color: bg,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.xl)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(KRadius.sheet)),
               clipBehavior: Clip.antiAlias,
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: maxHeight),
@@ -155,15 +168,15 @@ class _KBottomSheetState extends State<KBottomSheet> {
                         Center(
                           child: Container(
                             margin: const EdgeInsets.only(top: 10, bottom: 6),
-                            width: 40,
+                            width: 36,
                             height: 4,
                             decoration: BoxDecoration(color: handle, borderRadius: BorderRadius.circular(2)),
                           ),
                         ),
                       Flexible(
                         child: DefaultTextStyle.merge(
-                          style: TextStyle(color: widget.dark ? Colors.white : c.ink),
-                          child: widget.child,
+                          style: TextStyle(color: c.ink),
+                          child: onSurface ? _RaisedInputs(child: widget.child) : widget.child,
                         ),
                       ),
                     ],
@@ -174,6 +187,22 @@ class _KBottomSheetState extends State<KBottomSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Inputs on a surface-coloured sheet use the raised fill so they show.
+class _RaisedInputs extends StatelessWidget {
+  const _RaisedInputs({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final c = context.colors;
+    return Theme(
+      data: theme.copyWith(inputDecorationTheme: theme.inputDecorationTheme.copyWith(fillColor: c.surfaceRaised)),
+      child: child,
     );
   }
 }

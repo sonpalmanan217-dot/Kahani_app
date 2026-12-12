@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens.dart';
+import 'display_text.dart';
 import 'k_button.dart';
 
 /// Shared empty / error state (My List tabs, empty catalog, offline):
-/// a 72 px primary-tinted circle with an icon, an optional title, a short
+/// a 72 px primary-tinted circle with an icon (or a custom [illustration]),
+/// an optional Rozha title, a short
 /// message, an optional compact button and an optional secondary button. Sits a little above centre and scrolls
 /// if large text makes it taller than the space.
 ///
@@ -29,9 +31,13 @@ class KEmptyState extends StatelessWidget {
     this.secondaryLabel,
     this.onSecondary,
     this.padding = const EdgeInsets.symmetric(horizontal: KSpace.gutter, vertical: KSpace.s6),
+    this.illustration,
   });
 
   final IconData icon;
+
+  /// Replaces the icon disc (e.g. three fanned posters). Keep it ≤ 140 high.
+  final Widget? illustration;
   final String message;
   final String? title;
   final String? actionLabel;
@@ -52,19 +58,21 @@ class KEmptyState extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.12), shape: BoxShape.circle),
-            alignment: Alignment.center,
-            child: Icon(icon, size: 32, color: c.primary),
-          ),
+          illustration ??
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(color: c.primarySoft, shape: BoxShape.circle),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 32, color: c.primary),
+              ),
           const SizedBox(height: KSpace.s4),
           if (title != null) ...[
-            Text(
+            KDisplayText(
               title!,
+              maxLines: 2,
               textAlign: TextAlign.center,
-              style: KText.heading.copyWith(color: c.ink),
+              style: KText.section.copyWith(color: c.ink),
             ),
             const SizedBox(height: 6),
           ],

@@ -60,7 +60,7 @@ class UserPrefs extends ChangeNotifier {
     _interests = _p.getStringList(_kInterests) ?? const [];
     _autoplay = _p.getBool(_kAutoplay) ?? true;
     _reminder = _p.getBool(_kReminder) ?? false;
-    _themeMode = ThemeMode.values.firstWhere((m) => m.name == _p.getString(_kTheme), orElse: () => ThemeMode.system);
+    _themeMode = ThemeMode.values.firstWhere((m) => m.name == _p.getString(_kTheme), orElse: () => ThemeMode.light);
     _myList = (_p.getStringList(_kMyList) ?? const []).toSet();
     _likes = (_p.getStringList(_kLikes) ?? const []).toSet();
     _history = _decodeHistory(_p.getString(_kHistory));
