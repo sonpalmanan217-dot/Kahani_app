@@ -39,6 +39,10 @@ class _SeriesScreenState extends State<SeriesScreen> {
   ModalRoute<dynamic>? _route;
   bool _downloadRunning = false;
 
+  /// Watched episodes before the one to continue start folded away, so the
+  /// next episode sits right under the "Episodes" heading.
+  bool _showEarlier = false;
+
   @override
   void initState() {
     super.initState();
@@ -144,12 +148,15 @@ class _SeriesScreenState extends State<SeriesScreen> {
     final prefs = context.read<UserPrefs>();
     final series = catalog.seriesById(widget.seriesId);
 
+    final cta = series == null ? null : _Cta.of(catalog, prefs, series);
+
     Widget body;
     if (series == null) {
       body = catalog.isReady ? _NotFound(message: s.seriesNotFound) : const _SeriesSkeleton();
     } else {
-      body = _buildContent(context, s, c, catalog, access, prefs, series);
+      body = _buildContent(context, s, c, catalog, access, prefs, series, cta!);
     }
+    final ctaEp = cta?.episode;
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -165,6 +172,9 @@ class _SeriesScreenState extends State<SeriesScreen> {
               title: series?.titleFor(s.lang) ?? '',
               onBack: () => Navigator.of(context).maybePop(),
               backLabel: s.back,
+              playLabel: ctaEp == null ? null : s.epShort(ctaEp.episodeNumber),
+              playSemanticLabel: ctaEp == null ? null : _ctaLabel(s, cta!),
+              onPlay: ctaEp == null ? null : () => AppNav.openPlayer(context, ctaEp.id),
             ),
           ),
         ],
@@ -180,14 +190,20 @@ class _SeriesScreenState extends State<SeriesScreen> {
     AccessController access,
     UserPrefs prefs,
     Series series,
+    _Cta cta,
   ) {
     final lang = s.lang;
-    final episodes = catalog.episodesOf(series.id);
-    final resume = catalog.resumeEpisode(series.id, prefs);
-    final started = episodes.any((e) => prefs.isCompleted(e.id) || prefs.positionOf(e.id) > Duration.zero);
+    final episodes = cta.episodes;
+    final started = cta.started;
     final first = episodes.isEmpty ? null : episodes.first;
-    final ctaEp = started ? resume : first;
-    final inProgressId = resume != null && prefs.positionOf(resume.id) > Duration.zero ? resume.id : null;
+    final ctaEp = cta.episode;
+    // The episode the CTA plays is the one to highlight (in progress or next up).
+    final highlightId = started ? ctaEp?.id : null;
+    final ctaIndex = ctaEp == null ? -1 : episodes.indexWhere((e) => e.id == ctaEp.id);
+    // Fold the watched run before it (keep one row of context above it).
+    final hidden = !_showEarlier && started && ctaIndex > 2 ? ctaIndex - 1 : 0;
+    final shown = hidden == 0 ? episodes : episodes.sublist(hidden);
+    final description = series.descriptionFor(lang).trim();
 
     return CustomScrollView(
       controller: _scroll,
@@ -226,10 +242,11 @@ class _SeriesScreenState extends State<SeriesScreen> {
                 s.dotJoin([s.episodesCount(catalog.episodeCount(series)), s.minEach, s.viewsCount(series.views)]),
                 style: KText.caption.copyWith(color: c.inkMuted, fontWeight: FontWeight.w400, height: 19.5 / 13),
               ),
+              if (description.isNotEmpty) ...[const SizedBox(height: KSpace.s3), _Synopsis(text: description)],
               const SizedBox(height: KSpace.s3),
               if (ctaEp != null)
                 KButton(
-                  label: started ? s.continueEpisode(ctaEp.episodeNumber) : s.playEpisode(ctaEp.episodeNumber),
+                  label: _ctaLabel(s, cta),
                   icon: Icons.play_arrow_rounded,
                   onTap: () => AppNav.openPlayer(context, ctaEp.id),
                 ),
@@ -244,6 +261,11 @@ class _SeriesScreenState extends State<SeriesScreen> {
               const SizedBox(height: KSpace.s4),
               Text(s.episodes, style: KText.heading.copyWith(color: c.ink)),
               const SizedBox(height: KSpace.s2),
+              if (hidden > 0)
+                _EarlierEpisodes(
+                  label: s.showEarlierEpisodes(hidden),
+                  onTap: () => setState(() => _showEarlier = true),
+                ),
             ],
           ),
         ),
@@ -255,14 +277,14 @@ class _SeriesScreenState extends State<SeriesScreen> {
             KSpace.s6 + MediaQuery.paddingOf(context).bottom,
           ),
           sliver: SliverList.builder(
-            itemCount: episodes.length,
+            itemCount: shown.length,
             itemBuilder: (context, i) {
-              final e = episodes[i];
+              final e = shown[i];
               return EpisodeRow(
                 episode: e,
                 info: EpisodeRowInfo.of(s, e, prefs, access),
                 title: s.numberedTitle(e.episodeNumber, e.titleFor(lang)),
-                highlight: e.id == inProgressId,
+                highlight: e.id == highlightId,
                 heroTag: HeroTags.episode(e.id),
                 onTap: () => AppNav.openPlayer(context, e.id),
               );
@@ -270,6 +292,143 @@ class _SeriesScreenState extends State<SeriesScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+String _ctaLabel(S s, _Cta cta) {
+  final n = cta.episode!.episodeNumber;
+  return cta.started ? s.continueEpisode(n) : s.playEpisode(n);
+}
+
+/// The episode the page's play actions open: where the viewer left off, or
+/// episode 1 for a series they have not started.
+class _Cta {
+  const _Cta({required this.episodes, required this.episode, required this.started});
+
+  final List<Episode> episodes;
+  final Episode? episode;
+  final bool started;
+
+  static _Cta of(Catalog catalog, UserPrefs prefs, Series series) {
+    final episodes = catalog.episodesOf(series.id);
+    final started = episodes.any((e) => prefs.isCompleted(e.id) || prefs.positionOf(e.id) > Duration.zero);
+    final first = episodes.isEmpty ? null : episodes.first;
+    return _Cta(
+      episodes: episodes,
+      episode: started ? catalog.resumeEpisode(series.id, prefs) : first,
+      started: started,
+    );
+  }
+}
+
+/// Logline under the stats: 3 lines, then a More / Less toggle when it is
+/// longer than that.
+class _Synopsis extends StatefulWidget {
+  const _Synopsis({required this.text});
+  final String text;
+
+  @override
+  State<_Synopsis> createState() => _SynopsisState();
+}
+
+class _SynopsisState extends State<_Synopsis> {
+  static const _lines = 3;
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final c = context.colors;
+    final style = KText.body.copyWith(color: c.ink.withValues(alpha: 0.8));
+    return LayoutBuilder(
+      builder: (context, box) {
+        final painter = TextPainter(
+          text: TextSpan(text: widget.text, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: _lines,
+        )..layout(maxWidth: box.maxWidth);
+        final overflows = painter.didExceedMaxLines;
+        painter.dispose();
+        final text = AnimatedSize(
+          duration: context.reduceMotion ? Duration.zero : KMotion.base,
+          curve: KMotion.easeOut,
+          alignment: Alignment.topCenter,
+          child: Text(
+            widget.text,
+            maxLines: _open ? null : _lines,
+            overflow: _open ? TextOverflow.clip : TextOverflow.ellipsis,
+            style: style,
+          ),
+        );
+        if (!overflows) return text;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            text,
+            // 48 dp hit area; pulled up so the link sits close to the text.
+            Transform.translate(
+              offset: const Offset(-KSpace.s3, -6),
+              child: Pressable(
+                onTap: () => setState(() => _open = !_open),
+                semanticLabel: _open ? s.less : s.more,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: KSize.tapTarget, minWidth: KSize.tapTarget),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: KSpace.s3),
+                    child: Align(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Text(
+                        _open ? s.less : s.more,
+                        style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// "Show 7 earlier episodes": unfolds the watched run above the next episode.
+class _EarlierEpisodes extends StatelessWidget {
+  const _EarlierEpisodes({required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Pressable(
+      onTap: onTap,
+      scale: 0.98,
+      semanticLabel: label,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: KSize.tapTarget),
+        margin: const EdgeInsets.only(bottom: KSpace.s1),
+        padding: const EdgeInsets.symmetric(horizontal: KSpace.s3, vertical: KSpace.s2),
+        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(KRadius.md)),
+        child: Row(
+          children: [
+            Icon(Icons.expand_less_rounded, size: 22, color: c.ink),
+            const SizedBox(width: KSpace.s2),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: KText.caption.copyWith(color: c.ink, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -333,11 +492,13 @@ class _Header extends StatelessWidget {
           if (trailerLabel != null)
             Positioned(
               left: KSpace.gutter,
-              bottom: KSpace.gutter,
+              // 36 high pill inside a 48 dp hit area (6 above and below).
+              bottom: KSpace.gutter - 6,
               child: Pressable(
                 onTap: onTrailer,
                 semanticLabel: trailerLabel,
                 child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 6),
                   height: KSize.chipHeight,
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(
@@ -367,12 +528,25 @@ class _Header extends StatelessWidget {
 /// Fixed back button over the poster; a solid bar with the title fades in
 /// once the poster has scrolled away.
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.collapsed, required this.title, required this.onBack, required this.backLabel});
+  const _TopBar({
+    required this.collapsed,
+    required this.title,
+    required this.onBack,
+    required this.backLabel,
+    this.playLabel,
+    this.playSemanticLabel,
+    this.onPlay,
+  });
 
   final ValueNotifier<double> collapsed;
   final String title;
   final VoidCallback onBack;
   final String backLabel;
+
+  /// Compact play pill ("Ep 9") shown once the Continue button has scrolled away.
+  final String? playLabel;
+  final String? playSemanticLabel;
+  final VoidCallback? onPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -440,6 +614,50 @@ class _TopBar extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (playLabel != null && onPlay != null) ...[
+                        const SizedBox(width: KSpace.s2),
+                        IgnorePointer(
+                          ignoring: t < 0.5,
+                          child: ExcludeSemantics(
+                            excluding: t < 0.5,
+                            child: Opacity(
+                              opacity: t,
+                              child: Pressable(
+                                onTap: onPlay,
+                                semanticLabel: playSemanticLabel ?? playLabel,
+                                child: SizedBox(
+                                  height: KSize.tapTarget,
+                                  child: Center(
+                                    child: Container(
+                                      height: KSize.chipHeight,
+                                      padding: const EdgeInsets.only(left: 10, right: 14),
+                                      decoration: BoxDecoration(
+                                        color: c.primary,
+                                        borderRadius: BorderRadius.circular(KRadius.full),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.play_arrow_rounded, size: 20, color: c.onPrimary),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            playLabel!,
+                                            maxLines: 1,
+                                            style: KText.caption.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                              color: c.onPrimary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -461,7 +679,7 @@ class _InfoBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fg = accent ? (isDark ? c.primary : const Color(0xFFC2570D)) : c.inkMuted;
+    final fg = accent ? (isDark ? c.primary : KAccent.saffronText) : c.inkMuted;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(6)),

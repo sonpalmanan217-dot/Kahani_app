@@ -104,7 +104,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SliverToBoxAdapter(child: _Header()),
                 const SliverToBoxAdapter(child: SizedBox(height: 18)),
                 const SliverToBoxAdapter(child: _SearchField()),
-                const SliverToBoxAdapter(child: SizedBox(height: 18)),
+                // Chips draw 36 high in a 48 dp row: 6 of the 18 gap is inside it.
+                const SliverToBoxAdapter(child: SizedBox(height: 18 - _chipSlop)),
                 SliverToBoxAdapter(
                   child: ready && !empty
                       ? _GenreChips(selected: genreId, onSelect: _selectGenre)
@@ -112,9 +113,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 if (catalog.offline && !empty)
                   const SliverToBoxAdapter(
-                    child: Padding(padding: EdgeInsets.only(top: 18), child: _OfflineBanner()),
+                    child: Padding(
+                      padding: EdgeInsets.only(top: 18 - _chipSlop),
+                      child: _OfflineBanner(),
+                    ),
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: 18)),
+                SliverToBoxAdapter(child: SizedBox(height: catalog.offline && !empty ? 18 : 18 - _chipSlop)),
                 SliverToBoxAdapter(
                   child: AnimatedSwitcher(
                     duration: KMotion.base,
@@ -249,6 +253,9 @@ class _CodeHintBadge extends StatelessWidget {
   }
 }
 
+/// Half the difference between the 48 dp chip row and the 36 high chips.
+const _chipSlop = (KSize.tapTarget - KSize.chipHeight) / 2;
+
 class _GenreChips extends StatelessWidget {
   const _GenreChips({required this.selected, required this.onSelect});
 
@@ -262,7 +269,8 @@ class _GenreChips extends StatelessWidget {
     final interests = context.select<UserPrefs, String>((p) => p.interests.join(',')).split(',');
     final genres = _orderedGenres(catalog, interests);
     return SizedBox(
-      height: KSize.chipHeight,
+      // Full 48 dp hit area for each 36 high chip.
+      height: KSize.tapTarget,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
@@ -322,8 +330,9 @@ class _ForYouSections extends StatelessWidget {
     final insta = catalog.fromInstagram;
     final genres = _orderedGenres(catalog, interests);
     final latest = catalog.latest.take(12).toList();
-    // Genres with a real shelf (2+ series); everything else goes into "More stories".
-    final shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 2).take(4).toList();
+    // Genres with a real shelf (3+ series, so a row never looks half empty);
+    // everything else goes into "More stories".
+    final shelfGenres = genres.where((g) => catalog.byGenre(g.id).length >= 3).take(4).toList();
     final shelfIds = {for (final g in shelfGenres) g.id};
     final moreSeries = catalog.forYou(interests).where((x) => !shelfIds.contains(x.genre)).toList();
     final pickTag = pick == null ? null : tags.take(HeroTags.episode(pick.id));
@@ -727,7 +736,13 @@ class _ContinueWatchingRow extends StatelessWidget {
               height: 112,
               seed: e.id,
               alignment: const Alignment(0, 0.5),
-              duration: pos > Duration.zero && left > Duration.zero ? s.timeLeft(left) : formatDuration(e.duration),
+              // Which story is this? Title + "Ep 3 · 40 sec left" in the caption.
+              title: series?.titleFor(s.lang) ?? e.titleFor(s.lang),
+              maxTitleLines: 1,
+              subtitle: s.dotJoin([
+                s.epShort(e.episodeNumber),
+                pos > Duration.zero && left > Duration.zero ? s.timeLeft(left) : formatDuration(e.duration),
+              ]),
               progress: progress > 0 ? progress : null,
               heroTag: heroTags[i],
               semanticLabel: s.dotJoin([series?.titleFor(s.lang) ?? '', e.titleFor(s.lang)]),
@@ -762,6 +777,8 @@ class _SeriesShelf extends StatelessWidget {
           height: 196,
           seed: x.id,
           title: x.titleFor(s.lang),
+          // Series names run long ("Untold Tales of the Mahabharat"); the tall tile fits 3 lines.
+          maxTitleLines: 3,
           subtitle: s.episodesCount(catalog.episodeCount(x)),
           heroTag: HeroTags.series(x.id),
           onTap: () => AppNav.openSeries(context, x.id),
@@ -812,6 +829,7 @@ class _SeriesGrid extends StatelessWidget {
                 image: x.poster,
                 seed: x.id,
                 title: x.titleFor(s.lang),
+                maxTitleLines: 3,
                 subtitle: s.episodesCount(catalog.episodeCount(x)),
                 heroTag: HeroTags.series(x.id),
                 onTap: () => AppNav.openSeries(context, x.id),
@@ -1039,7 +1057,7 @@ class _ChipsSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const SizedBox(
-      height: KSize.chipHeight,
+      height: KSize.tapTarget,
       child: Shimmer(
         child: Row(
           children: [

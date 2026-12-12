@@ -167,6 +167,9 @@ class S {
   String get comingTomorrow => _t('Coming tomorrow · Premium early', 'कल आ रहा है · प्रीमियम में पहले');
 
   // ---------------------------------------------------------------- 06 series
+  /// Series page: folded watched episodes above the next one.
+  String showEarlierEpisodes(int n) =>
+      _t(n == 1 ? 'Show 1 earlier episode' : 'Show $n earlier episodes', 'पिछले $n एपिसोड दिखाएँ');
   String get trailerLabel => _t('Trailer', 'ट्रेलर');
   String get seriesNotFound => _t("This series isn't available yet.", 'यह सीरीज़ अभी उपलब्ध नहीं है।');
   String get nothingToDownload =>

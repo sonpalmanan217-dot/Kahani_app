@@ -214,15 +214,12 @@ class _SearchScreenState extends State<SearchScreen> {
       // The kicker only claims a match when there is one.
       if (match != null) ...[_Kicker(s.appCodeMatch), const SizedBox(height: 8)],
       if (match != null)
+        // Someone who typed a code wants to watch now: the whole card plays.
         _CodeMatchCard(
           episode: match,
           onPlay: () {
             _rememberCurrent();
             AppNav.openPlayer(context, match.id);
-          },
-          onOpen: () {
-            _rememberCurrent();
-            AppNav.openFromInsta(context, match.id);
           },
         )
       else
@@ -246,7 +243,7 @@ class _SearchScreenState extends State<SearchScreen> {
           alignment: Alignment.centerLeft,
           child: _GenreFilterChip(genre: genre, onClear: () => _pickGenre(null)),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
       ],
       if (r.isEmpty) ...[
         _Message(icon: Icons.search_off_rounded, text: s.noResults(_query)),
@@ -340,7 +337,7 @@ class _SearchScreenState extends State<SearchScreen> {
               onTap: _clearRecent,
               semanticLabel: s.clear,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 32, minWidth: KSize.tapTarget),
+                constraints: const BoxConstraints(minHeight: KSize.tapTarget, minWidth: KSize.tapTarget),
                 child: Center(
                   child: Text(
                     s.clear,
@@ -354,7 +351,7 @@ class _SearchScreenState extends State<SearchScreen> {
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
-          runSpacing: 8,
+          runSpacing: 0,
           children: [
             for (final r in _recent)
               IntrinsicWidth(
@@ -381,7 +378,8 @@ class _SearchScreenState extends State<SearchScreen> {
       const SizedBox(height: 10),
       Wrap(
         spacing: 8,
-        runSpacing: 8,
+        // KChip already pads its 36 high pill to a 48 dp hit area (12 visible gap).
+        runSpacing: 0,
         children: [
           for (final t in s.trendingTerms)
             IntrinsicWidth(
@@ -569,11 +567,10 @@ class _SectionTitle extends StatelessWidget {
 }
 
 class _CodeMatchCard extends StatelessWidget {
-  const _CodeMatchCard({required this.episode, required this.onPlay, required this.onOpen});
+  const _CodeMatchCard({required this.episode, required this.onPlay});
 
   final Episode episode;
   final VoidCallback onPlay;
-  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -583,15 +580,11 @@ class _CodeMatchCard extends StatelessWidget {
     final series = catalog.seriesOf(episode);
     final part = episode.partLabelFor(s.lang);
     final title = s.titleWithPart(episode.titleFor(s.lang), part);
-    final meta = s.dotJoin([
-      series?.titleFor(s.lang) ?? '',
-      formatDuration(episode.duration),
-      if (series?.appOnly ?? false) s.appOnly,
-    ]);
+    final meta = s.dotJoin([series?.titleFor(s.lang) ?? '', formatDuration(episode.duration)]);
     return Pressable(
       scale: 0.98,
-      onTap: onOpen,
-      semanticLabel: '$title, $meta',
+      onTap: onPlay,
+      semanticLabel: s.dotJoin([s.play, title, meta]),
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
@@ -621,21 +614,7 @@ class _CodeMatchCard extends StatelessWidget {
                         right: 6,
                         child: Align(
                           alignment: Alignment.topLeft,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(6)),
-                            child: Text(
-                              part.toUpperCase(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: KText.label.copyWith(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0,
-                                color: c.onPrimary,
-                              ),
-                            ),
-                          ),
+                          child: KBadge(part, tone: KBadgeTone.primary, uppercase: true),
                         ),
                       ),
                   ],
@@ -657,29 +636,30 @@ class _CodeMatchCard extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     meta,
-                    maxLines: 2,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
                   ),
+                  if (series?.appOnly ?? false) ...[
+                    const SizedBox(height: 6),
+                    KBadge(s.appOnlyBadge, tone: KBadgeTone.light),
+                  ],
                   const SizedBox(height: 10),
-                  Pressable(
-                    onTap: onPlay,
-                    semanticLabel: s.play,
-                    child: Container(
-                      height: 36,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(10)),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.play_arrow_rounded, size: 18, color: c.onPrimary),
-                          const SizedBox(width: 6),
-                          Text(
-                            s.play,
-                            style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onPrimary),
-                          ),
-                        ],
-                      ),
+                  // Visual affordance only: the whole card (a 132 dp target) plays.
+                  Container(
+                    height: 40,
+                    padding: const EdgeInsets.only(left: 10, right: 16),
+                    decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(KRadius.sm)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.play_arrow_rounded, size: 20, color: c.onPrimary),
+                        const SizedBox(width: 6),
+                        Text(
+                          s.play,
+                          style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.onPrimary),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -751,6 +731,8 @@ class _GenreFilterChip extends StatelessWidget {
       onTap: onClear,
       semanticLabel: '${genre.titleFor(s.lang)}, ${s.clear}',
       child: Container(
+        // 36 high pill in a 48 dp hit area.
+        margin: const EdgeInsets.symmetric(vertical: (KSize.tapTarget - KSize.chipHeight) / 2),
         height: KSize.chipHeight,
         padding: const EdgeInsets.only(left: 14, right: 10),
         decoration: BoxDecoration(color: c.ink, borderRadius: BorderRadius.circular(KRadius.full)),

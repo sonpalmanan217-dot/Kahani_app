@@ -13,6 +13,7 @@ import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
+import '../series/episode_row.dart';
 
 /// Screen 16 · Arrived from an Instagram reel / share link.
 ///
@@ -73,6 +74,8 @@ class _Content extends StatelessWidget {
     final l = s.lang;
     final catalog = context.watch<Catalog>();
     final access = context.watch<AccessController>();
+    // read, not watch: prefs tick every second while the player covers us.
+    final prefs = context.read<UserPrefs>();
     final newViewer = context.select<UserPrefs, bool>((p) => p.history.isEmpty);
     final series = catalog.seriesOf(episode);
     final genre = series == null ? null : catalog.genreOfSeries(series);
@@ -83,6 +86,8 @@ class _Content extends StatelessWidget {
         .take(3)
         .toList();
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final playLabel = part.isEmpty ? s.play : s.playPart(part);
+    void play() => AppNav.openPlayer(context, episode.id, replace: true);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
@@ -98,6 +103,8 @@ class _Content extends StatelessWidget {
               formatDuration(episode.duration),
               if (episode.hasCode) s.appCode(episode.appCode),
             ]),
+            playLabel: playLabel,
+            onPlay: play,
             onClose: onClose,
           ),
           Padding(
@@ -106,11 +113,7 @@ class _Content extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  KButton(
-                    label: part.isEmpty ? s.play : s.playPart(part),
-                    icon: Icons.play_arrow_rounded,
-                    onTap: () => AppNav.openPlayer(context, episode.id, replace: true),
-                  ),
+                  KButton(label: playLabel, icon: Icons.play_arrow_rounded, onTap: play),
                   if (newViewer) ...[
                     const SizedBox(height: 14),
                     Text(
@@ -120,44 +123,25 @@ class _Content extends StatelessWidget {
                     ),
                   ],
                   if (series != null && nextParts.isNotEmpty) ...[
-                    const SizedBox(height: 18),
-                    // The row includes the 14 px gap below it so "Full series"
-                    // keeps a tall tap area without pushing the list down.
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 14),
-                            child: Text(
-                              s.alsoOnlyOnApp,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: KText.bodyStrong.copyWith(color: c.ink),
-                            ),
-                          ),
-                        ),
-                        Pressable(
-                          onTap: () => AppNav.openSeries(context, series.id),
-                          semanticLabel: s.fullSeries,
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 12, top: 3, bottom: 14),
-                            child: Text(
-                              s.fullSeries,
-                              style: KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
-                            ),
-                          ),
-                        ),
-                      ],
+                    // The header's 48 dp "Full series" hit area reaches up into this gap.
+                    SizedBox(height: 26 - SectionHeader.slopAbove(KSpace.s2)),
+                    SectionHeader(
+                      title: s.alsoOnlyOnApp,
+                      actionLabel: s.fullSeries,
+                      onAction: () => AppNav.openSeries(context, series.id),
+                      padding: EdgeInsets.zero,
+                      gap: KSpace.s2,
                     ),
+                    // Same row as the series page: gold crown + "Premium or watch 1 ad" when locked.
                     for (final e in nextParts)
-                      _PartRow(
+                      EpisodeRow(
                         episode: e,
+                        info: EpisodeRowInfo.of(s, e, prefs, access),
                         title: s.partTitle(
                           e.partLabelFor(l).isNotEmpty ? e.partLabelFor(l) : s.partN(e.episodeNumber),
                           e.titleFor(l),
                         ),
-                        locked: access.isLocked(e),
+                        onTap: () => AppNav.openPlayer(context, e.id),
                       ),
                   ],
                 ],
@@ -171,11 +155,22 @@ class _Content extends StatelessWidget {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.episode, required this.part, required this.meta, required this.onClose});
+  const _Header({
+    required this.episode,
+    required this.part,
+    required this.meta,
+    required this.playLabel,
+    required this.onPlay,
+    required this.onClose,
+  });
 
   final Episode episode;
   final String part;
   final String meta;
+  final String playLabel;
+
+  /// The poster is the biggest target on the page: tapping it plays.
+  final VoidCallback onPlay;
   final VoidCallback onClose;
 
   @override
@@ -188,67 +183,85 @@ class _Header extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          const ColoredBox(color: Color(0xFF3A140C)),
-          Hero(
-            tag: HeroTags.episode(episode.id),
-            child: KImage(episode.poster, seed: episode.id, placeholderColor: const Color(0xFF3A140C)),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              // Soft gradient scrim (no hard edge); the fade starts well above the text.
-              decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
-              constraints: const BoxConstraints(minHeight: 170),
-              alignment: Alignment.bottomLeft,
-              padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (part.isNotEmpty) ...[
-                    Row(
+          Pressable(
+            onTap: onPlay,
+            scale: 0.99,
+            semanticLabel: playLabel,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                const ColoredBox(color: Color(0xFF3A140C)),
+                Hero(
+                  tag: HeroTags.episode(episode.id),
+                  child: KImage(episode.poster, seed: episode.id, placeholderColor: const Color(0xFF3A140C)),
+                ),
+                // Play mark over the open art, above the caption.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: top + 48,
+                  bottom: 170,
+                  child: const Center(child: _PlayMark()),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    // Soft gradient scrim (no hard edge); the fade starts well above the text.
+                    decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
+                    constraints: const BoxConstraints(minHeight: 170),
+                    alignment: Alignment.bottomLeft,
+                    padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.check_rounded, size: 16, color: Color(0xFF4ADE80)),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            s.watchedPart1,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KText.caption.copyWith(
-                              fontWeight: FontWeight.w400,
-                              color: Colors.white.withValues(alpha: 0.9),
-                            ),
+                        if (part.isNotEmpty) ...[
+                          Row(
+                            children: [
+                              const Icon(Icons.check_rounded, size: 16, color: Color(0xFF4ADE80)),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  s.watchedPart1,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: KText.caption.copyWith(
+                                    fontWeight: FontWeight.w400,
+                                    color: Colors.white.withValues(alpha: 0.9),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                        ],
+                        Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          meta,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.caption.copyWith(
+                            fontWeight: FontWeight.w400,
+                            color: Colors.white.withValues(alpha: 0.85),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                  ],
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.display.copyWith(fontSize: 26, height: 34 / 26, color: Colors.white),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    meta,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.caption.copyWith(
-                      fontWeight: FontWeight.w400,
-                      color: Colors.white.withValues(alpha: 0.85),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           Positioned(
-            // 44 pt tap target around the 40 pt circle at (16, 48).
+            // 48 dp tap target around the 40 pt circle.
             top: top + 2,
             left: 14,
             right: 16,
@@ -343,55 +356,22 @@ class _InstagramGlyph extends CustomPainter {
   bool shouldRepaint(_InstagramGlyph oldDelegate) => false;
 }
 
-class _PartRow extends StatelessWidget {
-  const _PartRow({required this.episode, required this.title, required this.locked});
-
-  final Episode episode;
-  final String title;
-  final bool locked;
+/// 64 px translucent circle with a white play glyph (the poster plays).
+class _PlayMark extends StatelessWidget {
+  const _PlayMark();
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    return Pressable(
-      scale: 0.98,
-      semanticLabel: title,
-      onTap: () => AppNav.openPlayer(context, episode.id),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 52,
-              height: 72,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: KImage(episode.poster, seed: episode.id, cacheWidth: 160),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.bodyStrong.copyWith(color: c.ink),
-                  ),
-                  Text(
-                    formatDuration(episode.duration),
-                    style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                  ),
-                ],
-              ),
-            ),
-            if (locked) ...[const SizedBox(width: 8), Icon(Icons.lock_outline_rounded, size: 18, color: c.inkMuted)],
-          ],
-        ),
+    return Container(
+      width: 64,
+      height: 64,
+      decoration: BoxDecoration(
+        color: const Color(0x59000000),
+        shape: BoxShape.circle,
+        border: Border.all(color: const Color(0x99FFFFFF), width: 1.5),
       ),
+      alignment: Alignment.center,
+      child: const Icon(Icons.play_arrow_rounded, size: 38, color: Colors.white),
     );
   }
 }
