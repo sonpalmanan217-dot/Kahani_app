@@ -78,11 +78,11 @@ design; dark theme comes free from tokens. Read the spec `BUILD_SPEC.md` rules.
 `search(query) → SearchResult { Episode? codeMatch; List<Series> series; List<Episode> episodes; isEmpty }`.
 
 ### UserPrefs (`lib/state/user_prefs.dart`)
-Read: `onboardingDone`, `language` ('en'|'hi'), `isHindi`, `interests`, `autoplay`, `reminder`, `themeMode`,
+Read: `onboardingDone`, `language` (always 'en'), `isHindi` (always false), `interests`, `autoplay`, `reminder`, `themeMode`,
 `myList` (series ids), `inMyList(id)`, `isLiked(id)`, `positionOf(epId)`, `isCompleted(epId)`,
 `progressFraction(epId, durationSec)`, `inProgressIds`, `lastPlayedId`, `history` (`HistoryEntry{episodeId, at}` newest first),
 `streak` → `Streak{current, best, week (Mon..Sun bools), todayIndex}`.
-Write: `setLanguage('hi')`, `setInterests([...])`, `setAutoplay(b)`, `setReminder(b)`, `setThemeMode(ThemeMode.dark)`,
+Write: `setInterests([...])`, `setAutoplay(b)`, `setReminder(b)`, `setThemeMode(ThemeMode.dark)`,
 `toggleMyList(seriesId) → Future<bool added>`, `toggleLike(id) → Future<bool>`, `like(id)` (double-tap, add only),
 `saveProgress(epId, position)` (call ~1/s while playing; throttled to disk), `markCompleted(epId)`, `clearHistory()`.
 Streak days are recorded automatically (≥30 s watched or completed).
@@ -163,15 +163,12 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 
 > **English only (Dec 2026):** the Language screen, the player's EN·हिं toggle and the Profile language row were removed. `UserPrefs.language` is always `'en'`. Hindi copy stays in `strings.dart` so it can be turned back on.
 - `lib/screens/onboarding/splash_screen.dart` — `class SplashScreen extends StatefulWidget { const SplashScreen({super.key}); }`
-  Design `Splash`. Logo `KahaniLogo(height: …)`, `s.appName`, `s.appNameAlt`, `s.tagline`. After `KMotion.splash` (2 s) call `AppNav.afterSplash(context)` exactly once.
-- `lib/screens/onboarding/language_screen.dart` — `const LanguageScreen({super.key})`. Design `Language`.
-  `s.stepOf(1,3)`, `s.chooseLanguageTitle`, `s.chooseLanguageSub`, cards (`'A'`, `s.languageEnglish`, `s.languageEnglishNote`) / (`'अ'`, `s.languageHindi`, `s.languageHindiNote`), `s.changeLanguageLater`, `KButton(label: s.continueLabel)`.
-  Selecting calls `prefs.setLanguage(id)` immediately (whole UI switches). Continue → `AppNav.afterLanguage`.
+  Design `Splash`. Logo `KahaniLogo(height: …)`, `s.appName`, `s.tagline` (no Hindi name). After `KMotion.splash` (1.3 s, first open) or ~0.9 s (returning viewers) call `AppNav.afterSplash(context)` exactly once.
 - `lib/screens/onboarding/interests_screen.dart` — `const InterestsScreen({super.key})`. Design `Interests`.
-  Back, `s.skip`, `s.stepOf(2,3)`, `s.interestsTitle`, `s.interestsSub`, 3-column grid of `catalog.genres` (art via `KImage(g.art)`, `g.titleFor('en')` + `g.titleFor('hi')`; fallback names `s.genreName(id)` if catalog empty), selected = saffron outline + scale .95.
-  CTA `s.continueSelected(n)` (disabled until 3; show `s.pickMore(3-n)`). Save `prefs.setInterests(ids)` then `AppNav.afterInterests`. Skip → `AppNav.afterInterests`.
+  First setup step: `s.skip`, `s.stepOf(1,2)`, `s.interestsTitle`, `s.interestsSub`, 3-column grid of `catalog.genres` (art via `KImage(g.art)`, English name `g.titleFor('en')` only; fallback names `s.genreName(id)` if catalog empty), selected = saffron outline + scale .95.
+  CTA `s.continueSelected(n)` (disabled until enough picks; show `s.pickMore(n)`). Save `prefs.setInterests(ids)` then `AppNav.afterInterests` (→ Login, step 2 of 2). Skip → `AppNav.finishOnboarding` (straight to Home; sign-in stays in Profile).
 - `lib/screens/onboarding/login_screen.dart` — `const LoginScreen({super.key, this.onboarding = false})`. Design `Login`.
-  Back, `s.later`, `s.stepOf(3,3)` (only when onboarding), `s.loginTitle`, `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, `s.continueWithGoogle`, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → url_launcher `AppConfig.termsUrl/privacyUrl`).
+  Back, `s.later`, `s.stepOf(2,2)` (only when onboarding), `s.loginTitle`, `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, `s.continueWithGoogle`, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → url_launcher `AppConfig.termsUrl/privacyUrl`).
   OTP step: `s.enterCode`, `s.codeSentTo(phone)`, `s.verify`, `s.resendCode`/`s.resendIn(sec)`, `s.changeNumber`, errors `s.invalidPhone`, `s.wrongCode`, `s.somethingWrong`; demo hint.
   Success/Later: onboarding ? `AppNav.finishOnboarding(context)` : `Navigator.pop(context, signedIn)`.
 
@@ -197,7 +194,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
   `s.episodes` list: thumb + `s.numberedTitle(n, title)` + `s.dotJoin([duration, state])` where state = `s.watched` / `s.timeLeft(...)` / `s.free` / `s.premiumOrAd` / `s.premiumOnlyLabel` / `s.earlyAccess`; tap → `AppNav.openPlayer` (it handles locks).
 - `lib/screens/player/player_screen.dart` — `const PlayerScreen({super.key, required this.episodeId})`. Design `Player` (pure black).
   Vertical `PageView` over `catalog.episodesOf(ep.seriesId)` starting at the episode; swipe up = next (preload via `VideoPool.preloadEpisode`, `keepOnly` prev/current/next); locked page → `AppNav.showUnlockSheet` (swipe back if refused).
-  Top: close `s.closePlayer`, series title, `s.episodeOf(n, catalog.episodeCount(series))`, `s.langToggle` (switches `prefs.setLanguage`). Center tap = play/pause (`s.pause`/`s.play`); double-tap = `prefs.like(ep.id)` + heart pop 135 % / 300 ms. Right rail: likes `s.compactCount(ep.likes + (liked?1:0))`, `s.save` (My List), `s.share`, `s.episodes` (sheet with list). Bottom: `s.appOnlyBadge`, title, summary with `s.more`/`s.less`, progress bar (saffron) `s.positionOf(pos, dur)`, hint `s.swipeUpFor(n+1)`.
+  Top: close `s.closePlayer`, series title + `s.episodeOf(n, catalog.episodeCount(series))` (tap → series page). No language toggle (English only). Center tap = play/pause (`s.pause`/`s.play`); double-tap = `prefs.like(ep.id)` + heart pop 135 % / 300 ms. Right rail: likes `s.compactCount(ep.likes + (liked?1:0))`, `s.save` (My List), `s.share`, `s.episodes` (sheet with list). Bottom: `s.appOnlyBadge`, title, summary with `s.more`/`s.less`, progress bar (saffron) `s.positionOf(pos, dur)`, hint `s.swipeUpFor(n+1)`.
   Progress: `prefs.saveProgress(ep.id, pos)` ~1/s. At end: `prefs.markCompleted(id)`, `ads.onEpisodeCompleted()`, show `NextUpOverlay`. On play-next: `if (context.read<AdService>().breakDue) await AppNav.openAdBreak(context, next.id);` then go to next page. Errors: `s.videoError` + `s.retry`. Wakelock on while playing.
 - `lib/screens/player/next_up_overlay.dart` — `const NextUpOverlay({super.key, required this.finished, required this.next, required this.autoplay, required this.onPlayNext, required this.onClose, this.onShare})`. Design `NextUp`.
   `s.episodeComplete(n)`, cliffhanger `finished.cliffhangerFor(l)`, `s.findOutNext`, next card `s.upNextEpisode(n)` + title + duration, 3 s ring (`KMotion.autoplay`) `s.playingIn(sec)`, `s.cancel`, `s.playNow`; share prompt `s.lovedItStatus` + `s.statusTargets` → `onShare`; sponsored native ad row (`ads.createNativeAd(templateType: TemplateType.small)`, label `s.adBadge`/`s.sponsored`); `next == null` → `s.allCaughtUp` / `s.newEpisodeTomorrow`.
@@ -228,7 +225,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 - `lib/screens/profile/profile_screen.dart` — `const ProfileScreen({super.key})` (tab body). Design `Profile`.
   Avatar initial (saffron circle), name `auth.displayName ?? s.guest`, `auth.maskedPhone` or `s.signInToSave` + `s.signIn` (→ `AppNav.openLogin`); Premium card (near-black, gold crown) `s.goPremium`, `s.goPremiumSub`, `s.tryFree` → `openPremium` (or `s.premiumActive` / `s.youArePremium`; hide if `!premium.available`).
   Streak card: `s.streakTitle(streak.current)` (0 → `s.streakStart`), `s.bestStreak(best)`, 7 dots `s.weekdayInitials` (filled = watched, dashed = today not yet).
-  Settings: `s.language` + `s.currentLanguageName` (tap → sheet with English/हिंदी → `prefs.setLanguage`), `s.dailyReminder`/`s.reminderNote` `KToggle`, `s.autoplayNext`/`s.autoplayNote` `KToggle`, `s.darkMode`/`s.darkModeNote` (toggle dark/light, long-press or sheet for `s.themeSystem/themeLight/themeDark`), `s.inviteFriends`/`s.inviteNote` (system share `s.inviteMessage(AppConfig.shareBaseUrl)`), `s.helpFeedback` (mailto `AppConfig.supportEmail`), `s.privacySettings` (only if `await ads.privacyOptionsRequired()` → `ads.showPrivacyOptions()`), `s.signOut` when signed in, `s.version('1.0.0')`.
+  Settings (no language row — English only): `s.dailyReminder`/`s.reminderNote` `KToggle`, `s.autoplayNext`/`s.autoplayNote` `KToggle`, `s.darkMode`/`s.darkModeNote` (toggle dark/light, long-press or sheet for `s.themeSystem/themeLight/themeDark`), `s.inviteFriends`/`s.inviteNote` (system share `s.inviteMessage(AppConfig.shareBaseUrl)`), `s.helpFeedback` (mailto `AppConfig.supportEmail`), `s.privacySettings` (only if `await ads.privacyOptionsRequired()` → `ads.showPrivacyOptions()`), `s.signOut` when signed in, `s.version('1.0.0')`.
 
 ## 4. Suggested split for 6 agents
 1. Onboarding (A) · 2. Home + Search + FromInsta (B) · 3. Series + Player + NextUp + AdBreak (C) ·

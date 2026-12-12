@@ -265,36 +265,49 @@ class _ClipPageState extends State<_ClipPage> {
               left: KSpace.gutter,
               right: 76,
               bottom: 78,
-              // Tap the series line / title to open the series.
-              child: Pressable(
-                onTap: series == null ? null : () => unawaited(AppNav.openSeries(context, short.seriesId)),
-                scale: .98,
-                semanticLabel: series?.titleFor(s.lang),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (series != null) ...[
-                      _SeriesLine(
-                        series: series.titleFor(s.lang),
-                        full: s.seriesEpisodeOf(series.titleFor(s.lang), linked?.episodeNumber ?? 1, total),
-                      ),
-                      const SizedBox(height: 6),
-                    ],
-                    Text(
-                      short.titleFor(s.lang),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.title.copyWith(
-                        color: Colors.white,
-                        fontSize: 19,
-                        height: 26 / 19,
-                        fontWeight: FontWeight.w700,
+              // Only the series line + title open the series; the caption
+              // lets taps through to the video (tap to pause).
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Pressable(
+                    onTap: series == null ? null : () => unawaited(AppNav.openSeries(context, short.seriesId)),
+                    scale: .98,
+                    semanticLabel: series?.titleFor(s.lang),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: KSize.tapTarget),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (series != null) ...[
+                            _SeriesLine(
+                              series: series.titleFor(s.lang),
+                              full: s.seriesEpisodeOf(series.titleFor(s.lang), linked?.episodeNumber ?? 1, total),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                          Text(
+                            short.titleFor(s.lang),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: KText.title.copyWith(
+                              color: Colors.white,
+                              fontSize: 19,
+                              height: 26 / 19,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    if (short.captionFor(s.lang).isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
+                  ),
+                  if (short.captionFor(s.lang).isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    IgnorePointer(
+                      child: Text(
                         short.captionFor(s.lang),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
@@ -304,9 +317,9 @@ class _ClipPageState extends State<_ClipPage> {
                           height: 19 / 13,
                         ),
                       ),
-                    ],
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
 
@@ -729,7 +742,15 @@ class _SeriesLine extends StatelessWidget {
     return Row(
       children: [
         Flexible(
-          child: Text(series, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+          // longestLine: an ellipsised name shrinks to its glyphs, so the
+          // suffix sits right after the "…" (no gap).
+          child: Text(
+            series,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textWidthBasis: TextWidthBasis.longestLine,
+            style: style,
+          ),
         ),
         Text(full.substring(series.length), maxLines: 1, style: style),
       ],

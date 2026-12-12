@@ -335,7 +335,13 @@ class _AdArea extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 344),
         child: Container(
-          decoration: BoxDecoration(color: const Color(0xFF1C1C1F), borderRadius: BorderRadius.circular(KRadius.lg)),
+          // Darker than the skeleton (0xFF1C1C1F) and with a hairline edge,
+          // so the card and its loading shimmer both read on black.
+          decoration: BoxDecoration(
+            color: const Color(0xFF111113),
+            borderRadius: BorderRadius.circular(KRadius.lg),
+            border: Border.all(color: const Color(0x1FFFFFFF)),
+          ),
           clipBehavior: Clip.antiAlias,
           alignment: Alignment.center,
           padding: const EdgeInsets.all(KSpace.s3),
@@ -346,7 +352,14 @@ class _AdArea extends StatelessWidget {
                     key: const ValueKey('loading'),
                     // Shimmer picks its greys from the brightness: dark on black.
                     data: Theme.of(context).copyWith(brightness: Brightness.dark),
-                    child: const Shimmer(child: Skeleton(height: 320)),
+                    child: const Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Shimmer(child: Skeleton(height: 320)),
+                        // A muted glyph so the loading card never reads as empty.
+                        Icon(Icons.play_circle_outline_rounded, size: 44, color: Color(0x47FFFFFF)),
+                      ],
+                    ),
                   )
                 : SizedBox(
                     key: const ValueKey('ad'),

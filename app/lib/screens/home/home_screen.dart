@@ -335,7 +335,10 @@ class _ForYouSections extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (pick != null) rise(_TodaysPickCard(episode: pick, badge: s.todaysPick, heroTag: pickTag)),
-        if (insta.isNotEmpty) ...[const SizedBox(height: 18), rise(_FromInstagramRow(episodes: insta, tags: tags))],
+        if (insta.isNotEmpty) ...[
+          SizedBox(height: _sectionGapBeforeAction),
+          rise(_FromInstagramRow(episodes: insta, tags: tags)),
+        ],
         _ContinueWatchingRow(tags: tags, leadingGap: 18),
         const _BannerSlot(),
         for (final g in shelfGenres) ...[
@@ -394,7 +397,10 @@ class _GenreSections extends StatelessWidget {
               heroTag: pickTag,
             ),
           ),
-        if (insta.isNotEmpty) ...[const SizedBox(height: 18), rise(_FromInstagramRow(episodes: insta, tags: tags))],
+        if (insta.isNotEmpty) ...[
+          SizedBox(height: _sectionGapBeforeAction),
+          rise(_FromInstagramRow(episodes: insta, tags: tags)),
+        ],
         _ContinueWatchingRow(tags: tags, leadingGap: 18, filter: inGenre),
         const SizedBox(height: 18),
         rise(_SeriesGrid(title: s.popularIn(genreTitle), series: catalog.byGenre(genreId))),
@@ -460,8 +466,8 @@ class _TodaysPickCard extends StatelessWidget {
                     right: 0,
                     bottom: 0,
                     child: Container(
-                      color: c.scrim,
-                      padding: const EdgeInsets.all(14),
+                      decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
+                      padding: const EdgeInsets.fromLTRB(14, 40, 14, 14),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
@@ -538,6 +544,10 @@ class _RoundPlay extends StatelessWidget {
 
 const _rowGap = 10.0;
 
+/// The 18 section gap, minus the part of a "See all" header's 48 hit area
+/// that sits above its title, so headed rows keep the same rhythm.
+final _sectionGapBeforeAction = 18 - SectionHeader.slopAbove(_rowGap);
+
 /// Section header + a horizontal list of fixed-size tiles.
 class _Shelf extends StatelessWidget {
   const _Shelf({
@@ -569,13 +579,13 @@ class _Shelf extends StatelessWidget {
               style: KText.heading.copyWith(color: c.ink),
             ),
           )
-        : SectionHeader(title: title, actionLabel: actionLabel, onAction: onAction);
+        : SectionHeader(title: title, actionLabel: actionLabel, onAction: onAction, gap: _rowGap);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         header,
-        SizedBox(height: actionLabel == null ? _rowGap : 0),
+        if (actionLabel == null) const SizedBox(height: _rowGap),
         SizedBox(
           height: height,
           child: ListView.separated(

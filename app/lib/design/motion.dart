@@ -21,8 +21,8 @@ class KMotion {
   /// NextUp autoplay countdown.
   static const autoplay = Duration(seconds: 3);
 
-  /// Splash minimum time.
-  static const splash = Duration(seconds: 2);
+  /// Splash minimum time on first open (kept short: fewer steps to a story).
+  static const splash = Duration(milliseconds: 1300);
 
   /// cubic-bezier(.2,.8,.2,1)
   static const easeOut = Cubic(0.2, 0.8, 0.2, 1);

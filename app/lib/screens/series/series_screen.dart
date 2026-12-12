@@ -295,10 +295,41 @@ class _Header extends StatelessWidget {
             child: KImage(
               series.poster,
               seed: series.id,
-              alignment: const Alignment(0, 0.4),
+              // Biased up: portrait art keeps its subject (faces, sky) in the
+              // upper half; the lower third is usually dark ground.
+              alignment: const Alignment(0, -0.2),
               placeholderColor: KahaniColors.light.artIndigo,
             ),
           ),
+          // Soft scrims only where chrome sits: the back button (top) and the
+          // Trailer pill (bottom). No flat overlay, so the art stays vivid.
+          const Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: 120,
+            child: IgnorePointer(
+              child: DecoratedBox(decoration: BoxDecoration(gradient: KScrim.top)),
+            ),
+          ),
+          if (trailerLabel != null)
+            const Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 96,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x00000000), Color(0x59000000)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (trailerLabel != null)
             Positioned(
               left: KSpace.gutter,

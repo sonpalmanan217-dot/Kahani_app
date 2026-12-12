@@ -11,7 +11,7 @@ import 'onboarding_widgets.dart';
 
 /// 01 Splash (design `Splash`): the arch logo pops in (scale .4 → 1.08 → 1,
 /// 700 ms), the wordmark + tagline rise in, a thin saffron bar loads, and
-/// after [KMotion.splash] (first open) or ~0.9 s (returning viewers) we
+/// after [KMotion.splash] (1.3 s, first open) or ~0.9 s (returning viewers) we
 /// route on (`AppNav.afterSplash`, exactly once).
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -22,7 +22,7 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMixin {
   late final AnimationController _logo = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
-  late final AnimationController _load = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600));
+  late final AnimationController _load = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
 
   // Logo keyframes: 0% scale .4 / opacity 0 → 60% scale 1.08 / opacity 1 → 100% scale 1.
   late final Animation<double> _logoScale = TweenSequence<double>([

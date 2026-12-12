@@ -466,6 +466,7 @@ class _SearchBar extends StatelessWidget {
           icon: Icons.chevron_left_rounded,
           iconSize: 28,
           filled: true,
+          leading: true,
           semanticLabel: s.back,
           onTap: () => Navigator.of(context).maybePop(),
         ),
@@ -718,8 +719,8 @@ class _GenreTile extends StatelessWidget {
                 right: 0,
                 bottom: 0,
                 child: Container(
-                  color: const Color(0x80000000),
-                  padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
+                  decoration: const BoxDecoration(gradient: KScrim.bottom),
+                  padding: const EdgeInsets.fromLTRB(8, 28, 8, 6),
                   child: Text(
                     title,
                     maxLines: 1,

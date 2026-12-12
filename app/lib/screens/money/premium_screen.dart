@@ -517,6 +517,19 @@ class _PlanCard extends StatelessWidget {
                     style: KText.bodyStrong.copyWith(fontWeight: FontWeight.w700, color: c.ink),
                   ),
                 ),
+              ] else ...[
+                // No store price (demo, web, offline): a quiet neutral token
+                // keeps the card balanced instead of an empty right side.
+                const SizedBox(width: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 120),
+                  child: Text(
+                    S.of(context).priceInStore,
+                    maxLines: 2,
+                    textAlign: TextAlign.end,
+                    style: KText.caption.copyWith(fontWeight: FontWeight.w500, color: c.inkMuted),
+                  ),
+                ),
               ],
             ],
           ),

@@ -573,6 +573,10 @@ class _EpisodePageState extends State<_EpisodePage> {
   void _onTap() {
     if (widget.locked) return widget.onUnlock();
     if (_error) return;
+    // While the episode is still loading a tap must never pause it: on a slow
+    // phone the viewer would otherwise stop the video before it starts.
+    final c = _ours ? _c : null;
+    if (!_ended && !_userPaused && (c == null || !c.value.isInitialized)) return;
     if (_ended) {
       setState(_restartFromEnd);
       _sync();
@@ -654,19 +658,20 @@ class _EpisodePageState extends State<_EpisodePage> {
       ),
       if (widget.locked) const Positioned.fill(child: ColoredBox(color: Color(0x99000000))),
       // Soft gradient scrims (no hard edge across the video).
-      const Positioned(
+      // Tall enough (status bar + 120) that the header reads over bright art.
+      Positioned(
         left: 0,
         right: 0,
         top: 0,
-        height: 140,
-        child: IgnorePointer(
+        height: media.padding.top + 120,
+        child: const IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0x73000000), Color(0x26000000), Color(0x00000000)],
-                stops: [0, 0.6, 1],
+                colors: [Color(0x8C000000), Color(0x4D000000), Color(0x00000000)],
+                stops: [0, 0.55, 1],
               ),
             ),
           ),
@@ -877,7 +882,13 @@ class _TopBar extends StatelessWidget {
         Pressable(
           onTap: onClose,
           semanticLabel: closeLabel,
-          child: const _RoundIcon(icon: Icons.keyboard_arrow_down_rounded, size: 48, iconSize: 30),
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: railCircle,
+            alignment: Alignment.center,
+            child: const Icon(Icons.keyboard_arrow_down_rounded, size: 30, color: Colors.white),
+          ),
         ),
         const SizedBox(width: 10),
         Flexible(
@@ -900,7 +911,11 @@ class _TopBar extends StatelessWidget {
                           seriesTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+                          style: KText.caption.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                            shadows: railLabelShadows,
+                          ),
                         ),
                         Text(
                           episodeLine,
@@ -910,13 +925,19 @@ class _TopBar extends StatelessWidget {
                             fontSize: 12,
                             color: const Color(0xD9FFFFFF),
                             fontWeight: FontWeight.w400,
+                            shadows: railLabelShadows,
                           ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(width: 2),
-                  const Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xB3FFFFFF)),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: Color(0xE6FFFFFF),
+                    shadows: railLabelShadows,
+                  ),
                 ],
               ),
             ),
@@ -1233,8 +1254,9 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
   }
 }
 
-/// The play circle, faded and softly pulsing, while a slow load or buffer
-/// lasts more than 600 ms (a Timer, so fast loads never flash it).
+/// A small rotating ring (deliberately not the play glyph, so it never reads
+/// as "paused, tap to play") while a slow load or buffer lasts more than
+/// 600 ms (a Timer, so fast loads never flash it).
 class _LoadingPulse extends StatefulWidget {
   const _LoadingPulse({required this.waiting});
   final bool waiting;
@@ -1245,8 +1267,7 @@ class _LoadingPulse extends StatefulWidget {
 
 class _LoadingPulseState extends State<_LoadingPulse> with SingleTickerProviderStateMixin {
   static const _delay = Duration(milliseconds: 600);
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: KMotion.slow);
-  late final Animation<double> _opacity = Tween<double>(begin: 0.35, end: 0.7).animate(_pulse);
+  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
   Timer? _timer;
   bool _show = false;
 
@@ -1268,7 +1289,7 @@ class _LoadingPulseState extends State<_LoadingPulse> with SingleTickerProviderS
       _timer = Timer(_delay, () {
         if (!mounted) return;
         setState(() => _show = true);
-        if (!context.reduceMotion) _pulse.repeat(reverse: true);
+        if (!context.reduceMotion) _pulse.repeat();
       });
     } else {
       _pulse.stop();
@@ -1285,15 +1306,47 @@ class _LoadingPulseState extends State<_LoadingPulse> with SingleTickerProviderS
 
   @override
   Widget build(BuildContext context) {
-    const icon = _RoundIcon(icon: Icons.play_arrow_rounded, size: 72, iconSize: 40, bg: Color(0x66000000));
+    const ring = SizedBox(
+      width: 44,
+      height: 44,
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: Color(0x4D000000), shape: BoxShape.circle),
+        child: Padding(
+          padding: EdgeInsets.all(10),
+          child: CustomPaint(painter: _ArcPainter()),
+        ),
+      ),
+    );
     return AnimatedOpacity(
       opacity: _show ? 1 : 0,
       duration: KMotion.base,
-      child: context.reduceMotion
-          ? const Opacity(opacity: 0.6, child: icon)
-          : FadeTransition(opacity: _opacity, child: icon),
+      child: context.reduceMotion ? ring : RotationTransition(turns: _pulse, child: ring),
     );
   }
+}
+
+/// A 270 degree white arc on a faint full track (the loading ring).
+class _ArcPainter extends CustomPainter {
+  const _ArcPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final track = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..color = const Color(0x33FFFFFF);
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xE6FFFFFF);
+    canvas.drawArc(rect, 0, 2 * math.pi, false, track);
+    canvas.drawArc(rect, -math.pi / 2, math.pi * 1.5, false, arc);
+  }
+
+  @override
+  bool shouldRepaint(_ArcPainter old) => false;
 }
 
 /// Double-tap heart: pops to 135% with a ring burst, then fades.

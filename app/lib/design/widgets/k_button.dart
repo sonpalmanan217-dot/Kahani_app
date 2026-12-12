@@ -29,7 +29,8 @@ enum KButtonVariant {
 
 /// 52-high button, 14 radius, 15/22 semibold label. [height] is a minimum,
 /// so the label can grow with text scaling. With `expand: false` the button
-/// hugs its label (min 120 wide) instead of stretching.
+/// hugs its label (at least [minWidth], 120 by default) instead of
+/// stretching; pass a smaller [minWidth] for compact inline pills.
 class KButton extends StatelessWidget {
   const KButton({
     super.key,
@@ -41,6 +42,7 @@ class KButton extends StatelessWidget {
     this.expand = true,
     this.busy = false,
     this.height = KSize.buttonHeight,
+    this.minWidth = 120,
   });
 
   final String label;
@@ -55,6 +57,9 @@ class KButton extends StatelessWidget {
   /// Shows a pulsing label and ignores taps (no spinners).
   final bool busy;
   final double height;
+
+  /// Minimum width when `expand: false`.
+  final double minWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +107,7 @@ class KButton extends StatelessWidget {
         duration: KMotion.base,
         opacity: disabled ? 0.45 : 1,
         child: Container(
-          constraints: BoxConstraints(minWidth: expand ? 0 : 120, minHeight: height),
+          constraints: BoxConstraints(minWidth: expand ? 0 : minWidth, minHeight: height),
           padding: const EdgeInsets.symmetric(horizontal: 20),
           decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(KRadius.md)),
           child: busy ? _Pulse(child: content) : content,
@@ -148,6 +153,7 @@ class KIconButton extends StatelessWidget {
     this.filled = false,
     this.size = 44,
     this.iconSize = 22,
+    this.leading = false,
   });
 
   final IconData icon;
@@ -162,6 +168,10 @@ class KIconButton extends StatelessWidget {
   final double size;
   final double iconSize;
 
+  /// Leading (back / close at the start of a row): the visible circle sits
+  /// at the start of the hit box so it lines up with the content gutter.
+  final bool leading;
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -175,7 +185,8 @@ class KIconButton extends StatelessWidget {
           width: math.max(size, KSize.tapTarget),
           height: math.max(size, KSize.tapTarget),
         ),
-        child: Center(
+        child: Align(
+          alignment: leading ? AlignmentDirectional.centerStart : Alignment.center,
           child: Container(
             width: size,
             height: size,

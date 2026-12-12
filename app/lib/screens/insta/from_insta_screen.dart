@@ -198,11 +198,11 @@ class _Header extends StatelessWidget {
             right: 0,
             bottom: 0,
             child: Container(
-              color: const Color(0x8C000000),
-              // The design's scrim band is 170 high.
+              // Soft gradient scrim (no hard edge); the fade starts well above the text.
+              decoration: const BoxDecoration(gradient: KScrim.bottomStrong),
               constraints: const BoxConstraints(minHeight: 170),
               alignment: Alignment.bottomLeft,
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+              padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,

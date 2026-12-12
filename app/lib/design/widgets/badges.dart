@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../motion.dart';
@@ -127,10 +129,14 @@ class SectionHeader extends StatelessWidget {
   final VoidCallback? onAction;
   final EdgeInsetsGeometry? padding;
 
-  /// Space below the title (part of the header, so the action's tap area can
-  /// use it without pushing the row down).
-  /// With an action the header is at least 48 high (the action's hit area).
+  /// Space below the title (part of the header), the same with or without an
+  /// action, so every row sits the same distance under its heading.
   final double gap;
+
+  /// With an action the header is 48 high (the action's hit area). The extra
+  /// height goes *above* the 24-high title line, so callers can shorten the
+  /// space before the header by this much and keep the section rhythm.
+  static double slopAbove(double gap) => math.max(0, KSize.tapTarget - 24 - gap);
 
   @override
   Widget build(BuildContext context) {
@@ -138,7 +144,7 @@ class SectionHeader extends StatelessWidget {
     return Padding(
       padding: padding ?? const EdgeInsets.symmetric(horizontal: KSpace.gutter),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
             child: Padding(
@@ -158,15 +164,15 @@ class SectionHeader extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
                 child: Align(
-                  alignment: Alignment.topRight,
+                  alignment: Alignment.bottomRight,
                   widthFactor: 1,
                   heightFactor: 1,
                   child: Padding(
-                    // Baseline-aligned with the 17 px title; the tap area runs
-                    // down through the gap.
-                    padding: EdgeInsets.only(left: KSpace.s4, top: 3, bottom: gap),
+                    // Baseline-aligned with the 17 px title line.
+                    padding: EdgeInsets.only(left: KSpace.s4, bottom: gap + 3),
                     child: Text(
                       actionLabel!,
+                      maxLines: 1,
                       style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
                     ),
                   ),

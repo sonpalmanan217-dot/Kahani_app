@@ -599,6 +599,27 @@ class _Target extends StatefulWidget {
   State<_Target> createState() => _TargetState();
 }
 
+/// The text scaler for a share label: the viewer's own, shrunk only as far
+/// as needed so no single word (e.g. "WhatsApp" at 1.3x) breaks mid-word in a
+/// narrow column. Five short labels, so the measuring is cheap.
+TextScaler _fitWords(String label, TextStyle style, TextScaler scaler, double maxWidth) {
+  if (!maxWidth.isFinite) return scaler;
+  var widest = 0.0;
+  for (final word in label.split(' ')) {
+    final tp = TextPainter(
+      text: TextSpan(text: word, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    if (tp.width > widest) widest = tp.width;
+    tp.dispose();
+  }
+  if (widest <= maxWidth) return scaler;
+  final size = style.fontSize ?? 12;
+  return TextScaler.linear(scaler.scale(size) / size * (maxWidth / widest) * 0.98);
+}
+
 class _TargetState extends State<_Target> with SingleTickerProviderStateMixin {
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
 
@@ -649,12 +670,18 @@ class _TargetState extends State<_Target> with SingleTickerProviderStateMixin {
               child: widget.icon,
             ),
             const SizedBox(height: 6),
-            Text(
-              widget.label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: KText.label.copyWith(letterSpacing: 0, fontWeight: FontWeight.w600, color: c.ink),
+            LayoutBuilder(
+              builder: (context, box) {
+                final style = KText.label.copyWith(letterSpacing: 0, fontWeight: FontWeight.w600, color: c.ink);
+                return Text(
+                  widget.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  textScaler: _fitWords(widget.label, style, MediaQuery.textScalerOf(context), box.maxWidth),
+                  style: style,
+                );
+              },
             ),
           ],
         ),

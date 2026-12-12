@@ -4,8 +4,8 @@ import '../tokens.dart';
 import 'k_button.dart';
 
 /// Shared empty / error state (My List tabs, empty catalog, offline):
-/// a 64 px surface circle with an icon, an optional title, a short message
-/// and an optional compact button. Sits a little above centre and scrolls
+/// a 72 px primary-tinted circle with an icon, an optional title, a short
+/// message, an optional compact button and an optional secondary button. Sits a little above centre and scrolls
 /// if large text makes it taller than the space.
 ///
 /// ```dart
@@ -26,6 +26,8 @@ class KEmptyState extends StatelessWidget {
     this.onAction,
     this.actionIcon,
     this.actionVariant = KButtonVariant.primary,
+    this.secondaryLabel,
+    this.onSecondary,
     this.padding = const EdgeInsets.symmetric(horizontal: KSpace.gutter, vertical: KSpace.s6),
   });
 
@@ -36,6 +38,10 @@ class KEmptyState extends StatelessWidget {
   final VoidCallback? onAction;
   final IconData? actionIcon;
   final KButtonVariant actionVariant;
+
+  /// Optional second, lower-emphasis action under the first.
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -47,11 +53,11 @@ class KEmptyState extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 64,
-            height: 64,
-            decoration: BoxDecoration(color: c.surface, shape: BoxShape.circle),
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.12), shape: BoxShape.circle),
             alignment: Alignment.center,
-            child: Icon(icon, size: 28, color: c.inkMuted),
+            child: Icon(icon, size: 32, color: c.primary),
           ),
           const SizedBox(height: KSpace.s4),
           if (title != null) ...[
@@ -60,18 +66,22 @@ class KEmptyState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: KText.heading.copyWith(color: c.ink),
             ),
-            const SizedBox(height: KSpace.s2),
+            const SizedBox(height: 6),
           ],
           Text(
             message,
             textAlign: TextAlign.center,
-            maxLines: 3,
+            maxLines: 4,
             overflow: TextOverflow.ellipsis,
-            style: KText.body.copyWith(color: c.inkMuted),
+            style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted),
           ),
           if (actionLabel != null && onAction != null) ...[
             const SizedBox(height: KSpace.s5),
             KButton(label: actionLabel!, icon: actionIcon, onTap: onAction, variant: actionVariant, expand: false),
+          ],
+          if (secondaryLabel != null && onSecondary != null) ...[
+            const SizedBox(height: KSpace.s2),
+            KButton(label: secondaryLabel!, onTap: onSecondary, variant: KButtonVariant.secondary, expand: false),
           ],
         ],
       ),

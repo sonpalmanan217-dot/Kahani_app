@@ -312,6 +312,7 @@ class S {
     'सब्सक्रिप्शन अपने-आप रिन्यू होता है, जब तक अवधि ख़त्म होने से कम से कम 24 घंटे पहले रद्द न करें। '
         'भुगतान आपके Play Store / App Store खाते से होगा। स्टोर सेटिंग्स में कभी भी बदलें या रद्द करें।',
   );
+  String get priceInStore => _t('Price in store', 'स्टोर में कीमत');
   String get pricesUnavailable => _t("Couldn't load prices from the store.", 'स्टोर से कीमतें लोड नहीं हो पाईं।');
   String get kahaniPremium => _t('KAHANI PREMIUM', 'कहानी प्रीमियम');
   String get premiumHeadline => _t('Every story. No ads.', 'हर कहानी। कोई विज्ञापन नहीं।');

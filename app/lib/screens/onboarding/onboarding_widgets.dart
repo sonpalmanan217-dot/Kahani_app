@@ -277,6 +277,7 @@ class OnboardingTopBar extends StatelessWidget {
               icon: Icons.chevron_left_rounded,
               iconSize: 28,
               filled: true,
+              leading: true,
               onTap: onBack,
               semanticLabel: s.back,
             ),

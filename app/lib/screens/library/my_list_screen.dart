@@ -559,8 +559,17 @@ class _SavedList extends StatelessWidget {
     final s = S.of(context);
     final c = context.colors;
     final catalog = context.watch<Catalog>();
-    // Rebuild only when the list or the reached episode changes (not on every progress tick).
-    context.select<UserPrefs, String>((p) => p.myList.map((id) => '$id:${_reached(catalog, p, id)}').join(','));
+    // Rebuild only when the list, the reached episode or the progress bar
+    // (in 2% steps) changes, not on every progress tick.
+    context.select<UserPrefs, String>(
+      (p) => p.myList
+          .map((id) {
+            final series = catalog.seriesById(id);
+            final total = series == null ? 0 : catalog.episodeCount(series);
+            return '$id:${_reached(catalog, p, id)}:${(_seriesProgress(catalog, p, id, total) * 50).round()}';
+          })
+          .join(','),
+    );
     final prefs = context.read<UserPrefs>();
 
     if (!catalog.isReady) return _SkeletonList(controller: controller);
@@ -945,53 +954,19 @@ class _Empty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final c = context.colors;
     final pick = playTodaysPick ? context.read<Catalog>().todaysPick(context.read<UserPrefs>().interests) : null;
     void browse() => AppNav.switchTab(context, AppTab.home);
-    return LayoutBuilder(
-      builder: (context, box) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: box.maxHeight),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: KSpace.s8, vertical: KSpace.s6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(color: c.primary.withValues(alpha: 0.12), shape: BoxShape.circle),
-                  child: Icon(icon, size: 32, color: c.primary),
-                ),
-                const SizedBox(height: KSpace.s4),
-                Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: KText.heading.copyWith(color: c.ink),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted),
-                ),
-                const SizedBox(height: KSpace.s5),
-                if (pick != null) ...[
-                  KButton(
-                    label: s.watchTodaysPick,
-                    icon: Icons.play_arrow_rounded,
-                    expand: false,
-                    onTap: () => AppNav.openPlayer(context, pick.id),
-                  ),
-                  const SizedBox(height: KSpace.s2),
-                  KButton(label: s.browseStories, variant: KButtonVariant.secondary, expand: false, onTap: browse),
-                ] else
-                  KButton(label: s.browseStories, expand: false, onTap: browse),
-              ],
-            ),
-          ),
-        ),
-      ),
+    // One shared empty-state look across the app.
+    return KEmptyState(
+      icon: icon,
+      title: title,
+      message: message,
+      padding: const EdgeInsets.symmetric(horizontal: KSpace.s8, vertical: KSpace.s6),
+      actionLabel: pick != null ? s.watchTodaysPick : s.browseStories,
+      actionIcon: pick != null ? Icons.play_arrow_rounded : null,
+      onAction: pick != null ? () => AppNav.openPlayer(context, pick.id) : browse,
+      secondaryLabel: pick != null ? s.browseStories : null,
+      onSecondary: pick != null ? browse : null,
     );
   }
 }

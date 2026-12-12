@@ -301,7 +301,13 @@ class _Header extends StatelessWidget {
           SizedBox(
             height: 48,
             child: Center(
-              child: KButton(label: s.signIn, expand: false, height: 40, onTap: () => AppNav.openLogin(context)),
+              child: KButton(
+                label: s.signIn,
+                expand: false,
+                height: 40,
+                minWidth: 0,
+                onTap: () => AppNav.openLogin(context),
+              ),
             ),
           ),
         ],
@@ -592,6 +598,9 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    // A row with an inline link is taller: pin the icon and trailing control
+    // to the title line (like every other row) instead of the block centre.
+    final top = noteAction != null;
     return Pressable(
       onTap: onTap,
       onLongPress: onLongPress,
@@ -602,8 +611,9 @@ class _Row extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 52),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            padding: EdgeInsets.fromLTRB(14, top ? 10 : 6, 14, top ? 0 : 6),
             child: Row(
+              crossAxisAlignment: top ? CrossAxisAlignment.start : CrossAxisAlignment.center,
               children: [
                 Container(
                   width: 32,
@@ -617,33 +627,43 @@ class _Row extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        label,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.ink),
-                      ),
-                      if (note != null && note!.isNotEmpty)
+                  child: Padding(
+                    // Centres the 20-high title line on the 32 icon.
+                    padding: EdgeInsets.only(top: top ? 6 : 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          note!,
+                          label,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: KText.caption.copyWith(
-                            fontSize: 12,
-                            height: 17 / 12,
-                            fontWeight: FontWeight.w400,
-                            color: c.inkMuted,
-                          ),
+                          style: KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.ink),
                         ),
-                      ?noteAction,
-                    ],
+                        if (note != null && note!.isNotEmpty)
+                          Text(
+                            note!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: KText.caption.copyWith(
+                              fontSize: 12,
+                              height: 17 / 12,
+                              fontWeight: FontWeight.w400,
+                              color: c.inkMuted,
+                            ),
+                          ),
+                        ?noteAction,
+                      ],
+                    ),
                   ),
                 ),
-                if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+                if (trailing != null) ...[
+                  const SizedBox(width: 12),
+                  Padding(
+                    padding: EdgeInsets.only(top: top ? 2 : 0),
+                    child: trailing,
+                  ),
+                ],
               ],
             ),
           ),
