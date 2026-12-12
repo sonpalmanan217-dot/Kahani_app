@@ -1,52 +1,161 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../design/widgets/widgets.dart';
+
 /// Shared chrome for the full-screen video surfaces (Player, Shorts), so
 /// both look the same. The scrims are const: no blur, nothing to cost a frame.
 
-/// Bottom scrim behind titles and captions: a long, soft ramp with no
-/// visible edge across the video.
+/// Bottom scrim behind titles and captions (Jump Cut mockup): clear, then
+/// 60 % black at 40 % of its height, 82 % at the bottom. No visible edge.
 const videoBottomScrim = LinearGradient(
   begin: Alignment.topCenter,
   end: Alignment.bottomCenter,
-  colors: [Color(0x00000000), Color(0x33000000), Color(0x8C000000), Color(0xB3000000)],
-  stops: [0, 0.35, 0.7, 1],
+  colors: [Color(0x00000000), Color(0x99000000), Color(0xD1000000)],
+  stops: [0, 0.4, 1],
 );
 
-/// Right-rail circle: translucent black with a 1 px light hairline so it
-/// stays visible over the dark bottom scrim.
-const railCircle = BoxDecoration(
-  color: Color(0x59000000),
-  shape: BoxShape.circle,
-  border: Border.fromBorderSide(BorderSide(color: Color(0x33FFFFFF))),
+/// Top scrim behind the header (45 % black fading to clear).
+const videoTopScrim = LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  colors: [Color(0x73000000), Color(0x00000000)],
 );
+
+/// Height of [videoBottomScrim] for a [screenHeight]: 46 % of the screen,
+/// at least 340 dp.
+double videoBottomScrimHeight(double screenHeight) => math.max(340, screenHeight * 0.46);
+
+/// Right-rail disc: 35 % black, no blur, no border ([KAccent.railDisc]).
+const railCircle = BoxDecoration(color: KAccent.railDisc, shape: BoxShape.circle);
 
 /// Gap between rail buttons.
 const railGap = 16.0;
 
 /// Shadow under rail labels so they read over bright art.
-const railLabelShadows = [Shadow(color: Color(0x80000000), blurRadius: 4)];
+const railLabelShadows = [Shadow(color: Color(0x99000000), blurRadius: 3, offset: Offset(0, 1))];
 
 /// Phones fill the screen with the vertical video (cropped a little); on
 /// tablets and unfolded foldables (box wider than ~0.65) cropping would cut
 /// faces and captions, so the whole video shows over [VideoBackdrop].
 bool showWholeVideo(Size box) => box.height > 0 && box.width / box.height > 0.65;
 
-/// Blurred, darkened poster behind a letterboxed video (tablets).
+/// Soft, darkened poster behind a letterboxed video (tablets): a 32 px
+/// decode scaled up ([PosterBlur]), never a live blur.
 class VideoBackdrop extends StatelessWidget {
-  const VideoBackdrop({super.key, required this.child});
-  final Widget child;
+  const VideoBackdrop({super.key, required this.source});
+
+  /// Poster image source (`KImage` string).
+  final String source;
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: 24, sigmaY: 24), child: child),
-      const ColoredBox(color: Color(0x99000000)),
-    ],
+  Widget build(BuildContext context) => PosterBlur(source: source, tint: const Color(0x99000000));
+}
+
+/// One rail button (Player and Shorts share it): a 48 dp disc
+/// ([railCircle], or [background]) over a [KText.rail] label. Grows with the
+/// label ("Episodes" at 1.3x text) between 72 and 84 dp, so the disc sits
+/// 36 dp from the screen edge as in the design.
+class VideoRailButton extends StatelessWidget {
+  const VideoRailButton({
+    super.key,
+    required this.label,
+    required this.child,
+    required this.onTap,
+    this.background,
+    this.semanticLabel,
+    this.labelWidget,
+  });
+
+  final String label;
+
+  /// The icon inside the disc.
+  final Widget child;
+  final VoidCallback onTap;
+
+  /// Disc fill; null = [railCircle].
+  final Color? background;
+  final String? semanticLabel;
+
+  /// Replaces the plain label (e.g. an [OdometerText] like count).
+  final Widget? labelWidget;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = KText.rail.copyWith(color: Colors.white, shadows: railLabelShadows);
+    return Pressable(
+      onTap: onTap,
+      semanticLabel: semanticLabel ?? label,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 72, maxWidth: 84),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: KSize.railButton,
+              height: KSize.railButton,
+              decoration: background == null ? railCircle : BoxDecoration(color: background, shape: BoxShape.circle),
+              alignment: Alignment.center,
+              child: child,
+            ),
+            const SizedBox(height: 4),
+            DefaultTextStyle.merge(
+              style: style,
+              child:
+                  labelWidget ??
+                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: style),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A rail icon that pops 1 → 1.25 → 1 (240 ms) when [on] turns true, or
+/// whenever [popTick] changes (double-tap love on an already-liked part).
+class RailPopIcon extends StatefulWidget {
+  const RailPopIcon({super.key, required this.on, required this.icon, this.color = Colors.white, this.popTick = 0});
+
+  final bool on;
+  final IconData icon;
+  final Color color;
+  final int popTick;
+
+  @override
+  State<RailPopIcon> createState() => _RailPopIconState();
+}
+
+class _RailPopIconState extends State<RailPopIcon> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 240));
+  late final Animation<double> _scale = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.25).chain(CurveTween(curve: Curves.easeOut)), weight: 45),
+    TweenSequenceItem(tween: Tween(begin: 1.25, end: 1.0).chain(CurveTween(curve: KMotion.overshoot)), weight: 55),
+  ]).animate(_c);
+
+  @override
+  void didUpdateWidget(RailPopIcon old) {
+    super.didUpdateWidget(old);
+    final pop = (widget.on && !old.on) || widget.popTick != old.popTick;
+    if (pop && !context.reduceMotion) unawaited(_c.forward(from: 0));
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ScaleTransition(
+    scale: _scale,
+    child: AnimatedSwitcher(
+      duration: KMotion.micro,
+      child: Icon(widget.icon, key: ValueKey(widget.icon), size: 26, color: widget.color),
+    ),
   );
 }
 
@@ -62,8 +171,8 @@ class VideoRail extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final n = children.length;
-        // 48 circle + 4 + one 12 px label line per button.
-        final label = MediaQuery.textScalerOf(context).scale(12) * 1.4;
+        // 48 circle + 4 + one 12/16 label line per button.
+        final label = MediaQuery.textScalerOf(context).scale(12) * 16 / 12 + 1;
         final content = n * (48 + 4 + label);
         final gap = n < 2 || !box.maxHeight.isFinite
             ? railGap

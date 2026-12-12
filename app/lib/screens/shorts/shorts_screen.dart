@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -22,7 +23,7 @@ import '../player/video_chrome.dart';
 
 part 'shorts_pages.dart';
 
-/// Screen 12 · Shorts (tab body, pure black).
+/// Screen 12 · Shorts (tab body, a dark stage).
 ///
 /// An endless vertical feed: the clip list loops forever. After every
 /// [AppConfig.shortsNativeAdEvery] clips a native ad page is inserted, but
@@ -274,6 +275,35 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (_warm.add(key)) setState(() {});
   }
 
+  /// The next clip's poster is decoded before the swipe reaches it (the
+  /// page shows it until the first frame: never a black frame).
+  void _precacheNextPoster() {
+    final next = _nextShort;
+    if (next == null) return;
+    final p = KImage.provider(next.poster, cacheWidth: shortPosterCacheWidth);
+    if (p != null) unawaited(precacheImage(p, context, onError: (_, _) {}));
+  }
+
+  /// First Shorts visit of the session for a viewer with no history: the
+  /// feed nudges up 64 dp and springs back, showing that it swipes.
+  static bool _nudgedThisSession = false;
+
+  void _maybeNudge() {
+    if (_nudgedThisSession || !mounted || context.reduceMotion) return;
+    if (context.read<UserPrefs>().hasHistory || !_pageController.hasClients || _feed.length < 2) return;
+    _nudgedThisSession = true;
+    KHaptics.light();
+    final pos = _pageController.position;
+    unawaited(
+      pos.animateTo(64, duration: const Duration(milliseconds: 260), curve: KMotion.emphasized).then((_) {
+        if (!mounted || !_pageController.hasClients) return;
+        final p = _pageController.position;
+        final sim = SpringSimulation(KMotion.dragSpring, p.pixels, 0, 0);
+        unawaited(p.animateTo(0, duration: const Duration(milliseconds: 440), curve: _SpringCurve(sim)));
+      }),
+    );
+  }
+
   /// PageView reports a new page half-way through the drag: only grow the
   /// feed there. The switch itself waits for the swipe to settle.
   void _onPageChanged(int i) => _extendTo(i);
@@ -292,6 +322,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     _extendTo(i);
     _dropAds(all: false);
     _syncPool();
+    _precacheNextPoster();
     // Ad request after the frame, off the swipe.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _maybeLoadAd();
@@ -328,7 +359,10 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     final active = tabActive && _routeVisible && _appVisible;
     if (active != _lastActive) {
       _lastActive = active;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _onActiveChanged(active));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _onActiveChanged(active);
+        if (active) _maybeNudge();
+      });
     }
 
     if (catalog.isReady) _syncShorts(catalog.shorts);
@@ -369,9 +403,12 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent),
-      child: ColoredBox(
-        color: Colors.black,
-        child: Stack(fit: StackFit.expand, children: [body, const _ShortsHeader()]),
+      // A dark stage whatever the app theme (sheets opened from here too).
+      child: KStage(
+        child: ColoredBox(
+          color: Colors.black,
+          child: Stack(fit: StackFit.expand, children: [body, const _ShortsHeader()]),
+        ),
       ),
     );
   }
@@ -393,13 +430,7 @@ class _ShortsHeader extends StatelessWidget {
       top: 0,
       child: Container(
         height: top + 96,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0x80000000), Color(0x00000000)],
-          ),
-        ),
+        decoration: const BoxDecoration(gradient: videoTopScrim),
         padding: EdgeInsets.fromLTRB(KSpace.gutter, top + 8, KSpace.gutter, 0),
         alignment: Alignment.topCenter,
         child: Row(
@@ -434,10 +465,9 @@ class _ShortsSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Dark tokens so the grey shimmer reads on black in either app theme.
-    return Theme(
-      data: Theme.of(context).copyWith(brightness: Brightness.dark, extensions: const [KahaniColors.video]),
-      child: const Shimmer(
+    // Inside the dark stage: the warm shimmer reads on black.
+    return const KStage(
+      child: Shimmer(
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -468,7 +498,7 @@ class _ShortsSkeleton extends StatelessWidget {
                 ],
               ),
             ),
-            Positioned(left: KSpace.gutter, right: KSpace.gutter, bottom: 16, child: Skeleton(height: 48)),
+            Positioned(left: KSpace.gutter, right: KSpace.gutter, bottom: 16, child: Skeleton(height: 52, radius: 26)),
           ],
         ),
       ),
@@ -502,5 +532,19 @@ class _ShortsEmpty extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// A curve that follows a spring simulation from 1 to 0 (the nudge's
+/// spring-back), normalised to 0..1.
+class _SpringCurve extends Curve {
+  const _SpringCurve(this.sim);
+  final SpringSimulation sim;
+
+  @override
+  double transformInternal(double t) {
+    final start = sim.x(0);
+    if (start == 0) return t;
+    return 1 - sim.x(t * 0.44) / start;
   }
 }

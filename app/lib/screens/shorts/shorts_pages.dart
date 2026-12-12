@@ -1,9 +1,7 @@
 part of 'shorts_screen.dart';
 
-/// Design colours that are not tokens: the share button uses WhatsApp green,
-/// the CTA keeps the light-theme saffron with white text (exact design values
-/// on every theme). Rail circles and scrims are shared with the Player
-/// (`video_chrome.dart`).
+/// The share disc uses WhatsApp green. Rail buttons, circles and scrims are
+/// shared with the Player (`video_chrome.dart`).
 const _pauseBg = Color(0x66000000);
 const _shareGreen = KAccent.shareGreen;
 
@@ -31,7 +29,7 @@ class _ClipPage extends StatefulWidget {
   State<_ClipPage> createState() => _ClipPageState();
 }
 
-class _ClipPageState extends State<_ClipPage> {
+class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   late final VideoPool _pool = context.read<VideoPool>();
   VideoPlayerController? _controller;
   bool _failed = false;
@@ -42,9 +40,21 @@ class _ClipPageState extends State<_ClipPage> {
 
   /// The video was ready when the page appeared: no fade from the poster.
   bool _instant = false;
-  final _bursts = <_Burst>[];
-  int _burstId = 0;
+
+  /// Global position of the last double-tap (the hearts burst there).
   Offset? _doubleTapAt;
+
+  /// Double-tap love: pops the rail heart even when already liked.
+  int _likePop = 0;
+
+  /// "Watch full story" rises in 1.2 s after the clip first plays on this
+  /// page (once per page).
+  late final AnimationController _cta = AnimationController(vsync: this, duration: const Duration(milliseconds: 1520));
+  late final Animation<double> _ctaIn = CurvedAnimation(parent: _cta, curve: const Interval(1200 / 1520, 1));
+
+  /// At 60 % of the clip, one ember sweep around the CTA (600 ms), then gone.
+  late final AnimationController _sweep = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
+  bool _swept = false;
 
   String get _key => VideoPool.shortKey(widget.short.id);
 
@@ -62,6 +72,16 @@ class _ClipPageState extends State<_ClipPage> {
     } else if (widget.warm) {
       unawaited(_attachWhenReady());
     }
+    _sweep.addStatusListener((st) {
+      if (st == AnimationStatus.completed && mounted) _sweep.value = 0;
+    });
+    // Design QA (still posters): the CTA rises as if the clip had started.
+    if (widget.active && QaScreens.posterOnly) _startCta();
+  }
+
+  void _startCta() {
+    if (_cta.value > 0 || _cta.isAnimating) return;
+    unawaited(_cta.forward());
   }
 
   @override
@@ -78,6 +98,8 @@ class _ClipPageState extends State<_ClipPage> {
       _userPaused = false;
       _instant = false;
       _healthy = false;
+      _swept = false;
+      _cta.value = 0;
       if (widget.active) unawaited(_load());
       return;
     }
@@ -85,6 +107,7 @@ class _ClipPageState extends State<_ClipPage> {
     if (old.active != widget.active) {
       if (!widget.active) _userPaused = false;
       if (widget.active) _healthy = false;
+      if (widget.active && QaScreens.posterOnly) _startCta();
       _apply();
     }
   }
@@ -93,6 +116,8 @@ class _ClipPageState extends State<_ClipPage> {
   void dispose() {
     _detach();
     PlaybackWakelock.set(this, false);
+    _cta.dispose();
+    _sweep.dispose();
     super.dispose();
   }
 
@@ -162,8 +187,16 @@ class _ClipPageState extends State<_ClipPage> {
         unawaited(_load());
       } else {
         setState(() => _failed = true);
+        // The story is still one tap away.
+        _cta.value = 1;
       }
       return;
+    }
+    if (widget.active && v.isPlaying) _startCta();
+    // 60 %: one ember sweep around "Watch full story".
+    if (!_swept && widget.active && v.duration > Duration.zero && v.position >= v.duration * 0.6) {
+      _swept = true;
+      if (!context.reduceMotion) unawaited(_sweep.forward(from: 0));
     }
     // Healthy = 2 s played and 10 s (or the rest) downloaded ahead, so the
     // next clip's preload does not starve this one on weak 4G.
@@ -210,11 +243,18 @@ class _ClipPageState extends State<_ClipPage> {
     unawaited(_load());
   }
 
+  /// Double-tap love: like, a burst of hearts at the finger, the rail heart
+  /// pops.
   void _onDoubleTap(Size size) {
-    HapticFeedback.lightImpact();
+    KHaptics.light();
     unawaited(context.read<UserPrefs>().like(widget.short.id));
-    final at = _doubleTapAt ?? size.center(Offset.zero);
-    setState(() => _bursts.add(_Burst(_burstId++, at)));
+    var at = _doubleTapAt;
+    if (at == null) {
+      final box = context.findRenderObject();
+      at = box is RenderBox && box.hasSize ? box.localToGlobal(size.center(Offset.zero)) : Offset.zero;
+    }
+    KBurst.show(context, globalPosition: at, kind: BurstKind.hearts);
+    setState(() => _likePop++);
   }
 
   Future<void> _toggleLike() => context.read<UserPrefs>().toggleLike(widget.short.id);
@@ -243,26 +283,27 @@ class _ClipPageState extends State<_ClipPage> {
     final liked = context.select<UserPrefs, bool>((p) => p.isLiked(short.id));
     final saved = context.select<UserPrefs, bool>((p) => p.inMyList(short.seriesId));
     final c = _valid ? _controller : null;
-    final reduce = context.reduceMotion;
     final top = MediaQuery.paddingOf(context).top;
+    final title = short.titleFor(s.lang);
+    final caption = short.captionFor(s.lang);
+    final likes = s.compactCount(short.likes + (liked ? 1 : 0));
 
     return LayoutBuilder(
       builder: (context, box) {
         final size = box.biggest;
-        // Tablets / unfolded foldables: the whole clip over a blurred poster.
+        // Tablets / unfolded foldables: the whole clip over a soft poster.
         final whole = showWholeVideo(size);
         return Stack(
           fit: StackFit.expand,
           children: [
-            if (whole)
-              VideoBackdrop(
-                child: KImage(short.poster, seed: short.seriesId, placeholderColor: Colors.black, cacheWidth: 360),
-              ),
-            // Poster until the first frame, then the looping video.
+            if (whole) VideoBackdrop(source: short.poster),
+            // Poster until the first frame, then the looping video (never a
+            // black frame).
             KImage(
               short.poster,
               seed: short.seriesId,
               placeholderColor: Colors.black,
+              cacheWidth: shortPosterCacheWidth,
               fit: whole ? BoxFit.contain : BoxFit.cover,
             ),
             // FLAG_SECURE / capture blur / watermark while this clip is on screen.
@@ -274,57 +315,47 @@ class _ClipPageState extends State<_ClipPage> {
                   ? const SizedBox.expand()
                   // Poster → first frame without a hard cut (instant when
                   // the clip was ready before the page appeared).
-                  : TweenAnimationBuilder<double>(
+                  : _ClipFade(
                       key: ObjectKey(c),
-                      tween: Tween(begin: _instant || reduce ? 1 : 0, end: 1),
-                      duration: KMotion.imageFade,
-                      builder: (context, o, child) => o >= 1 ? child! : Opacity(opacity: o, child: child),
+                      instant: _instant,
                       child: RepaintBoundary(
                         child: _VideoCover(controller: c, whole: whole),
                       ),
                     ),
             ),
 
-            // Tap = pause/play, double-tap = like (heart pop at the finger).
+            // Tap = pause/play, double-tap = like (hearts at the finger).
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: _togglePause,
-              onDoubleTapDown: (d) => _doubleTapAt = d.localPosition,
+              onDoubleTapDown: (d) => _doubleTapAt = d.globalPosition,
               onDoubleTap: () => _onDoubleTap(size),
             ),
             IgnorePointer(
               child: AnimatedOpacity(
                 opacity: _userPaused && c != null ? 1 : 0,
-                duration: KMotion.base,
+                duration: const Duration(milliseconds: 150),
                 child: Center(
                   child: Container(
                     width: 72,
                     height: 72,
                     decoration: const BoxDecoration(color: _pauseBg, shape: BoxShape.circle),
-                    child: const Icon(Icons.play_arrow_rounded, size: 44, color: Colors.white),
+                    child: const Icon(Icons.play_arrow_rounded, size: 42, color: Colors.white),
                   ),
                 ),
               ),
             ),
 
             // Soft bottom scrim behind the text block and CTA (same ramp as the Player).
-            const Positioned(
+            Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height: 320,
-              child: IgnorePointer(
+              height: videoBottomScrimHeight(size.height) - 40,
+              child: const IgnorePointer(
                 child: DecoratedBox(decoration: BoxDecoration(gradient: videoBottomScrim)),
               ),
             ),
-
-            for (final b in _bursts)
-              _HeartBurst(
-                key: ValueKey(b.id),
-                at: b.at,
-                reduce: reduce,
-                onDone: () => setState(() => _bursts.removeWhere((x) => x.id == b.id)),
-              ),
 
             if (_failed)
               Align(
@@ -337,7 +368,7 @@ class _ClipPageState extends State<_ClipPage> {
                       child: Text(
                         s.videoError,
                         textAlign: TextAlign.center,
-                        style: KText.bodyStrong.copyWith(color: Colors.white),
+                        style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), s.videoError),
                       ),
                     ),
                     const SizedBox(height: KSpace.s3),
@@ -346,35 +377,40 @@ class _ClipPageState extends State<_ClipPage> {
                 ),
               ),
 
-            // Right rail: below the header's search button, above the
-            // captions, whatever the phone height and text size.
+            // Right rail (same as the Player's): below the header's search
+            // button, above the captions, whatever the phone height and text
+            // size.
             Positioned(
               right: 0,
               top: top + 56,
               bottom: 178,
               child: VideoRail(
                 children: [
-                  _RailButton(
-                    icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    iconColor: liked ? KAccent.heartRed : Colors.white,
-                    label: s.compactCount(short.likes + (liked ? 1 : 0)),
-                    semanticLabel: s.compactCount(short.likes + (liked ? 1 : 0)),
-                    pop: liked,
+                  VideoRailButton(
+                    label: likes,
+                    semanticLabel: likes,
                     onTap: () => unawaited(_toggleLike()),
+                    labelWidget: OdometerText(
+                      likes,
+                      style: KText.rail.copyWith(color: Colors.white, shadows: railLabelShadows),
+                    ),
+                    child: RailPopIcon(
+                      on: liked,
+                      popTick: _likePop,
+                      icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      color: liked ? KAccent.heartRed : Colors.white,
+                    ),
                   ),
-                  _RailButton(
-                    icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                  VideoRailButton(
                     label: saved ? s.saved : s.save,
-                    semanticLabel: saved ? s.saved : s.save,
-                    pop: saved,
                     onTap: () => unawaited(_toggleSave(s)),
+                    child: RailPopIcon(on: saved, icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded),
                   ),
-                  _RailButton(
-                    icon: Icons.ios_share_rounded,
-                    background: _shareGreen,
+                  VideoRailButton(
                     label: s.share,
-                    semanticLabel: s.share,
+                    background: _shareGreen,
                     onTap: _share,
+                    child: const Icon(Icons.share_rounded, size: 24, color: Colors.white),
                   ),
                 ],
               ),
@@ -383,8 +419,8 @@ class _ClipPageState extends State<_ClipPage> {
             // Series line, title, caption.
             Positioned(
               left: KSpace.gutter,
-              right: 76,
-              bottom: 78,
+              right: 88,
+              bottom: 82,
               // Only the series line + title open the series; the caption
               // lets taps through to the video (tap to pause).
               child: Column(
@@ -407,34 +443,36 @@ class _ClipPageState extends State<_ClipPage> {
                               series: series.titleFor(s.lang),
                               full: s.seriesEpisodeOf(series.titleFor(s.lang), linked?.episodeNumber ?? 1, total),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 4),
                           ],
                           Text(
-                            short.titleFor(s.lang),
+                            title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: KText.title.copyWith(
-                              color: Colors.white,
-                              fontSize: 19,
-                              height: 26 / 19,
-                              fontWeight: FontWeight.w700,
+                            style: KText.forText(
+                              KText.title.copyWith(color: Colors.white, shadows: railLabelShadows),
+                              title,
                             ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  if (short.captionFor(s.lang).isNotEmpty) ...[
-                    const SizedBox(height: 6),
+                  if (caption.isNotEmpty) ...[
+                    const SizedBox(height: 4),
                     IgnorePointer(
                       child: Text(
-                        short.captionFor(s.lang),
+                        caption,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: KText.caption.copyWith(
-                          color: Colors.white.withValues(alpha: .9),
-                          fontWeight: FontWeight.w400,
-                          height: 19 / 13,
+                        style: KText.forText(
+                          KText.body.copyWith(
+                            fontSize: 14,
+                            height: 20 / 14,
+                            color: const Color(0xCCFFFFFF),
+                            shadows: railLabelShadows,
+                          ),
+                          caption,
                         ),
                       ),
                     ),
@@ -444,18 +482,29 @@ class _ClipPageState extends State<_ClipPage> {
             ),
 
             // "Watch full story · N episodes" → series + player at ep 1.
+            // Rises in 1.2 s after the clip first starts on this page.
             if (series != null)
               Positioned(
                 left: KSpace.gutter,
                 right: KSpace.gutter,
                 bottom: 16,
-                child: _FullStoryButton(
-                  label: s.watchFullStory(total),
-                  onTap: () => unawaited(AppNav.openShortsFullStory(context, short.seriesId)),
+                child: _CtaIn(
+                  animation: _ctaIn,
+                  child: CountdownBorder(
+                    progress: _sweep,
+                    radius: 26,
+                    color: KAccent.emberOnVideo,
+                    child: KButton(
+                      label: s.watchFullStory(total),
+                      icon: Icons.play_arrow_rounded,
+                      variant: KButtonVariant.video,
+                      onTap: () => unawaited(AppNav.openShortsFullStory(context, short.seriesId)),
+                    ),
+                  ),
                 ),
               ),
 
-            // Playback progress (white on 25 % white), flush with the tab bar.
+            // Playback progress (ember), flush with the tab bar.
             if (c != null) Positioned(left: 0, right: 0, bottom: 0, height: 3, child: _ProgressLine(controller: c)),
           ],
         );
@@ -464,10 +513,70 @@ class _ClipPageState extends State<_ClipPage> {
   }
 }
 
-class _Burst {
-  _Burst(this.id, this.at);
-  final int id;
-  final Offset at;
+/// Decode width of a Shorts poster (the page and the next-clip precache
+/// share it).
+const shortPosterCacheWidth = 720;
+
+/// Poster → first frame fade (180 ms), a FadeTransition (no layer once
+/// opaque). Instant when the clip was ready before the page appeared.
+class _ClipFade extends StatefulWidget {
+  const _ClipFade({super.key, required this.instant, required this.child});
+  final bool instant;
+  final Widget child;
+
+  @override
+  State<_ClipFade> createState() => _ClipFadeState();
+}
+
+class _ClipFadeState extends State<_ClipFade> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(
+    vsync: this,
+    duration: KMotion.videoFade,
+    value: widget.instant ? 1 : 0,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (context.reduceMotion) {
+      _a.value = 1;
+    } else if (_a.value < 1 && !_a.isAnimating) {
+      unawaited(_a.forward());
+    }
+  }
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
+}
+
+/// The CTA's entrance: slides up 16 dp and fades in (overshoot). Taps pass
+/// through until it is in.
+class _CtaIn extends StatelessWidget {
+  const _CtaIn({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final curved = CurvedAnimation(parent: animation, curve: KMotion.overshoot);
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, child) => IgnorePointer(
+        ignoring: animation.value < 1,
+        child: Transform.translate(
+          offset: Offset(0, 16 * (1 - curved.value)),
+          child: FadeTransition(opacity: animation, child: child),
+        ),
+      ),
+      child: child,
+    );
+  }
 }
 
 /// Fills the page with the video, cropped like `object-fit: cover`; on
@@ -489,7 +598,7 @@ class _VideoCover extends StatelessWidget {
   }
 }
 
-/// 3 px progress bar; rebuilds only itself on each video tick.
+/// 3 dp ember progress; rebuilds only itself on each video tick.
 class _ProgressLine extends StatelessWidget {
   const _ProgressLine({required this.controller});
   final VideoPlayerController controller;
@@ -503,256 +612,8 @@ class _ProgressLine extends StatelessWidget {
           builder: (context, v, _) {
             final total = v.duration.inMilliseconds;
             final f = total <= 0 ? 0.0 : (v.position.inMilliseconds / total).clamp(0.0, 1.0);
-            return ColoredBox(
-              color: const Color(0x40FFFFFF),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: FractionallySizedBox(
-                  widthFactor: f,
-                  heightFactor: 1,
-                  child: const ColoredBox(color: Colors.white),
-                ),
-              ),
-            );
+            return EmberProgress(value: f, height: 3, radius: 0, onVideo: true);
           },
-        ),
-      ),
-    );
-  }
-}
-
-/// 48 px translucent circle + 12/600 label. Pops when [pop] turns on.
-class _RailButton extends StatelessWidget {
-  const _RailButton({
-    required this.icon,
-    required this.label,
-    required this.semanticLabel,
-    required this.onTap,
-    this.iconColor = Colors.white,
-    this.background,
-    this.pop = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final String semanticLabel;
-  final VoidCallback onTap;
-  final Color iconColor;
-
-  /// Fill colour; null = the shared translucent rail circle.
-  final Color? background;
-  final bool pop;
-
-  @override
-  Widget build(BuildContext context) {
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: semanticLabel,
-      child: SizedBox(
-        width: 72,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: background == null ? railCircle : BoxDecoration(color: background, shape: BoxShape.circle),
-              alignment: Alignment.center,
-              child: _Pop(
-                on: pop,
-                child: AnimatedSwitcher(
-                  duration: KMotion.fast,
-                  child: Icon(icon, key: ValueKey(icon), size: 24, color: iconColor),
-                ),
-              ),
-            ),
-            const SizedBox(height: 4),
-            // The rail is 72 wide (circle centred 36 px from the edge, as in the
-            // design) so Hindi labels like "48 हज़ार" fit.
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: KText.caption.copyWith(
-                color: Colors.white,
-                fontSize: 12,
-                height: 16 / 12,
-                fontWeight: FontWeight.w600,
-                shadows: railLabelShadows,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Small scale pop (1 → 1.25 → 1, 300 ms) when [on] flips to true.
-class _Pop extends StatefulWidget {
-  const _Pop({required this.on, required this.child});
-  final bool on;
-  final Widget child;
-
-  @override
-  State<_Pop> createState() => _PopState();
-}
-
-class _PopState extends State<_Pop> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: KMotion.like);
-  late final Animation<double> _scale = TweenSequence<double>([
-    TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.25).chain(CurveTween(curve: Curves.easeOut)), weight: 45),
-    TweenSequenceItem(tween: Tween(begin: 1.25, end: 1.0).chain(CurveTween(curve: KMotion.overshoot)), weight: 55),
-  ]).animate(_c);
-
-  @override
-  void didUpdateWidget(covariant _Pop old) {
-    super.didUpdateWidget(old);
-    if (widget.on && !old.on && !context.reduceMotion) unawaited(_c.forward(from: 0));
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => ScaleTransition(scale: _scale, child: widget.child);
-}
-
-/// Double-tap heart: pops to 135 % with a ring burst in 300 ms, then fades.
-/// Reduce motion → a plain fade in/out.
-class _HeartBurst extends StatefulWidget {
-  const _HeartBurst({super.key, required this.at, required this.reduce, required this.onDone});
-  final Offset at;
-  final bool reduce;
-  final VoidCallback onDone;
-
-  @override
-  State<_HeartBurst> createState() => _HeartBurstState();
-}
-
-class _HeartBurstState extends State<_HeartBurst> with SingleTickerProviderStateMixin {
-  static const _size = 96.0;
-  // 300 ms pop + hold + fade = 750 ms; the pop is the first 40 %.
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 750));
-
-  late final Animation<double> _scale = TweenSequence<double>([
-    TweenSequenceItem(
-      tween: Tween(begin: 0.4, end: KMotion.likeScale).chain(CurveTween(curve: KMotion.easeOut)),
-      weight: 40,
-    ),
-    TweenSequenceItem(
-      tween: Tween(begin: KMotion.likeScale, end: 1.0).chain(CurveTween(curve: Curves.easeInOut)),
-      weight: 20,
-    ),
-    TweenSequenceItem(tween: ConstantTween(1.0), weight: 40),
-  ]).animate(_c);
-
-  late final Animation<double> _opacity = TweenSequence<double>([
-    TweenSequenceItem(tween: Tween(begin: 0.0, end: 1.0), weight: 15),
-    TweenSequenceItem(tween: ConstantTween(1.0), weight: 55),
-    TweenSequenceItem(tween: Tween(begin: 1.0, end: 0.0), weight: 30),
-  ]).animate(_c);
-
-  late final Animation<double> _ring = CurvedAnimation(
-    parent: _c,
-    curve: const Interval(0, 0.45, curve: Curves.easeOut),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    _c.forward().whenComplete(() {
-      if (mounted) widget.onDone();
-    });
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    const box = _size * 2.4;
-    return Positioned(
-      left: widget.at.dx - box / 2,
-      top: widget.at.dy - box / 2,
-      width: box,
-      height: box,
-      child: IgnorePointer(
-        child: AnimatedBuilder(
-          animation: _c,
-          builder: (context, _) {
-            const heart = Icon(Icons.favorite_rounded, size: _size, color: KAccent.heartRed);
-            if (widget.reduce) {
-              return Center(
-                child: Opacity(opacity: _opacity.value, child: heart),
-              );
-            }
-            final r = _ring.value;
-            return Stack(
-              alignment: Alignment.center,
-              children: [
-                if (r < 1)
-                  Opacity(
-                    opacity: (1 - r) * 0.8,
-                    child: Container(
-                      width: _size * (0.8 + 1.4 * r),
-                      height: _size * (0.8 + 1.4 * r),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: KAccent.heartRed, width: 3 * (1 - r) + 1),
-                      ),
-                    ),
-                  ),
-                Opacity(
-                  opacity: _opacity.value,
-                  child: Transform.scale(scale: _scale.value, child: heart),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-/// 48-high saffron CTA, 14 radius, play glyph + 15/600 label (design values).
-class _FullStoryButton extends StatelessWidget {
-  const _FullStoryButton({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    const fg = Color(0xFFFFFFFF);
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: Container(
-        height: 48,
-        padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
-        decoration: BoxDecoration(color: KahaniColors.light.primary, borderRadius: BorderRadius.circular(KRadius.md)),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.play_arrow_rounded, size: 20, color: fg),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: KText.bodyStrong.copyWith(color: fg),
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -778,7 +639,12 @@ class _AdPage extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            KBadge(s.sponsored, tone: KBadgeTone.outline),
+            Text(
+              s.sponsored,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: KText.forText(KText.kickerSmall.copyWith(color: const Color(0xB3FFFFFF)), s.sponsored),
+            ),
             const SizedBox(height: KSpace.s3),
             SizedBox(
               height: 320,
@@ -848,8 +714,8 @@ class _GlassPill extends StatelessWidget {
   }
 }
 
-/// "Ramayan · Episode 1 of 32": a long series name is ellipsised, the
-/// "· Episode n of N" part always stays visible.
+/// "RAMAYAN · EPISODE 1 OF 32" (a tracked kicker): a long series name is
+/// ellipsised, the "· Episode n of N" part always stays visible.
 class _SeriesLine extends StatelessWidget {
   const _SeriesLine({required this.series, required this.full});
   final String series;
@@ -857,9 +723,12 @@ class _SeriesLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = KText.caption.copyWith(color: Colors.white.withValues(alpha: .9), fontWeight: FontWeight.w600);
+    final style = KText.forText(
+      KText.kickerSmall.copyWith(color: const Color(0xCCFFFFFF), shadows: railLabelShadows),
+      full,
+    );
     if (!full.startsWith(series) || series.isEmpty) {
-      return Text(full, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+      return Text(full.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
     }
     return Row(
       children: [
@@ -867,14 +736,14 @@ class _SeriesLine extends StatelessWidget {
           // longestLine: an ellipsised name shrinks to its glyphs, so the
           // suffix sits right after the "…" (no gap).
           child: Text(
-            series,
+            series.toUpperCase(),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textWidthBasis: TextWidthBasis.longestLine,
             style: style,
           ),
         ),
-        Text(full.substring(series.length), maxLines: 1, style: style),
+        Text(full.substring(series.length).toUpperCase(), maxLines: 1, style: style),
       ],
     );
   }
