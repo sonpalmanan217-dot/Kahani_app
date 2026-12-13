@@ -280,7 +280,7 @@ Messages: `s.downloadLimit(AppConfig.freeDownloadLimit)`, `s.downloadFailed`, `s
 
 ### InstallHandoff (`lib/services/install_handoff.dart`)
 First open after installing from a share link (backend/cloudflare-links): `handoff.run(newViewer: !prefs.onboardingDone)` → `kahani://` link or null, once per install.
-Android: Play Install Referrer (`kahani_code=K482` / `kahani_ep=<id>`, channel `kahani/install`, `InstallReferrer.kt`); iOS: clipboard marker `kahani:K482` / `kahani:e/<id>` (read only if `Clipboard.hasStrings()`, cleared after).
+Android: Play Install Referrer (`kahani_code=K482` / `kahani_ep=<id>`, channel `kahani/install`, `InstallReferrer.kt`); iOS: the share link the share page copied (`<SHARE_BASE_URL>/k482`, `/code/K482`, `/e/<id>`; older `kahani:K482` marker still parsed), read only if iOS `UIPasteboard.detectPatterns` sees a web link (`kahani/platform` › `clipboardHasWebUrl`, no paste prompt), cleared after.
 main.dart hands the link to `DeepLinkController.handle`; `links.waitFor(...)` makes `AppNav.afterSplash` wait for it (max 5 s). Pure parsers: `linkFromInstallReferrer`, `linkFromClipboard`.
 
 ### Analytics (`lib/services/analytics.dart`) and CrashReporting (`lib/services/crash_reporting.dart`)

@@ -480,7 +480,7 @@ class _FromInstagramPill extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const BrandLogo(ShareBrand.instagram, size: 16, color: ink),
+            const Icon(Icons.movie_filter_outlined, size: 16, color: ink),
             const SizedBox(width: 8),
             Text(
               s.fromInstagram,
@@ -707,7 +707,8 @@ class _PartCard extends StatelessWidget {
     final prefs = context.read<UserPrefs>();
     final gate = access.gate(episode);
     final locked = gate != Gate.open;
-    final premium = gate == Gate.premiumOnly || gate == Gate.hidden;
+    // Gold Premium look only where Premium can be bought (never on Android v1).
+    final premium = gate == Gate.premiumOnly || (gate == Gate.hidden && access.premiumAvailable);
     final n = partNumberOf(episode);
     final String state;
     if (prefs.isCompleted(episode.id)) {
@@ -718,7 +719,8 @@ class _PartCard extends StatelessWidget {
         Gate.adOrPremium => s.oneAdUnlocks(
           access.adBatch(episode).where((e) => access.gate(e) == Gate.adOrPremium).length.clamp(1, 99),
         ),
-        Gate.premiumOnly || Gate.hidden => s.premiumOnlyLabel,
+        Gate.premiumOnly => s.premiumOnlyLabel,
+        Gate.hidden => access.premiumAvailable ? s.premiumOnlyLabel : s.lockedLabel,
       };
     }
     final progress = prefs.progressFraction(episode.id, episode.durationSec);

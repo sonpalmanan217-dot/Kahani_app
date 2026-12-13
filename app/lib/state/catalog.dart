@@ -25,7 +25,8 @@ class SearchResult {
 /// Loads the cached copy first (instant, offline), then refreshes.
 /// Episodes not out yet (publish_at in the future) are never exposed.
 /// With [hideExclusive], Premium-only (exclusive) series, their episodes and
-/// shorts are not exposed either (a build where Premium cannot be bought).
+/// shorts are not exposed either, nor Premium-access parts of normal series
+/// (a build where Premium cannot be bought).
 class Catalog extends ChangeNotifier {
   Catalog({required this.repository, this.cache, DateTime Function()? clock, this.hideExclusive = false})
     : _clock = clock ?? DateTime.now;
@@ -33,9 +34,12 @@ class Catalog extends ChangeNotifier {
   final ContentRepository repository;
   final CatalogCache? cache;
 
-  /// Drop exclusive series everywhere: lists, search, codes, links, shorts.
-  /// Set when Premium is unavailable on this platform (e.g. Android v1), so
-  /// there is no Premium-only story the viewer could never watch.
+  /// Drop exclusive series everywhere: lists, search, codes, links, shorts;
+  /// and drop `access: premium` parts of normal series (the server opens them
+  /// only with Premium, never with an ad). Set when Premium is unavailable on
+  /// this platform (e.g. Android v1), so there is no Premium-only story or
+  /// part the viewer could never watch, and no rewarded ad is offered for a
+  /// part the server would refuse.
   final bool hideExclusive;
   final DateTime Function() _clock;
 
@@ -171,6 +175,7 @@ class Catalog extends ChangeNotifier {
     DateTime? nextReveal;
     for (final e in data.episodes) {
       if (drop.contains(e.seriesId)) continue;
+      if (hideExclusive && e.access == EpisodeAccess.premium) continue;
       if (!isScheduled(e, at)) {
         visible.add(e);
       } else if (nextReveal == null || e.publishAt.isBefore(nextReveal)) {

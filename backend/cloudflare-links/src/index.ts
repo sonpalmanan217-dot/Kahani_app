@@ -8,6 +8,8 @@
 //   GET /.well-known/apple-app-site-association, /apple-app-site-association
 //                                           iOS Universal Links (from env)
 //   GET /app-ads.txt                        AdMob seller line (from env APP_ADS_TXT)
+//   GET /robots.txt                         allows every crawler (AdMob's app-ads.txt crawler
+//                                           obeys robots.txt); share pages carry noindex instead
 //   GET /healthz                            "ok"
 //
 // No cookies, no analytics, no third-party requests.
@@ -23,17 +25,32 @@ export interface Env {
   ANDROID_PACKAGE?: string;
   /** Release signing SHA-256 fingerprint(s), comma-separated (Play Console > App integrity). */
   ANDROID_SHA256?: string;
-  /** App Store page, e.g. https://apps.apple.com/app/id1234567890. Empty = "coming soon on iPhone". */
+  /**
+   * App Store page, e.g. https://apps.apple.com/app/id1234567890. Empty = share pages on
+   * iPhone show an "Open in the Kahani app" (kahani://) button and the code instead.
+   */
   APP_STORE_URL?: string;
+  /** "false" while the Play listing is not public (closed test): no Play buttons. Default "true". */
+  PLAY_LIVE?: string;
   /** "<TeamID>.<bundle id>", e.g. ABCDE12345.com.kahani.kahani (comma-separate several). */
   IOS_APP_ID?: string;
   /** Optional: unknown paths (e.g. /terms) redirect here instead of a 404 page. */
   WEBSITE_URL?: string;
   /** app-ads.txt body, e.g. "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0". Empty = 404. */
   APP_ADS_TXT?: string;
+  /** Keep-alive: Supabase project URL + publishable key (both public). Empty = no ping. */
+  SUPABASE_URL?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
 }
 
 const DEFAULT_PACKAGE = "com.kahani.kahani";
+
+export const ROBOTS_TXT = "User-agent: *\nAllow: /\n";
+
+/** Instagram's in-app browser adds "Instagram" to the user agent; reel links may add ?src=ig. */
+export function cameFromInstagram(userAgent: string | null, url: URL): boolean {
+  return /instagram/i.test(userAgent ?? "") || url.searchParams.get("src") === "ig";
+}
 
 function headers(type: string, cache: string, extra: Record<string, string> = {}): Headers {
   const h = new Headers({ "Content-Type": type, "Cache-Control": cache, ...extra });
@@ -90,7 +107,9 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
     });
   }
   if (path === "/favicon.ico" || path === "/robots.txt") {
-    const body = path === "/robots.txt" ? "User-agent: *\nDisallow: /\n" : null;
+    // Never "Disallow: /": Google's app-ads.txt crawler obeys robots.txt, and the legal
+    // pages must be readable. Share pages opt out of indexing with noindex instead.
+    const body = path === "/robots.txt" ? ROBOTS_TXT : null;
     return new Response(body, { status: body ? 200 : 404, headers: headers("text/plain", "public, max-age=86400") });
   }
 
@@ -105,14 +124,18 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
 
   const story = target ? findStory(await loadCatalog((env.CATALOG_URL ?? "").trim(), fetcher), target) : null;
   const n = nonce();
+  const ua = req.headers.get("User-Agent");
   const html = renderPage({
     target,
     story,
-    platform: platformOf(req.headers.get("User-Agent")),
+    platform: platformOf(ua),
     androidPackage: pkg,
     appStoreUrl: (env.APP_STORE_URL ?? "").trim(),
+    playLive: (env.PLAY_LIVE ?? "").trim().toLowerCase() !== "false",
+    fromInstagram: cameFromInstagram(ua, url),
     nonce: n,
     url: `${url.origin}${path}`,
+    origin: url.origin,
   });
   const csp = [
     "default-src 'none'",
@@ -123,13 +146,28 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
     "form-action 'none'",
     "frame-ancestors 'none'",
   ].join("; ");
+  const indexable = !target && path === "/";
   return new Response(req.method === "HEAD" ? null : html, {
     status: target || path === "/" ? 200 : 404,
     headers: headers("text/html; charset=utf-8", "private, max-age=60", {
       "Content-Security-Policy": csp,
       Vary: "User-Agent",
+      ...(indexable ? {} : { "X-Robots-Tag": "noindex" }),
     }),
   });
+}
+
+/**
+ * Keep-alive (cron, every 6 h): one tiny public read so the Supabase project always has
+ * outside traffic and the Free plan never pauses it for inactivity. Zero Edge Function calls.
+ */
+export async function keepAlive(env: Env, fetcher: typeof fetch = fetch): Promise<number> {
+  const base = (env.SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+  const key = (env.SUPABASE_PUBLISHABLE_KEY ?? "").trim();
+  if (!base || !key) return 0;
+  const res = await fetcher(`${base}/rest/v1/genres?select=id&limit=1`, { headers: { apikey: key } });
+  if (!res.ok) console.error(`keep-alive: Supabase answered ${res.status}`);
+  return res.status;
 }
 
 export default {
@@ -139,5 +177,8 @@ export default {
     } catch {
       return new Response("error", { status: 500, headers: headers("text/plain", "no-store") });
     }
+  },
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(keepAlive(env).then(() => undefined, (e) => console.error("keep-alive failed", e)));
   },
 } satisfies ExportedHandler<Env>;

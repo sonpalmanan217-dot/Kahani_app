@@ -82,8 +82,12 @@ void main() {
       expect(g(ep(access: EpisodeAccess.premium, publishAt: past), premium: true), Gate.open);
     });
 
-    test('premium unavailable never strands an episode', () {
-      expect(g(ep(access: EpisodeAccess.premium, publishAt: past), avail: false), Gate.adOrPremium);
+    test('premium unavailable: a Premium part is hidden, never offered for an ad the server refuses', () {
+      expect(g(ep(access: EpisodeAccess.premium, publishAt: past), avail: false), Gate.hidden);
+      expect(g(ep(access: EpisodeAccess.premium, publishAt: past), avail: false), isNot(Gate.adOrPremium));
+      // Ad parts still take an ad; Premium still opens everything that is out.
+      expect(g(ep(access: EpisodeAccess.ad, publishAt: past), avail: false), Gate.adOrPremium);
+      expect(g(ep(access: EpisodeAccess.premium, publishAt: past), avail: false, premium: true), Gate.open);
       expect(g(ep(publishAt: soon), avail: false), Gate.hidden);
     });
 

@@ -35,6 +35,9 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
   bool _restoring = false;
   String? _error;
 
+  /// A neutral status line (e.g. "Waiting for approval"), not an error.
+  String? _note;
+
   /// Premium crowning (§7.9): the crown drops onto the CTA, gold flecks
   /// burst, the label becomes "You're Premium now", then the screen pops.
   late final AnimationController _crown = AnimationController(
@@ -102,6 +105,7 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
     setState(() {
       _buying = true;
       _error = null;
+      _note = null;
     });
     final outcome = await premium.buy(plan);
     if (!mounted) return;
@@ -115,6 +119,9 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
         unawaited(_crown.forward(from: 0));
       case PurchaseOutcome.cancelled:
         break;
+      case PurchaseOutcome.pending:
+        // Not an error: Premium starts by itself once approved.
+        setState(() => _note = s.purchasePending);
       case PurchaseOutcome.failed:
         setState(() => _error = s.purchaseFailed);
       case PurchaseOutcome.unavailable:
@@ -128,15 +135,26 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
     setState(() {
       _restoring = true;
       _error = null;
+      _note = null;
     });
-    final ok = await context.read<PremiumService>().restore();
+    final r = await context.read<PremiumService>().restore();
     if (!mounted) return;
     setState(() => _restoring = false);
-    if (ok) {
-      _finish(toast: s.welcomePremium);
-    } else {
-      setState(() => _error = s.nothingToRestore);
+    switch (r) {
+      case RestoreOutcome.restored:
+        _finish(toast: s.welcomePremium);
+      case RestoreOutcome.none:
+        setState(() => _error = s.nothingToRestore);
+      case RestoreOutcome.error:
+        setState(() => _error = s.restoreFailed);
     }
+  }
+
+  /// Opens the store page where the subscription is managed or cancelled.
+  Future<void> _manage() async {
+    final uri = await context.read<PremiumService>().manageSubscriptionUri();
+    if (!mounted || uri == null) return;
+    await _open(uri);
   }
 
   Future<void> _open(Uri uri) async {
@@ -254,20 +272,31 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
                               AnimatedSize(
                                 duration: KMotion.base,
                                 curve: KMotion.easeOut,
-                                child: _error == null
+                                child: _error == null && _note == null
                                     ? const SizedBox(width: double.infinity)
                                     : Padding(
                                         padding: const EdgeInsets.only(top: 8),
                                         child: Semantics(
                                           liveRegion: true,
                                           child: Text(
-                                            _error!,
+                                            _error ?? _note!,
                                             textAlign: TextAlign.center,
-                                            style: KText.caption.copyWith(color: c.danger),
+                                            style: KText.caption.copyWith(
+                                              color: _error != null ? c.danger : c.inkMuted,
+                                            ),
                                           ),
                                         ),
                                       ),
                               ),
+                              // Subscribed: where to manage or cancel it (App Review 3.1.2).
+                              if (premium.isPremium && !_crowned && !premium.isDemo)
+                                Center(
+                                  child: _TextLink(
+                                    key: const ValueKey('manage-subscription'),
+                                    label: s.manageSubscription,
+                                    onTap: _manage,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -1109,7 +1138,7 @@ class _InlineNote extends StatelessWidget {
 }
 
 class _TextLink extends StatelessWidget {
-  const _TextLink({required this.label, this.onTap, this.busy = false, this.strong = false, this.primary = false});
+  const _TextLink({super.key, required this.label, this.onTap, this.busy = false, this.strong = false, this.primary = false});
 
   final String label;
   final VoidCallback? onTap;

@@ -12,6 +12,7 @@ export default defineConfig({
           ANDROID_SHA256: "",
           APP_STORE_URL: "https://apps.apple.com/app/id1234567890",
           IOS_APP_ID: "",
+          PLAY_LIVE: "true",
           WEBSITE_URL: "",
         },
       },

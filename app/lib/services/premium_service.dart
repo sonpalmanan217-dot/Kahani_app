@@ -39,7 +39,28 @@ class PremiumPlan {
   bool get isYearly => period == PlanPeriod.yearly;
 }
 
-enum PurchaseOutcome { success, cancelled, failed, unavailable }
+enum PurchaseOutcome {
+  success,
+  cancelled,
+  failed,
+  unavailable,
+
+  /// Waiting for someone else (Ask to Buy, bank approval): Premium starts by
+  /// itself once approved (the customer-info listener).
+  pending,
+}
+
+/// Result of Restore purchases.
+enum RestoreOutcome {
+  /// Premium is active.
+  restored,
+
+  /// The store answered: nothing to restore.
+  none,
+
+  /// The store could not be reached (offline, StoreKit error): try again.
+  error,
+}
 
 /// Premium status and purchases (RevenueCat).
 ///
@@ -251,12 +272,10 @@ class PremiumService extends ChangeNotifier {
     try {
       final result = await Purchases.purchase(PurchaseParams.package(pkg));
       _apply(result.customerInfo);
-      return _isPremium ? PurchaseOutcome.success : PurchaseOutcome.failed;
+      // Paid but no entitlement yet: the store is still deciding, not a failure.
+      return _isPremium ? PurchaseOutcome.success : PurchaseOutcome.pending;
     } on PlatformException catch (e) {
-      final code = PurchasesErrorHelper.getErrorCode(e);
-      if (code == PurchasesErrorCode.purchaseCancelledError) return PurchaseOutcome.cancelled;
-      lastError = e.message;
-      return PurchaseOutcome.failed;
+      return outcomeForError(PurchasesErrorHelper.getErrorCode(e), e.message);
     } catch (e) {
       lastError = '$e';
       return PurchaseOutcome.failed;
@@ -266,22 +285,58 @@ class PremiumService extends ChangeNotifier {
     }
   }
 
-  /// Returns true if Premium is active afterwards.
-  Future<bool> restore() async {
-    if (isDemo) return _isPremium;
-    if (!_configured) return false;
+  /// A store error code → what the paywall says.
+  @visibleForTesting
+  PurchaseOutcome outcomeForError(PurchasesErrorCode code, [String? message]) {
+    if (code == PurchasesErrorCode.purchaseCancelledError) return PurchaseOutcome.cancelled;
+    // Ask to Buy / bank approval (SCA): the purchase may still go through.
+    if (code == PurchasesErrorCode.paymentPendingError) return PurchaseOutcome.pending;
+    lastError = message;
+    return PurchaseOutcome.failed;
+  }
+
+  /// Restore purchases. [RestoreOutcome.error] when the store could not be
+  /// asked (offline, StoreKit error): never reported as "nothing to restore".
+  Future<RestoreOutcome> restore() async {
+    if (isDemo) return _isPremium ? RestoreOutcome.restored : RestoreOutcome.none;
+    if (!_configured) return RestoreOutcome.error;
     _busy = true;
     notifyListeners();
     try {
       _apply(await Purchases.restorePurchases());
     } catch (e) {
       lastError = '$e';
+      return RestoreOutcome.error;
     } finally {
       _busy = false;
       notifyListeners();
     }
-    return _isPremium;
+    return _isPremium ? RestoreOutcome.restored : RestoreOutcome.none;
   }
+
+  /// Where this viewer manages or cancels the subscription: the store's own
+  /// page from RevenueCat (right for the store it was bought in), else the
+  /// App Store / Google Play subscriptions page. Null in demo mode and when
+  /// Premium is not offered here.
+  Future<Uri?> manageSubscriptionUri() async {
+    if (!available || isDemo) return null;
+    String? url;
+    if (_configured) {
+      try {
+        url = (await Purchases.getCustomerInfo()).managementURL;
+      } catch (e) {
+        debugPrint('managementURL failed: ${e.runtimeType}');
+      }
+    }
+    final u = url == null ? null : Uri.tryParse(url);
+    if (u != null && u.scheme == 'https') return u;
+    return storeSubscriptionsUri(ios: _isIos);
+  }
+
+  /// The store's own subscriptions page.
+  static Uri storeSubscriptionsUri({required bool ios}) => ios
+      ? Uri.parse('https://apps.apple.com/account/subscriptions')
+      : Uri.parse('https://play.google.com/store/account/subscriptions?package=${AppConfig.androidPackage}');
 
   /// Demo mode only: switch Premium off again for testing.
   Future<void> resetDemo() async {

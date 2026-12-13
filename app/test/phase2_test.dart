@@ -109,6 +109,7 @@ void main() {
       DateTime Function()? clock,
       bool Function(String)? adUnlocked,
       bool Function(String)? adWatchedFor,
+      bool Function()? isPremium,
       List<bool>? refreshes,
     }) => VideoTokenService(
       accessToken: ({bool forceRefresh = false}) async {
@@ -121,7 +122,10 @@ void main() {
       clock: clock,
       adUnlocked: adUnlocked,
       adWatchedFor: adWatchedFor,
+      isPremium: isPremium,
       adRetryDelay: Duration.zero,
+      adWatchedRetryDelays: List.filled(5, Duration.zero),
+      premiumRetryDelays: List.filled(4, Duration.zero),
       busyRetryCap: Duration.zero,
     );
 
@@ -198,6 +202,121 @@ void main() {
       await t.episode(_ep('e4', access: EpisodeAccess.ad));
       expect(n, 3);
       expect(body!['ad_unlocked'], isTrue);
+    });
+
+    test('the watched part waits about 15 s for a late SSV callback, showing "confirming"', () async {
+      var n = 0;
+      final seen = <Map<String, TokenWait>>[];
+      late final VideoTokenService t;
+      t = service(
+        MockClient((req) async {
+          seen.add(t.waits.value);
+          return ++n < 6 ? http.Response('{"error":"locked","reason":"needs_ad"}', 403) : http.Response(ok('w1'), 200);
+        }),
+        adUnlocked: (id) => id == 'w1',
+        adWatchedFor: (id) => id == 'w1',
+      );
+      await t.episode(_ep('w1', access: EpisodeAccess.ad));
+      expect(n, 6, reason: 'first try + 5 retries (1, 2, 3, 4, 5 s)');
+      expect(seen.skip(1).every((w) => w['w1'] == TokenWait.adUnlock), isTrue);
+      expect(t.waits.value, isEmpty, reason: 'cleared once answered');
+      expect(VideoTokenService.defaultAdWatchedRetryDelays.fold(Duration.zero, (a, b) => a + b), const Duration(seconds: 15));
+
+      // A part that is only in the batch keeps the short wait (2 retries).
+      var m = 0;
+      final other = service(
+        MockClient((req) async {
+          m++;
+          return http.Response('{"error":"locked","reason":"needs_ad"}', 403);
+        }),
+        adUnlocked: (id) => id == 'w2',
+        adWatchedFor: (id) => false,
+      );
+      await expectLater(
+        other.episode(_ep('w2', access: EpisodeAccess.ad)),
+        throwsA(isA<VideoAccessDenied>().having((e) => e.reason, 'reason', 'needs_ad')),
+      );
+      expect(m, 3);
+      expect(other.waits.value, isEmpty);
+    });
+
+    test('just bought Premium: a 403 retries with refresh_premium while showing "activating"', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final seen = <TokenWait?>[];
+      late final VideoTokenService t;
+      t = service(
+        MockClient((req) async {
+          bodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          seen.add(t.waits.value['x1']);
+          return bodies.length < 4
+              ? http.Response('{"error":"locked","reason":"needs_premium"}', 403)
+              : http.Response(ok('x1'), 200);
+        }),
+        isPremium: () => true,
+      );
+      final src = await t.episode(_ep('x1', access: EpisodeAccess.premium));
+      expect(src.isHls, isTrue);
+      expect(bodies, hasLength(4));
+      expect(bodies.first.containsKey('refresh_premium'), isFalse, reason: 'a normal first request');
+      expect(bodies.skip(1).every((b) => b['refresh_premium'] == true), isTrue);
+      expect(seen.skip(1), everyElement(TokenWait.premium));
+      expect(t.waits.value, isEmpty);
+      expect(
+        VideoTokenService.defaultPremiumRetryDelays,
+        const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 4), Duration(seconds: 8)],
+      );
+
+      // The server never catches up: four retries, then a denial with its reason.
+      var n = 0;
+      final stuck = service(
+        MockClient((req) async {
+          n++;
+          return http.Response('{"error":"locked","reason":"needs_premium"}', 403);
+        }),
+        isPremium: () => true,
+      );
+      await expectLater(
+        stuck.episode(_ep('x2', access: EpisodeAccess.premium)),
+        throwsA(isA<VideoAccessDenied>().having((e) => e.reason, 'reason', 'needs_premium')),
+      );
+      expect(n, 5);
+
+      // Not Premium in the store: no retry at all.
+      var k = 0;
+      final free = service(
+        MockClient((req) async {
+          k++;
+          return http.Response('{"error":"locked","reason":"needs_premium"}', 403);
+        }),
+        isPremium: () => false,
+      );
+      await expectLater(free.episode(_ep('x3', access: EpisodeAccess.premium)), throwsA(isA<VideoAccessDenied>()));
+      expect(k, 1);
+    });
+
+    test('just bought Premium on an ad part: retries send refresh_premium too', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final t = service(
+        MockClient((req) async {
+          bodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return bodies.length < 2
+              ? http.Response('{"error":"locked","reason":"needs_ad"}', 403)
+              : http.Response(ok('a1'), 200);
+        }),
+        isPremium: () => true,
+      );
+      await t.episode(_ep('a1', access: EpisodeAccess.ad));
+      expect(bodies, hasLength(2));
+      expect(bodies.last['refresh_premium'], isTrue);
+    });
+
+    test('"Premium is still activating" only for a 403 that Premium opens', () {
+      expect(const VideoAccessDenied(403, reason: 'needs_ad').premiumWouldOpen, isTrue);
+      expect(const VideoAccessDenied(403, reason: 'needs_premium').premiumWouldOpen, isTrue);
+      expect(const VideoAccessDenied(401).premiumWouldOpen, isFalse);
+      expect(const VideoAccessDenied(401, reason: 'needs_premium').premiumWouldOpen, isFalse);
+      expect(const VideoAccessDenied(403).premiumWouldOpen, isFalse);
+      expect(const VideoAccessDenied(403, reason: 'offline_needs_premium').premiumWouldOpen, isFalse);
     });
 
     test('rest of an ad batch: no claim at first, only on a retry (one ad = one claim)', () async {

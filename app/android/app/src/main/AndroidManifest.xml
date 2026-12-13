@@ -25,8 +25,16 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
-            <!-- Portrait from the first frame (same as main.dart). Android 16
-                 ignores this on tablets/foldables (sw >= 600 dp), which keep rotating. -->
+            <!-- Portrait from the first frame on phones (same as main.dart).
+                 targetSdk 36 (Android 16): tablets, foldables and ChromeOS
+                 (sw >= 600 dp) ignore the lock and may resize/rotate freely.
+                 That is supported on purpose (Play large-screen guidance), so
+                 there is no PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY
+                 opt-out: every screen lays out as a centred phone-width column
+                 (KContentWidth), the player shows the whole video over its
+                 poster (showWholeVideo), and test/responsive_matrix_test.dart
+                 checks tablet portrait, tablet landscape (1194x834) and phone
+                 landscape (844x390) with no layout errors. -->
             <!-- Specifies an Android theme to apply to this Activity as soon as
                  the Android process has started. This theme is visible to the user
                  while the Flutter UI initializes. After that, this theme continues
@@ -51,8 +59,9 @@
                 <data android:scheme="kahani" android:host="code"/>
                 <data android:scheme="kahani" android:host="series"/>
             </intent-filter>
-            <!-- https App Link (share links like <SHARE_BASE_URL>/k482 and /e/<id>; host = the share-link Worker, e.g. kahani-links.<account>.workers.dev).
-                 Enable (with your real Worker host) once SHARE_BASE_URL is final and the
+            <!-- https App Link (share links like <SHARE_BASE_URL>/k482 and /e/<id>; host = the share-link Worker's
+                 custom domain, live: kahani.tracksync.tech).
+                 Enable once the
                  share-link Worker (backend/cloudflare-links) serves
                  /.well-known/assetlinks.json with ANDROID_SHA256 filled in
                  (docs/LAUNCH_CHECKLIST.md step 10.7):
@@ -60,7 +69,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="kahani-links.ACCOUNT.workers.dev"/>
+                <data android:scheme="https" android:host="kahani.tracksync.tech"/>
             </intent-filter> -->
         </activity>
 
@@ -71,6 +80,12 @@
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="${admobAppId}"/>
+        <!-- Crashlytics (and Firebase Sessions) collect nothing until the app says so:
+             CrashReporting turns collection on from Dart only after the 18+/Terms notice is
+             accepted and "Share usage data" is on (the Dart setting overrides this default). -->
+        <meta-data
+            android:name="firebase_crashlytics_collection_enabled"
+            android:value="false"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -4,7 +4,7 @@ export const PERMISSIONS = {
   'media.upload': ['Upload media', 'Send posters and videos for packaging.'],
   'media.preview': ['Preview video', 'Play private, Premium and unreleased videos.'],
   'catalog.edit': ['Manage genres and series', 'Change the library and its order. These changes can go live automatically.'],
-  'review.write': ['Review and edit live content', 'Approve, reject, reschedule and reorder episodes. Also allows live replacements with upload access.'],
+  'review.write': ['Review and edit live content', 'Approve, reject, reschedule and reorder episodes. Also allows live replacements with upload access. Give it only to agents a person supervises: a human should approve Mythology and Devotional episodes before they go live.'],
   'catalog.publish': ['Publish catalog', 'Refresh the public catalog immediately.'],
   'content.delete': ['Delete content', 'Permanently delete items, including whole series and their episodes.'],
   'analytics.read': ['View analytics', 'Read aggregate reports.'],

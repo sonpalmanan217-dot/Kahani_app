@@ -13,7 +13,7 @@ import { formatIst, istDate, istLocalToIso, isoToIstLocal, nextIstSlot } from '.
 import { isValidKCode, normalizeKCode, suggestNextKCode } from '../lib/kcode';
 import { mergePackaged } from '../lib/saveRows';
 import { useAsync } from '../lib/useAsync';
-import { isValidId, suggestEpisodeId, validateEpisode, type Errors } from '../lib/validation';
+import { isValidId, premiumPlacement, PREMIUM_OUTSIDE_EXCLUSIVE, suggestEpisodeId, validateEpisode, type Errors } from '../lib/validation';
 
 type CodeState = 'idle' | 'checking' | 'free' | 'taken' | 'invalid';
 
@@ -121,6 +121,13 @@ export default function EpisodeEdit() {
 
   const set = (patch: Partial<Episode>) => setEp((x) => (x ? { ...x, ...patch } : x));
   const seriesRow = series.data?.find((s) => s.id === ep.series_id);
+  const placement = premiumPlacement({
+    access: ep.access,
+    series_id: ep.series_id,
+    series_exclusive: seriesRow ? seriesRow.exclusive === true : undefined,
+    stored_access: isNew ? undefined : loaded.data?.access,
+    stored_series_id: isNew ? undefined : loaded.data?.series_id,
+  });
 
   const suggest = async () => {
     try {
@@ -144,6 +151,9 @@ export default function EpisodeEdit() {
       app_code: draft.app_code ?? '',
       publish_at_local: publishLocal,
       todays_pick_date: draft.todays_pick_date ?? '',
+      series_exclusive: seriesRow ? seriesRow.exclusive === true : undefined,
+      stored_access: isNew ? undefined : loaded.data?.access,
+      stored_series_id: isNew ? undefined : loaded.data?.series_id,
     });
     if (codeState === 'taken') e.app_code = `${draft.app_code} is already used by another episode`;
     setErrors(e);
@@ -406,6 +416,14 @@ export default function EpisodeEdit() {
               </p>
               {seriesRow?.exclusive && (
                 <Alert kind="info">This series is Premium exclusive: every episode is Premium only, whatever is picked here.</Alert>
+              )}
+              {seriesRow && !seriesRow.exclusive && ep.access === 'premium' && (
+                // An older Premium row in a normal series can still be saved (as the database
+                // allows); only making a part Premium here, or moving it, is blocked.
+                <Alert kind={placement === 'warn' ? 'warn' : 'bad'}>
+                  {PREMIUM_OUTSIDE_EXCLUSIVE}
+                  {placement === 'warn' ? ' It was already Premium only, so you can still save other changes.' : ''}
+                </Alert>
               )}
               <div className="grid grid-2">
                 <Field

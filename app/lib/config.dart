@@ -9,8 +9,8 @@
 ///   flutter run \
 ///     --dart-define=SUPABASE_URL=https://xyz.supabase.co \
 ///     --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_... \
-///     --dart-define=MEDIA_BASE_URL=https://kahani-media.ACCOUNT.workers.dev \
-///     --dart-define=REVENUECAT_ANDROID_KEY=goog_... \
+///     --dart-define=MEDIA_BASE_URL=https://kahani-media.tracksync.tech \
+///     --dart-define=REVENUECAT_IOS_KEY=appl_... \
 ///     --dart-define=ADMOB_INTERSTITIAL_ANDROID=ca-app-pub-xxx/yyy \
 ///     --dart-define=GOOGLE_WEB_CLIENT_ID=123-abc.apps.googleusercontent.com
 library;
@@ -53,7 +53,7 @@ class AppConfig {
   static const allowDemoFeed = bool.fromEnvironment('ALLOW_DEMO_FEED');
 
   // ---- Media (Cloudflare Worker in front of the private R2 bucket). ----
-  /// e.g. `https://kahani-media.<account>.workers.dev` — serves `catalog/v1.json`, posters and
+  /// e.g. `https://kahani-media.tracksync.tech` (live) — serves `catalog/v1.json`, posters and
   /// token-protected HLS. Empty = no CDN catalog (Supabase REST / demo feed).
   static const mediaBaseUrl = String.fromEnvironment('MEDIA_BASE_URL');
   static bool get hasMediaCdn => mediaBaseUrl.isNotEmpty;
@@ -176,6 +176,16 @@ class AppConfig {
   /// --dart-define=ALLOW_TEST_ADS=true (e.g. a local `flutter run --release`).
   static const allowTestAds = bool.fromEnvironment('ALLOW_TEST_ADS');
 
+  /// Highest ad content rating AdMob may serve: G, PG, T or MA (default T,
+  /// "Teen", in line with the store age ratings; the AdMob console's
+  /// Blocking controls should say the same). Anything else falls back to T.
+  static const adMaxContentRating = String.fromEnvironment('ADMOB_MAX_AD_RATING', defaultValue: 'T');
+
+  /// AdMob test-device ids (comma-separated hashes from logcat / Xcode
+  /// console) of the owners' own phones: they get test ads from the real
+  /// units, so the owners never tap live ads. Never the testers' phones.
+  static const adTestDeviceIds = String.fromEnvironment('ADMOB_TEST_DEVICE_IDS');
+
   /// One rewarded ad unlocks this many parts: the locked one the viewer
   /// tapped plus the next ad-locked parts of the same series. Keep it the
   /// same as AD_UNLOCK_EPISODES in the Edge Functions' secrets.
@@ -195,8 +205,8 @@ class AppConfig {
   static const freeDownloadLimit = int.fromEnvironment('FREE_DOWNLOAD_LIMIT', defaultValue: 5);
 
   // ---- Sharing / deep links ----
-  /// Public link base: the share-link Worker (backend/cloudflare-links), e.g.
-  /// `https://kahani-links.<account>.workers.dev`. Shared links look like
+  /// Public link base: the share-link Worker (backend/cloudflare-links) on its
+  /// custom domain, live `https://kahani.tracksync.tech`. Shared links look like
   /// `<base>/k482` (app code) or `<base>/e/<episodeId>`.
   /// No default (there is no kahani.app domain): empty or malformed = no
   /// share links; sharing falls back to the app code + store page
@@ -271,15 +281,15 @@ class AppConfig {
   /// Support address, or null when not configured.
   static String? get supportAddress => emailAddress(debugSupportEmail ?? supportEmail);
 
-  /// `mailto:` link to support (optional subject), or null.
-  static Uri? supportMailto({String? subject}) {
+  /// `mailto:` link to support (optional subject and body), or null.
+  static Uri? supportMailto({String? subject, String? body}) {
     final to = supportAddress;
     if (to == null) return null;
-    return Uri(
-      scheme: 'mailto',
-      path: to,
-      query: subject == null || subject.isEmpty ? null : 'subject=${Uri.encodeComponent(subject)}',
-    );
+    final q = [
+      if (subject != null && subject.isNotEmpty) 'subject=${Uri.encodeComponent(subject)}',
+      if (body != null && body.isNotEmpty) 'body=${Uri.encodeComponent(body)}',
+    ];
+    return Uri(scheme: 'mailto', path: to, query: q.isEmpty ? null : q.join('&'));
   }
 
   /// A usable https/http page address, else null.

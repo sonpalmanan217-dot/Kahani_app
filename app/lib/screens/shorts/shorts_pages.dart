@@ -646,12 +646,23 @@ class _AdPage extends StatelessWidget {
               style: KText.forText(KText.kickerSmall.copyWith(color: const Color(0xB3FFFFFF)), s.sponsored),
             ),
             const SizedBox(height: KSpace.s3),
-            SizedBox(
-              height: 320,
-              width: double.infinity,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(KRadius.md),
-                child: AdWidget(ad: ad),
+            // Rounded frame around the ad, never a clip of the ad view itself:
+            // a corner clip would cut off the AdChoices badge the SDK draws
+            // in the ad's corner (same pattern as the ad break card). The
+            // padding keeps the frame's arc clear of the ad view.
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Container(
+                  key: const ValueKey('shorts-ad-frame'),
+                  padding: const EdgeInsets.all(KSpace.s2),
+                  decoration: BoxDecoration(
+                    color: Colors.black,
+                    borderRadius: BorderRadius.circular(KRadius.md),
+                    border: Border.all(color: const Color(0x1FFFFFFF)),
+                  ),
+                  child: SizedBox(height: 320, width: double.infinity, child: AdWidget(ad: ad)),
+                ),
               ),
             ),
             const SizedBox(height: KSpace.s6),

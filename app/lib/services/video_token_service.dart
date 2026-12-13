@@ -37,10 +37,27 @@ class PlaybackSource {
 
 /// The viewer may not play this (HTTP 401/403: locked, not entitled, rate limited).
 class VideoAccessDenied implements Exception {
-  const VideoAccessDenied(this.status);
+  const VideoAccessDenied(this.status, {this.reason});
   final int status;
+
+  /// The server's `reason` (`needs_ad`, `needs_premium`, `offline_needs_premium`), when it gave one.
+  final String? reason;
+
+  /// A lock that Premium opens (403 `needs_ad` / `needs_premium`). When the
+  /// store already says Premium, such a refusal means the server is still
+  /// catching up on the purchase; a 401 or any other reason is a real refusal.
+  bool get premiumWouldOpen => status == 403 && (reason == 'needs_ad' || reason == 'needs_premium');
   @override
-  String toString() => 'VideoAccessDenied($status)';
+  String toString() => 'VideoAccessDenied($status${reason == null ? '' : ', $reason'})';
+}
+
+/// Why a token request is still waiting after a 403 (the player shows it).
+enum TokenWait {
+  /// The store says Premium, the server has not heard yet (RevenueCat webhook).
+  premium,
+
+  /// A rewarded ad was watched for this part; AdMob's SSV callback is late.
+  adUnlock,
 }
 
 /// The server is busy or rate limiting (HTTP 429 / 503): try again later.
@@ -98,10 +115,19 @@ class TokenCache {
 /// * 429 / 503: retried once after a short wait (Retry-After, capped), then
 ///   [VideoServiceBusy] — never shown as "locked".
 /// * 403: [VideoAccessDenied]. Right after a rewarded ad the server may not
-///   have the AdMob SSV callback yet, so an ad-unlocked episode retries a
-///   couple of times. The ad claim goes out at once only for the episode the
-///   ad was watched for; the rest of its batch sends it only on a retry, so
-///   one ad never costs two claims (the first claim records the whole batch).
+///   have the AdMob SSV callback yet, so an ad-unlocked episode retries: the
+///   part the ad was watched for for about 15 s ([adWatchedRetryDelays], 1-5 s
+///   apart), the rest of its batch twice. The ad claim goes out at once only
+///   for the episode the ad was watched for; the rest of its batch sends it
+///   only on a retry, so one ad never costs two claims (the first claim
+///   records the whole batch).
+/// * 403 while the store already says Premium (just bought: the RevenueCat
+///   webhook may reach the server seconds later): retried after 1, 2, 4 and
+///   8 s ([premiumRetryDelays]) with `refresh_premium: true`, which asks the
+///   server to look the subscription up itself instead of waiting for the
+///   webhook (servers without that ignore the field).
+/// * While either wait runs, [waits] names the episode, so the player shows
+///   "Activating Premium…" / "Confirming your unlock…" instead of a lock.
 /// * Network / 5xx / missing function with a legacy public `video_url` in the
 ///   catalog: falls back to that URL (never for 401/403).
 /// * Shorts: [prefetchShorts] asks for the next [shortBatchMax] (10) clips'
@@ -120,7 +146,10 @@ class VideoTokenService {
     DateTime Function()? clock,
     bool Function(String episodeId)? adUnlocked,
     bool Function(String episodeId)? adWatchedFor,
+    bool Function()? isPremium,
     Duration adRetryDelay = const Duration(milliseconds: 1500),
+    List<Duration>? adWatchedRetryDelays,
+    List<Duration>? premiumRetryDelays,
     Duration busyRetryCap = const Duration(seconds: 3),
   }) : _accessToken = accessToken, // ignore: prefer_initializing_formals
        _client = client ?? http.Client(),
@@ -129,7 +158,10 @@ class VideoTokenService {
        _clock = clock ?? DateTime.now,
        _adUnlocked = adUnlocked, // ignore: prefer_initializing_formals
        _adWatchedFor = adWatchedFor, // ignore: prefer_initializing_formals
+       _isPremium = isPremium, // ignore: prefer_initializing_formals
        _adRetryDelay = adRetryDelay, // ignore: prefer_initializing_formals
+       adWatchedRetryDelays = adWatchedRetryDelays ?? defaultAdWatchedRetryDelays,
+       premiumRetryDelays = premiumRetryDelays ?? defaultPremiumRetryDelays,
        _busyRetryCap = busyRetryCap, // ignore: prefer_initializing_formals
        cache = TokenCache(clock: clock);
 
@@ -140,8 +172,47 @@ class VideoTokenService {
   final DateTime Function() _clock;
   final bool Function(String episodeId)? _adUnlocked;
   final bool Function(String episodeId)? _adWatchedFor;
+  final bool Function()? _isPremium;
   final Duration _adRetryDelay;
   final Duration _busyRetryCap;
+
+  /// Waits between tries for the part a rewarded ad was just watched for
+  /// (about 15 s in all: AdMob's SSV callback can be slow).
+  final List<Duration> adWatchedRetryDelays;
+
+  /// Waits between tries when the store says Premium but the server does not
+  /// know yet (about 15 s in all).
+  final List<Duration> premiumRetryDelays;
+
+  static const defaultAdWatchedRetryDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 3),
+    Duration(seconds: 4),
+    Duration(seconds: 5),
+  ];
+  static const defaultPremiumRetryDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+  ];
+
+  /// Episodes whose token is waiting on the server after a 403 (see
+  /// [TokenWait]); empty most of the time.
+  final ValueNotifier<Map<String, TokenWait>> waits = ValueNotifier(const {});
+
+  void _setWait(String id, TokenWait? w) {
+    final cur = waits.value;
+    if (cur[id] == w) return;
+    final next = Map<String, TokenWait>.of(cur);
+    if (w == null) {
+      next.remove(id);
+    } else {
+      next[id] = w;
+    }
+    waits.value = Map.unmodifiable(next);
+  }
   final TokenCache cache;
   final Map<String, Future<PlaybackSource>> _inflight = {};
 
@@ -169,6 +240,9 @@ class VideoTokenService {
   /// Set later by main.dart: the episode the ad was watched for (null: every
   /// ad-unlocked episode counts).
   bool Function(String episodeId)? adWatchedForLookup;
+
+  /// Set later by main.dart: the store (RevenueCat) says this viewer has Premium.
+  bool Function()? isPremiumLookup;
 
   Future<PlaybackSource> episode(Episode e, {bool offline = false}) =>
       resolve(MediaKind.episode, e.id, fallbackUrl: e.videoUrl, offline: offline);
@@ -299,14 +373,24 @@ class VideoTokenService {
   }
 
   Future<PlaybackSource> _fetch(MediaKind kind, String id, String fallbackUrl, bool offline) async {
+    try {
+      return await _fetchOnce(kind, id, fallbackUrl, offline);
+    } finally {
+      if (kind == MediaKind.episode) _setWait(id, null);
+    }
+  }
+
+  Future<PlaybackSource> _fetchOnce(MediaKind kind, String id, String fallbackUrl, bool offline) async {
     final adClaim = kind == MediaKind.episode && ((adUnlockedLookup ?? _adUnlocked)?.call(id) ?? false);
     final watched = adWatchedForLookup ?? _adWatchedFor;
-    var sendClaim = adClaim && (watched == null || watched(id));
-    var attempt = 0;
+    final watchedHere = adClaim && (watched == null || watched(id));
+    var sendClaim = watchedHere;
+    var adRetries = 0;
+    var premiumRetries = 0;
+    var refreshPremium = false;
     var forceRefresh = false;
     var busyRetried = false;
     while (true) {
-      attempt++;
       http.Response res;
       try {
         final jwt = await _accessToken(forceRefresh: forceRefresh);
@@ -320,6 +404,9 @@ class VideoTokenService {
                 if (offline) 'offline': true,
                 // Client claim; the server trusts AdMob SSV first (ad_unlocks).
                 if (sendClaim) 'ad_unlocked': true,
+                // The store says Premium but the last answer did not: ask
+                // the server to check RevenueCat now (ignored by older servers).
+                if (refreshPremium) 'refresh_premium': true,
               }),
             )
             .timeout(const Duration(seconds: 15));
@@ -332,12 +419,27 @@ class VideoTokenService {
         forceRefresh = true;
         continue;
       }
-      if (res.statusCode == 403 && adClaim && attempt < 3) {
-        // AdMob's SSV callback (or the claim for the watched part) can
-        // arrive a moment after the reward.
-        await Future<void>.delayed(_adRetryDelay);
-        sendClaim = true;
-        continue;
+      if (res.statusCode == 403) {
+        final premiumNow = (isPremiumLookup ?? _isPremium)?.call() ?? false;
+        if (premiumNow && premiumRetries < premiumRetryDelays.length) {
+          // Just bought: the RevenueCat webhook can reach the server seconds
+          // (sometimes a minute) after the store said yes.
+          if (kind == MediaKind.episode) _setWait(id, TokenWait.premium);
+          await Future<void>.delayed(premiumRetryDelays[premiumRetries++]);
+          refreshPremium = true;
+          continue;
+        }
+        if (adClaim && !premiumNow) {
+          // AdMob's SSV callback (or the claim for the watched part) can
+          // arrive a moment after the reward: the watched part waits longer.
+          final delays = watchedHere ? adWatchedRetryDelays : [_adRetryDelay, _adRetryDelay];
+          if (adRetries < delays.length) {
+            if (watchedHere) _setWait(id, TokenWait.adUnlock);
+            await Future<void>.delayed(delays[adRetries++]);
+            sendClaim = true;
+            continue;
+          }
+        }
       }
       if (res.statusCode == 429 || res.statusCode == 503) {
         final secs = int.tryParse(res.headers['retry-after'] ?? '');
@@ -354,9 +456,19 @@ class VideoTokenService {
       }
       debugPrint('video-token refused: HTTP ${res.statusCode}');
       if (res.statusCode == 401 || res.statusCode == 403) {
-        throw VideoAccessDenied(res.statusCode);
+        throw VideoAccessDenied(res.statusCode, reason: _reasonOf(res.body));
       }
       return _fallback(fallbackUrl, offline, Exception('video-token HTTP ${res.statusCode}'));
+    }
+  }
+
+  static String? _reasonOf(String body) {
+    try {
+      final j = jsonDecode(body);
+      final r = j is Map ? j['reason'] : null;
+      return r is String && r.isNotEmpty ? r : null;
+    } catch (_) {
+      return null;
     }
   }
 

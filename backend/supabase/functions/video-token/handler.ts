@@ -1,7 +1,8 @@
 // video-token: decides whether the signed-in viewer may play an episode/short and
 // returns a short-lived signed media URL (see _shared/token.ts).
 //
-// POST { kind: "episode" | "short", id: string, offline?: boolean, ad_completed?: boolean }
+// POST { kind: "episode" | "short", id: string, offline?: boolean, ad_completed?: boolean,
+//        no_fill?: boolean, refresh_premium?: boolean }
 // (`ad_unlocked: true` is accepted as an alias of `ad_completed` — the Flutter app sends it.)
 // Authorization: Bearer <user access token> (anonymous sessions are fine)
 //
@@ -27,11 +28,31 @@
 // Episodes of an exclusive series (series.exclusive) need Premium; ad claims don't open them.
 // An accepted claim unlocks the same batch as an SSV callback (AD_UNLOCK_EPISODES parts, see
 // _shared/ad_unlocks.ts) and counts as ONE claim.
+//
+// Premium right after a purchase (optional, REVENUECAT_SECRET_API_KEY): entitlements.premium_until
+// is written by revenuecat-webhook, which can arrive seconds to minutes after the purchase. When a
+// Premium-only part (or a Premium-only download) is refused because premium_until is missing or
+// past, video-token asks RevenueCat (GET /v1/subscribers/<user id>, 3 s timeout) and, if the
+// entitlement is running, saves it to entitlements and plays. At most REVENUECAT_REFRESH_PER_HOUR
+// (default 20) lookups per user per hour, and none for 60 s after RevenueCat said "no" on this
+// instance, unless the request carries refresh_premium: true (the app sends it on its retries
+// when the store already says Premium, e.g. a purchase made just after a refused tap). With
+// refresh_premium: true an 'ad' part refused for needs_ad asks RevenueCat as well (Premium
+// opens ad parts); without the flag ad parts never trigger a lookup. Sandbox purchases (App Review, TestFlight) count unless REVENUECAT_ALLOW_SANDBOX=false
+// (as in the webhook; it is true on the live project and must stay true).
+// Without the secret nothing changes: the webhook alone grants Premium.
+//
+// No-fill pass (optional, NOFILL_PASS_ENABLED=true; off by default): when AdMob has no rewarded
+// ad, the app may send { kind: "episode", id, no_fill: true } for an 'ad' part. It unlocks only
+// that one part (never a batch, so it never beats watching the ad), at most NOFILL_PER_DAY
+// (default 2) per user per day, for accounts at least AD_CLAIM_MIN_ACCOUNT_AGE_SEC old, logged as
+// ad_unlocks.source = 'nofill'. Exclusive and Premium-only parts never open this way.
 import { type Access, type ContentRow, decideAccess, type Kind } from "../_shared/access.ts";
 import { adUnlockCount } from "../_shared/ad_unlocks.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import { boolEnv, type EnvGet, intEnv } from "../_shared/env.ts";
 import { AuthUnavailableError, type AuthUser } from "../_shared/rest.ts";
+import { lookupRevenueCatPremium, type RcPremium } from "../_shared/revenuecat.ts";
 import { OFFLINE_TTL_SEC, PLAYBACK_TTL_SEC, scopesForMediaPath, signToken } from "../_shared/token.ts";
 
 export interface MediaRow extends ContentRow {
@@ -49,10 +70,12 @@ export interface VideoTokenDb {
   addAdUnlocks(
     userId: string,
     episodeId: string,
-    source: "client" | "ssv",
+    source: "client" | "ssv" | "nofill",
     count: number,
     now: Date,
   ): Promise<string[]>;
+  /** Saves Premium confirmed by RevenueCat's API (entitlements upsert). Optional. */
+  savePremium?(userId: string, premium: RcPremium, now: Date): Promise<void>;
   /** Counts `weight` hits (default 1) in the window; false once over `max`. */
   rateLimit(userId: string, bucket: string, windowSec: number, max: number, weight?: number): Promise<boolean>;
   /** Several rows in one query (batch requests); missing ids are simply absent. */
@@ -63,7 +86,12 @@ export interface VideoTokenDeps {
   db: VideoTokenDb;
   env: EnvGet;
   now?: () => Date;
+  /** RevenueCat API calls (tests pass a fake). */
+  fetchFn?: typeof fetch;
 }
+
+/** After RevenueCat says "no Premium" for a user, skip asking again on this instance for this long. */
+export const RC_NEGATIVE_CACHE_MS = 60_000;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 /** Most Shorts one batch request may ask for. */
@@ -78,6 +106,8 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
   // Users this instance already answered 429 (until their hour window ends):
   // a flood then costs no database work at all.
   const limitedUntil = new Map<string, number>();
+  // Users RevenueCat recently said have no Premium (until when, ms).
+  const rcNoUntil = new Map<string, number>();
   const rateLimited = (retrySec: number) =>
     json({ error: "rate_limited" }, 429, { "retry-after": String(Math.max(retrySec, 1)) });
 
@@ -104,6 +134,8 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       offline?: unknown;
       ad_completed?: unknown;
       ad_unlocked?: unknown;
+      no_fill?: unknown;
+      refresh_premium?: unknown;
     };
     if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) {
       return json({ error: "too_large" }, 413);
@@ -155,12 +187,44 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     facts.catch(() => {}); // may be dropped unread (rate limited); errors surface on await below
     if (!await allowed) return limitReached(limitKey);
 
-    const [row, admin, premiumUntil, unlocked] = await facts;
+    const [row, admin, storedPremiumUntil, unlocked] = await facts;
+    let premiumUntil = storedPremiumUntil;
     // Exclusive series are Premium-only: an ad unlock never opens them.
     const needsUnlockCheck = kind === "episode" && row?.access === ("ad" as Access) && row?.exclusive !== true;
     const hasAdUnlock = needsUnlockCheck ? unlocked : false;
     const t = now();
     let decision = decideAccess(kind, row, { isAdmin: admin, premiumUntil, hasAdUnlock }, t);
+
+    // Premium-only and our copy of Premium is missing or past: maybe the webhook is late.
+    // An 'ad' part asks too, but only on the app's post-purchase retry (refresh_premium):
+    // Premium opens ad parts, so a new buyer must not wait for the webhook there either.
+    if (
+      !decision.ok &&
+      (decision.reason === "needs_premium" || (decision.reason === "needs_ad" && body.refresh_premium === true))
+    ) {
+      const fresh = await refreshPremium(user.id, t, body.refresh_premium === true);
+      if (fresh) {
+        premiumUntil = fresh;
+        decision = decideAccess(kind, row, { isAdmin: admin, premiumUntil, hasAdUnlock }, t);
+      }
+    }
+
+    // No rewarded ad to show (AdMob no-fill): one part, a couple of times a day, if enabled.
+    if (
+      !decision.ok && decision.reason === "needs_ad" && body.no_fill === true &&
+      boolEnv(env, "NOFILL_PASS_ENABLED", false)
+    ) {
+      const created = Date.parse(user.created_at ?? "");
+      const minAgeMs = intEnv(env, "AD_CLAIM_MIN_ACCOUNT_AGE_SEC", 0) * 1000;
+      if (minAgeMs > 0 && (!Number.isFinite(created) || t.getTime() - created < minAgeMs)) {
+        return json({ error: "locked", reason: "needs_ad" }, 403);
+      }
+      if (!await db.rateLimit(user.id, "nofill", 86400, intEnv(env, "NOFILL_PER_DAY", 2))) {
+        return json({ error: "rate_limited", reason: "nofill_per_day" }, 429);
+      }
+      await db.addAdUnlocks(user.id, id, "nofill", 1, t);
+      decision = decideAccess(kind, row, { isAdmin: admin, premiumUntil, hasAdUnlock: true }, t);
+    }
 
     // Rewarded ad finished on the device, but no AdMob SSV callback recorded it:
     // accept the client's word (rate-limited) unless SSV is required.
@@ -195,11 +259,49 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     }
 
     if (offline && !decision.premium && !admin && boolEnv(env, "OFFLINE_REQUIRES_PREMIUM", false)) {
-      return json({ error: "locked", reason: "offline_needs_premium" }, 403);
+      if (!await refreshPremium(user.id, t, body.refresh_premium === true)) {
+        return json({ error: "locked", reason: "offline_needs_premium" }, 403);
+      }
     }
     const minted = await mint(kind, id, r.media_path, user.id, decision.watermark, offline, t);
     if ("error" in minted) return json({ error: "server_misconfigured", detail: minted.error }, 500);
     return json(minted);
+  }
+
+  /**
+   * Asks RevenueCat for Premium the webhook has not delivered yet. Returns the new
+   * premium_until (and saves it) or null: no secret, cooling down, rate-limited,
+   * not Premium, or RevenueCat unreachable (the viewer keeps the normal lock).
+   */
+  async function refreshPremium(userId: string, t: Date, asked: boolean): Promise<string | null> {
+    const secret = (env("REVENUECAT_SECRET_API_KEY") ?? "").trim();
+    if (!secret) return null;
+    const no = rcNoUntil.get(userId);
+    if (!asked && no !== undefined && no > t.getTime()) return null;
+    if (!await db.rateLimit(userId, "rc_refresh", 3600, intEnv(env, "REVENUECAT_REFRESH_PER_HOUR", 20))) return null;
+    const premium = await lookupRevenueCatPremium(
+      {
+        secret,
+        entitlementId: env("REVENUECAT_ENTITLEMENT_ID") || "premium",
+        allowSandbox: boolEnv(env, "REVENUECAT_ALLOW_SANDBOX", true),
+        fetchFn: deps.fetchFn,
+      },
+      userId,
+      t,
+    );
+    if (!premium) {
+      if (rcNoUntil.size >= 10_000) rcNoUntil.clear(); // bounded memory
+      rcNoUntil.set(userId, t.getTime() + RC_NEGATIVE_CACHE_MS);
+      return null;
+    }
+    rcNoUntil.delete(userId);
+    try {
+      await db.savePremium?.(userId, premium, t);
+    } catch (e) {
+      // RevenueCat confirmed it: play now; the webhook (or the next lookup) saves it.
+      console.warn("video-token: could not save RevenueCat Premium", e instanceof Error ? e.message : e);
+    }
+    return premium.until;
   }
 
   /** Answers 429 at once for a user this instance already limited (no database work). */

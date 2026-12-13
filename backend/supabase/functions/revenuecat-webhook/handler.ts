@@ -70,7 +70,10 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
     try {
       const t = now();
       const entitlementId = env("REVENUECAT_ENTITLEMENT_ID") || "premium";
-      const allowSandbox = boolEnv(env, "REVENUECAT_ALLOW_SANDBOX", false);
+      // Default ON (and set true on the live project, permanently): App Review and TestFlight
+      // buy in the sandbox, and every update is reviewed that way again. Only sandbox/TestFlight
+      // Apple IDs can make sandbox purchases, and they lapse within minutes to hours.
+      const allowSandbox = boolEnv(env, "REVENUECAT_ALLOW_SANDBOX", true);
       const first = planFromEvent(ev, null, t, entitlementId, allowSandbox);
       if (first.action === "ignore") return json({ ok: true, ignored: first.reason });
       if (first.action === "transfer") {

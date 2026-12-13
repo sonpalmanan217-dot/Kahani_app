@@ -8,7 +8,9 @@ Kahani is published on **Google Play by Het Saraiya** and on the **Apple App Sto
 
 ## 1. What Kahani is
 
-Kahani is an app for watching short vertical story videos, often the next parts of stories that start on Instagram. Our stories are original fiction: drama, romance, suspense, mild horror, and mythological and devotional stories. They contain **no explicit sexual content**. Some parts are free, some can be unlocked by watching an ad, and some need **Premium**.
+Kahani is an app for watching short vertical story videos, often the next parts of stories that start on Instagram. The stories are told in Hindi; the app's menus are in English. Our videos include drama, romance, suspense and horror stories, mythological and devotional retellings, dramatised history, and short facts and motivation videos. They contain **no explicit sexual content**, and some horror stories are frightening. Some parts are free, some can be unlocked by watching an ad, and some need **Premium** (currently sold only in the iPhone app).
+
+Some videos act out real history or events, and some use AI-generated pictures or voices. We label these in the video (for example "Dramatised retelling" or "AI-generated visuals"). We do not make AI images or voices of real living people.
 
 Kahani is not made by, endorsed by, or affiliated with Instagram, Meta, WhatsApp, Google or Apple.
 
@@ -26,7 +28,7 @@ Kahani is not made by, endorsed by, or affiliated with Instagram, Meta, WhatsApp
 
 - You can watch without signing in. The app then uses a random guest ID on your phone. **Guest data (ad unlocks, saved progress) can be lost** if you uninstall the app, clear its data or change phones. Guest accounts that are not used for 12 months are deleted automatically, unless they have Premium that is still active. Sign in to keep your data.
 - You can sign in with **Google** or **Apple**. Keep access to that account secure; you are responsible for what happens under your Kahani account.
-- You can sign out or delete your account at any time in **Profile**. Deleting your account does not cancel a subscription (see section 7).
+- You can sign out or delete your account at any time in **Profile**. As a guest, **Profile › Delete my data** deletes your guest ID and its data from our servers. Deleting does not cancel a subscription (see section 7).
 
 ---
 
@@ -56,7 +58,7 @@ The app may block screenshots and screen recording while a video is playing, and
 
 ## 6. Ads and ad unlocks
 
-- Kahani is free because of **ads from Google AdMob**. Ads may appear between episodes, as a banner on the Home screen, and as sponsored cards between shorts. We do not control the content of every ad. Tell us at hello@tracksync.dev if you see an ad you think is inappropriate.
+- Kahani is free because of **ads from Google AdMob**. Ads may appear between episodes, as a banner on the Home screen, and as sponsored cards between shorts. We do not control the content of every ad. If you see an ad you think is inappropriate, tap **Profile › Report an ad** (or e-mail hello@tracksync.dev with the subject "Report an ad"), or use the AdChoices icon on the ad.
 - Some parts are locked. You can unlock them by **watching a rewarded ad to the end**. One ad may unlock more than one part of a series (currently up to 3), as shown in the app.
 - An unlock only counts once Google confirms the ad was watched to the end. If an ad does not load or is not finished, nothing is unlocked.
 - Unlocks are tied to your guest ID or account. There may be daily limits on how many unlocks you can get.
@@ -69,27 +71,23 @@ The app may block screenshots and screen recording while a video is playing, and
 
 **What you get:** all episodes unlocked, no ads, Premium-only (exclusive) series, and unlimited downloads to watch offline, as described on the Premium screen.
 
-**Billing:** Premium is a subscription (monthly or yearly) **sold and billed by Google Play or the Apple App Store**, not by us. Prices are shown in the app and in the store before you buy, in your local currency, including any taxes the store applies. Payment is charged to your Google Play account or Apple ID when you confirm the purchase.
+**Where it is sold:** Premium is currently sold **only in the iPhone app**. The Android app has no Premium. If we add Premium to Android, it will be billed by Google Play, and we will update these terms first.
+
+**Billing:** Premium is a subscription (monthly or yearly) **sold and billed by the Apple App Store**, not by us. Prices are shown in the app and in the store before you buy, in your local currency, including any taxes the store applies. Payment is charged to your Apple ID when you confirm the purchase.
 
 **Free trial:** some plans include a free trial for eligible new subscribers (usually once per store account). The trial length and the price that follows are shown before you start. If you do not cancel at least 24 hours before the trial ends, the subscription starts and you are charged that price. If you cancel during the trial, you are not charged. On iPhone, any unused part of a free trial ends when you buy a subscription.
 
 **Auto-renewal:** your subscription **renews automatically** at the end of each period unless you cancel **at least 24 hours before** the period ends. Your store account is charged for the renewal within 24 hours before the period ends.
 
-**How to cancel:**
-- **Android:** Google Play Store › your profile icon › Payments & subscriptions › Subscriptions › Kahani › Cancel.
-- **iPhone:** Settings › your name › Subscriptions › Kahani › Cancel Subscription.
+**How to cancel:** on your iPhone, Settings › your name › Subscriptions › Kahani › Cancel Subscription.
 
 When you cancel, Premium stays active until the end of the period you already paid for, and no further renewals are charged. Uninstalling the app or deleting your Kahani account **does not** cancel a subscription.
 
-**Refunds:** refunds are handled by the store under its own rules:
-- Google Play: https://support.google.com/googleplay/answer/2479637
-- Apple: https://reportaproblem.apple.com
-
-For Google Play purchases you can also e-mail us; we may issue a refund through Google Play where the law requires it or at our discretion. Nothing in these terms limits refund rights you have under Indian consumer law.
+**Refunds:** refunds are handled by Apple under its own rules: https://reportaproblem.apple.com. Nothing in these terms limits refund rights you have under Indian consumer law.
 
 **Price changes:** we may change Premium prices. The store will tell you in advance, and where the store requires it, ask for your agreement, before a new price applies to your subscription. If you do not agree, you can cancel before the change takes effect.
 
-**Restoring:** if you change phones, use **Restore purchases** on the Premium screen while signed in to the same Google Play or Apple account.
+**Restoring:** if you change phones, use **Restore purchases** on the Premium screen while signed in to the same Apple ID.
 
 **Downloads:** downloaded episodes can only be played inside the app, need the app to check in online at least every 7 days, and Premium-only downloads stop playing if Premium ends. Free users can keep a limited number of downloads at a time.
 
@@ -97,7 +95,7 @@ For Google Play purchases you can also e-mail us; we may issue a refund through 
 
 ## 8. Ending your use
 
-- You can stop using Kahani at any time and delete your account in **Profile › Delete account**.
+- You can stop using Kahani at any time and delete your account in **Profile › Delete account** (or, as a guest, your data in **Profile › Delete my data**).
 - We may suspend or end your access, or remove unlocks or Premium obtained unfairly, if you break these terms, misuse the service, or if the law requires it. Where reasonable, we will tell you why.
 - We may stop offering Kahani entirely. If we do, we will try to give notice in the app, and active subscriptions will be handled through the store's refund rules.
 
@@ -107,7 +105,7 @@ Sections 4, 5, 9, 10, 11 and 12 continue to apply after your use ends.
 
 ## 9. Disclaimers
 
-Kahani and its content are provided **"as is" and "as available"**. Stories are fiction, made for entertainment. We do our best to keep the app working, but we do not promise that it will always be available, error-free or uninterrupted, that every episode will stay available, or that it will work on every device or network. Streaming uses mobile data; your network operator's charges apply.
+Kahani and its content are provided **"as is" and "as available"**. Fiction and retellings are made for entertainment. History and facts videos are general information, not professional advice, and some are dramatised. We do our best to keep the app working, but we do not promise that it will always be available, error-free or uninterrupted, that every episode will stay available, or that it will work on every device or network. Streaming uses mobile data; your network operator's charges apply.
 
 ---
 
@@ -124,7 +122,7 @@ Nothing in these terms limits liability that cannot be limited under Indian law,
 
 ## 11. Third-party services
 
-The app relies on services such as Google (sign-in, ads, Google Play), Apple (sign-in, App Store), RevenueCat, Supabase and Cloudflare. Their own terms and policies apply to your use of them. We are not responsible for third-party apps you share to (such as WhatsApp or Instagram).
+The app relies on services such as Google (sign-in, ads, Google Play), Apple (sign-in, App Store, Premium billing), RevenueCat, Supabase and Cloudflare. Their own terms and policies apply to your use of them. We are not responsible for third-party apps you share to (such as WhatsApp or Instagram).
 
 ### If you got Kahani from the Apple App Store
 
@@ -148,13 +146,13 @@ Before going to court, please contact us so we can try to solve the problem.
 
 ## 13. Grievance redressal
 
-If you have a complaint about the app, its content, a purchase or your data, contact our Grievance Officer:
+If you have a complaint about the app, its content, a purchase or your data, contact our Grievance Officer (in the app: **Profile › Complaints**):
 
 **Grievance Officer:** Jay Sohagiya
 **E-mail:** hello@tracksync.dev
 **Location:** Surat, Gujarat, India
 
-We will acknowledge your complaint within **24 hours** and resolve it within **15 days**. If you are not satisfied, you can also approach the consumer commission or other authority the law provides.
+We will acknowledge your complaint within **24 hours** and resolve it within **15 days**. If you tell us that a video is unlawful or hurts religious feelings, we take it out of the app while we look into it, unless the complaint is clearly unfounded. If you are not satisfied, you can also approach the consumer commission or other authority the law provides.
 
 ---
 

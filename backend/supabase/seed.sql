@@ -18,7 +18,7 @@ insert into public.genres (id, title, title_en, art, sort_order) values ('romanc
 on conflict (id) do update set art = excluded.art where public.genres.art = '';
 insert into public.genres (id, title, title_en, art, sort_order) values ('facts', 'रोचक तथ्य', 'Facts', 'asset:assets/art/genre_facts.webp', 4)
 on conflict (id) do update set art = excluded.art where public.genres.art = '';
-insert into public.genres (id, title, title_en, art, sort_order) values ('news', 'ख़बरें', 'News', 'asset:assets/art/genre_news.webp', 5)
+insert into public.genres (id, title, title_en, art, sort_order) values ('news', 'जानिए', 'Explained', 'asset:assets/art/genre_news.webp', 5)
 on conflict (id) do update set art = excluded.art where public.genres.art = '';
 insert into public.genres (id, title, title_en, art, sort_order) values ('horror', 'डरावनी कहानियाँ', 'Horror', 'asset:assets/art/genre_horror.webp', 6)
 on conflict (id) do update set art = excluded.art where public.genres.art = '';

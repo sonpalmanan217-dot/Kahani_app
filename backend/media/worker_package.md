@@ -1,5 +1,9 @@
 # Video packaging (raw upload → encrypted HLS on R2)
 
+> **Quick install (Ubuntu/Debian server):** `sudo bash install_packager.sh` — installs ffmpeg,
+> pulls the code to `/opt/kahani`, asks for the 3 secrets (hidden), runs a test pass and starts the
+> always-on `kahani-packager` service. Re-run it to update the code.
+
 Everything here is Python 3.9+ standard library plus the `ffmpeg` / `ffprobe` tools.
 
 | File | What it does |

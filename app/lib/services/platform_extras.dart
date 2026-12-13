@@ -3,9 +3,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Small native helpers (iOS: ios/Runner/AppDelegate.swift, channel
-/// `kahani/platform`) plus a low-RAM check for Android. Every call is a safe
-/// no-op in tests and when the native side is missing.
+/// Small native helpers (channel `kahani/platform`: iOS
+/// ios/Runner/AppDelegate.swift, Android MainActivity.kt) plus a low-RAM
+/// check for Android. Every call is a safe no-op in tests and when the native
+/// side is missing.
 class PlatformExtras {
   PlatformExtras._();
 
@@ -48,6 +49,19 @@ class PlatformExtras {
     } catch (e) {
       debugPrint('googleClientId failed: $e');
       return null;
+    }
+  }
+
+  /// True on a Firebase Test Lab device, which is also where Google Play's
+  /// pre-launch report robots run (Android system setting
+  /// `firebase.test.lab`). Ads stay off there so robots never load or tap
+  /// live ads. Always false off Android or when the check fails.
+  static Future<bool> isTestLab() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isTestLab').timeout(const Duration(seconds: 2)) ?? false;
+    } catch (_) {
+      return false;
     }
   }
 

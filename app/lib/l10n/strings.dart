@@ -95,7 +95,7 @@ class S {
     'suspense' => _t('Suspense', 'रहस्य'),
     'romance' => _t('Romance', 'प्रेम कहानियाँ'),
     'facts' => _t('Facts', 'रोचक तथ्य'),
-    'news' => _t('News', 'ख़बरें'),
+    'news' => _t('Explained', 'जानिए'), // explainers, never current affairs (Play News policy)
     'horror' => _t('Horror', 'डरावनी'),
     'history' => _t('History', 'इतिहास'),
     'motivation' => _t('Motivation', 'प्रेरणा'),
@@ -160,8 +160,15 @@ class S {
     'आगे बढ़कर आप पुष्टि करते हैं कि आपकी उम्र 18 साल या उससे ज़्यादा है और आप हमारी ',
   );
 
-  /// Whole first-run notice as one sentence (semantics, tests).
-  String get consentNotice => '$consentPrefix$terms$and$privacyPolicy$termsSuffix';
+  /// Second sentence of the first-run notice: what is collected once the
+  /// viewer continues (nothing leaves the phone before), and how to stop it.
+  String get consentUsageNote => _t(
+    ' We collect app usage stats and crash reports to improve Kahani; turn this off in Profile.',
+    ' कहानी को बेहतर बनाने के लिए हम ऐप इस्तेमाल के आँकड़े और क्रैश रिपोर्ट लेते हैं; इसे Profile में बंद कर सकते हैं।',
+  );
+
+  /// Whole first-run notice (semantics, tests).
+  String get consentNotice => '$consentPrefix$terms$and$privacyPolicy$termsSuffix$consentUsageNote';
   String get enterCode => _t('Enter the code', 'कोड डालें');
   String codeSentTo(String phone) => _t('Code sent to $phone', '$phone पर कोड भेजा गया');
   String get verify => _t('Verify', 'पुष्टि करें');
@@ -291,6 +298,18 @@ class S {
   String get videoError => _t("Couldn't play this video.", 'वीडियो नहीं चल पाया।');
   String get videoLocked => _t('This episode is locked for your account.', 'यह एपिसोड आपके अकाउंट के लिए लॉक है।');
 
+  /// Player, right after a purchase while the server hears about it.
+  String get activatingPremium => _t('Activating Premium…', 'प्रीमियम चालू हो रहा है…');
+
+  /// Player, right after a rewarded ad while the reward is confirmed.
+  String get confirmingUnlock => _t('Confirming your unlock…', 'आपका अनलॉक पक्का हो रहा है…');
+
+  /// Player: the store says Premium, the server has not caught up after ~15 s.
+  String get premiumStillActivating => _t(
+    'Premium is still activating. Try again in a minute.',
+    'प्रीमियम अभी चालू हो रहा है। एक मिनट में फिर कोशिश करें।',
+  );
+
   /// iOS: shown over the blurred video while the screen is recorded/mirrored.
   String get screenCaptureBlocked => _t(
     'Video is hidden while your screen is being recorded or mirrored.',
@@ -394,10 +413,12 @@ class S {
   String get pricesUnavailable => _t("Couldn't load prices from the store.", 'स्टोर से कीमतें लोड नहीं हो पाईं।');
   String get kahaniPremium => _t('KAHANI PREMIUM', 'कहानी प्रीमियम');
   String get premiumHeadline => _t('Every story. No ads.', 'हर कहानी। कोई विज्ञापन नहीं।');
-  String get perkAllParts => _t('Every part unlocked, no waiting', 'हर भाग अनलॉक, कोई इंतज़ार नहीं');
+  /// Released parts only: Premium never means early access.
+  String get perkAllParts => _t('Every released part unlocked, no ads first', 'हर रिलीज़ भाग अनलॉक, पहले कोई विज्ञापन नहीं');
   String get perkNoAds => _t('No ads, ever', 'कभी कोई विज्ञापन नहीं');
   String get perkExclusive => _t('Exclusive series only for Premium', 'सिर्फ़ प्रीमियम के लिए एक्सक्लूसिव सीरीज़');
-  String get perkOffline => _t('Download and watch offline', 'डाउनलोड करें और ऑफ़लाइन देखें');
+  /// Free viewers can keep a few downloads (FREE_DOWNLOAD_LIMIT): Premium's perk is "unlimited".
+  String get perkOffline => _t('Unlimited downloads to watch offline', 'असीमित डाउनलोड, ऑफ़लाइन देखें');
   String get planYearly => _t('Yearly', 'सालाना');
   String get planMonthly => _t('Monthly', 'मासिक');
 
@@ -424,6 +445,21 @@ class S {
       _t("Payment didn't go through. Please try again.", 'भुगतान नहीं हो पाया। फिर से कोशिश करें।');
   String get welcomePremium => _t("You're Premium now. Enjoy!", 'अब आप प्रीमियम हैं। आनंद लें!');
   String get nothingToRestore => _t('No purchases to restore.', 'वापस लाने के लिए कोई खरीदारी नहीं।');
+
+  /// Restore could not reach the store (offline / store error): not "nothing to restore".
+  String get restoreFailed => _t(
+    "Couldn't reach the store. Check your internet and try again.",
+    'स्टोर से जुड़ नहीं सके। इंटरनेट जाँचें और फिर कोशिश करें।',
+  );
+
+  /// Ask to Buy / bank approval: the purchase is waiting, not failed.
+  String get purchasePending => _t(
+    'Waiting for approval. Premium starts as soon as the purchase is approved.',
+    'मंज़ूरी का इंतज़ार है। खरीदारी मंज़ूर होते ही प्रीमियम शुरू हो जाएगा।',
+  );
+
+  /// Premium screen / Profile / delete sheet: open the store's subscription page.
+  String get manageSubscription => _t('Manage subscription', 'सब्सक्रिप्शन मैनेज करें');
   String get demoPremiumNote => _t('Demo mode: no real payment.', 'डेमो मोड: कोई असली भुगतान नहीं।');
   String get youArePremium => _t("You're a Premium member", 'आप प्रीमियम सदस्य हैं');
 
@@ -559,12 +595,61 @@ class S {
         'यह वापस नहीं हो सकता।',
   );
   String get accountDeleted => _t('Your account was deleted', 'आपका अकाउंट डिलीट हो गया');
+
+  // Guests (no sign-in) have a server-side guest ID too: they can erase it.
+  String get deleteMyData => _t('Delete my data', 'मेरा डेटा डिलीट करें');
+  String get deleteMyDataNote => _t('Erase this guest ID and its data from our servers', 'यह मेहमान ID और उसका डेटा हमारे सर्वर से मिटाएँ');
+  String get deleteMyDataTitle => _t('Delete your guest data?', 'अपना मेहमान डेटा डिलीट करें?');
+
+  /// [premium]: this guest has (or could have) a store subscription.
+  String deleteMyDataBody({required bool premium}) => premium
+      ? _t(
+          'This permanently deletes the data our servers keep for this guest ID: unlocked episodes, your Premium link and usage record. '
+              'My List, history and downloads stay on this phone. It does not cancel a Premium subscription: do that in your App Store subscriptions '
+              '(Restore purchases brings an active one back). This cannot be undone.',
+          'इससे इस मेहमान ID का हमारे सर्वर पर रखा डेटा हमेशा के लिए मिट जाएगा: अनलॉक किए एपिसोड, आपका प्रीमियम लिंक और इस्तेमाल का रिकॉर्ड। '
+              'My List, हिस्ट्री और डाउनलोड इसी फ़ोन पर रहेंगे। Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे App Store की सब्सक्रिप्शन में रद्द करें '
+              '(Restore purchases से चालू सब्सक्रिप्शन वापस आ जाता है)। यह वापस नहीं हो सकता।',
+        )
+      : _t(
+          'This permanently deletes the data our servers keep for this guest ID: unlocked episodes and usage record. '
+              'My List, history and downloads stay on this phone. This cannot be undone.',
+          'इससे इस मेहमान ID का हमारे सर्वर पर रखा डेटा हमेशा के लिए मिट जाएगा: अनलॉक किए एपिसोड और इस्तेमाल का रिकॉर्ड। '
+              'My List, हिस्ट्री और डाउनलोड इसी फ़ोन पर रहेंगे। यह वापस नहीं हो सकता।',
+        );
+  String get guestDataDeleted => _t('Your guest data was deleted', 'आपका मेहमान डेटा डिलीट हो गया');
+  String get deleteMyDataFailed => _t(
+    "Couldn't delete your data. Check your internet and try again.",
+    'डेटा डिलीट नहीं हो सका। इंटरनेट जाँचें और फिर कोशिश करें।',
+  );
+
+  /// Profile footer: a short ID to quote in e-mails (tap copies the full one).
+  String supportId(String shortId) => _t('Support ID: $shortId', 'सपोर्ट ID: $shortId');
+  String get supportIdCopied => _t('Support ID copied', 'सपोर्ट ID कॉपी हो गई');
+
+  /// Pre-filled first lines of support e-mails (full ID, version, platform).
+  String supportMailBody({required String? userId, required String version, required String platform}) =>
+      '\n\n—\nSupport ID: ${userId ?? '-'}\nApp: Kahani $version ($platform)';
+
+  // Report an ad (App Review: a way to report inappropriate ads).
+  String get reportAd => _t('Report an ad', 'विज्ञापन की शिकायत करें');
+  String get reportAdNote => _t('Tell us about an inappropriate ad', 'किसी अनुचित विज्ञापन के बारे में बताएँ');
+  String get reportAdSubject => _t('Report an ad', 'विज्ञापन की शिकायत');
+  String get reportAdBody => _t(
+    'Where did you see the ad (Home, Shorts, between parts, before a part)?\nAbout what time?\nWhat was it (advertiser or product)? A screenshot helps.\n',
+    'विज्ञापन कहाँ दिखा (Home, Shorts, भागों के बीच, भाग से पहले)?\nलगभग किस समय?\nविज्ञापन किसका था? स्क्रीनशॉट से मदद मिलती है।\n',
+  );
+
+  // Complaints (IT Rules 2021: Grievance Officer, also on /support and the Terms).
+  String get complaints => _t('Complaints', 'शिकायत');
+  String get complaintsNote => _t('Write to our Grievance Officer', 'हमारे शिकायत अधिकारी को लिखें');
+  String get grievanceSubject => 'Grievance';
   String get deleteAccountFailed => _t(
     "Couldn't delete your account. Check your internet and try again.",
     'अकाउंट डिलीट नहीं हो सका। इंटरनेट जाँचें और फिर कोशिश करें।',
   );
   String get goPremium => _t('Go Premium', 'प्रीमियम लें');
-  String get goPremiumSub => _t('No ads · every episode · offline', 'कोई विज्ञापन नहीं · हर एपिसोड · ऑफ़लाइन');
+  String get goPremiumSub => _t('No ads · every part · unlimited downloads', 'कोई विज्ञापन नहीं · हर भाग · असीमित डाउनलोड');
   String get tryFree => _t('Try free', 'फ़्री आज़माएँ');
 
   /// "7-day streak"

@@ -32,8 +32,8 @@
   },
   {
    "id": "news",
-   "title": "ख़बरें",
-   "title_en": "News",
+   "title": "जानिए",
+   "title_en": "Explained",
    "art": "asset:assets/art/genre_news.webp",
    "sort_order": 5
   },

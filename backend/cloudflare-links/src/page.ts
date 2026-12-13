@@ -10,9 +10,15 @@ export interface PageInput {
   platform: Platform;
   androidPackage: string;
   appStoreUrl: string;
+  /** false while the Play listing is not public (closed test): no Play buttons, "coming soon". Default true. */
+  playLive?: boolean;
+  /** The visitor came from Instagram (in-app browser, or `?src=ig`): the kicker names it. */
+  fromInstagram?: boolean;
   nonce: string;
   /** Canonical URL of this page (for link previews). */
   url: string;
+  /** This page's origin, e.g. https://kahani.tracksync.tech (iPhone clipboard link). Empty = old marker. */
+  origin?: string;
 }
 
 export function esc(s: string): string {
@@ -48,6 +54,8 @@ h1 .hi{font-size:18px}
 .note{color:var(--muted);font-size:14px;text-align:center;margin:4px 0}
 .code{margin:24px 0 0;padding:14px 16px;border:1px solid var(--border);border-radius:14px;font-size:14px}
 .code b{font-size:18px;letter-spacing:.04em;color:var(--ink)}
+.foot{margin:32px 0 0;font-size:13px;text-align:center;color:var(--muted)}
+.foot a{color:var(--muted);margin:0 6px}
 .p-android,.p-ios,.p-other{display:none}
 body[data-p=android] .p-android,body[data-p=ios] .p-ios,body[data-p=other] .p-other{display:block}
 `;
@@ -80,6 +88,7 @@ const SCRIPT = `
 
 export function renderPage(p: PageInput): string {
   const { target, story } = p;
+  const playLive = p.playLive !== false;
   const part = story?.part || "the next part";
   const partHi = story?.partHi || "अगला भाग";
   const title = story?.title || "Kahani";
@@ -87,11 +96,12 @@ export function renderPage(p: PageInput): string {
   const play = playStoreUrl(p.androidPackage, target);
   const pageTitle = story ? `${title}${story.part ? ` · ${story.part}` : ""} | Kahani` : "Kahani: short video stories";
 
+  // Share pages (and 404s) stay out of search results; the home page may be indexed.
+  // robots.txt allows everything, so crawlers can read app-ads.txt and the legal pages.
   const head = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="robots" content="noindex">
-<title>${esc(pageTitle)}</title>
+${target ? `<meta name="robots" content="noindex">\n` : ""}<title>${esc(pageTitle)}</title>
 <meta property="og:title" content="${esc(pageTitle)}">
 <meta property="og:description" content="${esc(`Watch ${part} now in the Kahani app.`)}">
 <meta property="og:url" content="${esc(p.url)}">
@@ -110,41 +120,81 @@ ${story?.poster ? `<meta property="og:image" content="${esc(story.poster)}">` : 
     : target
       ? `<h1>Your story continues in the app<span class="hi" lang="hi">आपकी कहानी ऐप में आगे है</span></h1>`
       : `<h1>Short video stories<span class="hi" lang="hi">छोटी वीडियो कहानियाँ</span></h1>`;
-  const kicker = target ? both("You watched Part 1 on Instagram", "आपने भाग 1 Instagram पर देखा", "kicker") : "";
+  // Links shared from the app (WhatsApp, Status...) never came from Instagram.
+  const kicker = !target
+    ? ""
+    : p.fromInstagram
+      ? both("Continue the story you saw on Instagram", "Instagram पर देखी कहानी आगे देखें", "kicker")
+      : both("Someone shared a Kahani story with you", "किसी ने आपके साथ एक कहानी शेयर की", "kicker");
 
   const watchLabel = target
     ? `Watch ${esc(part)} in the app<span class="hi" lang="hi">ऐप में ${esc(partHi)} देखें</span>`
     : `Get the Kahani app<span class="hi" lang="hi">कहानी ऐप पाएँ</span>`;
+  const openLabel = `Open in the Kahani app<span class="hi" lang="hi">कहानी ऐप में खोलें</span>`;
+  const alreadyLabel = `Already have the app? Open it<span class="hi" lang="hi">ऐप पहले से है? खोलें</span>`;
 
-  const android = `<div class="p-android">
+  // PLAY_LIVE=false (closed test): the Play listing is "item not found" for the
+  // public, so the button only opens an installed app and otherwise stays here.
+  const android = playLive
+    ? `<div class="p-android">
 <a class="btn" href="${esc(target ? intentUrl(p.androidPackage, target) : play)}">${watchLabel}</a>
 ${target ? both("Opens the app, or Google Play if you don't have it yet.", "ऐप खुलेगा, या ऐप न हो तो Google Play।", "note") : ""}
+</div>`
+    : `<div class="p-android">
+${
+  target
+    ? `<a class="btn" href="${esc(intentUrl(p.androidPackage, target, `${p.url}#soon`))}">${watchLabel}</a>\n`
+    : ""
+}${both("Coming soon on Google Play.", "जल्द ही Google Play पर।", "note")}
 </div>`;
 
-  const ios = p.appStoreUrl
-    ? `<div class="p-ios">
-<a class="btn" id="ios-install" href="${esc(p.appStoreUrl)}"${target ? ` data-copy="${esc(clipboardMarker(target))}"` : ""}>${watchLabel}</a>
+  // iPhone never dead-ends on a share link: with no App Store page yet (or for
+  // viewers who already have the app) the kahani:// button opens the part, and
+  // the code box below works in the app's search. With Universal Links
+  // (IOS_APP_ID + the app's associated-domains entitlement) iOS opens the app
+  // before this page loads at all.
+  let ios: string;
+  if (p.appStoreUrl) {
+    const copy = target ? ` data-copy="${esc(clipboardMarker(target, p.origin ?? ""))}"` : "";
+    ios = `<div class="p-ios">
+<a class="btn" id="ios-install" href="${esc(p.appStoreUrl)}"${copy}>${watchLabel}</a>
 ${
   target
     ? `${both("We'll open your story right after install.", "इंस्टॉल के बाद आपकी कहानी सीधे खुलेगी।", "note")}
-<a class="btn2" href="${esc(appLink(target))}">Already have the app? Open it<span class="hi" lang="hi">ऐप पहले से है? खोलें</span></a>`
+<a class="btn2" href="${esc(appLink(target))}">${alreadyLabel}</a>`
     : ""
 }
-</div>`
-    : `<div class="p-ios">${both("Coming soon on iPhone.", "iPhone पर जल्द आ रहा है।", "note")}</div>`;
+</div>`;
+  } else if (target) {
+    ios = `<div class="p-ios">
+<a class="btn" id="ios-open" href="${esc(appLink(target))}">${openLabel}</a>
+${both("Opens this story in the Kahani app. You can also search the code below in the app.", "कहानी ऐप में यह कहानी खुलेगी। आप नीचे दिया कोड भी ऐप में खोज सकते हैं।", "note")}
+</div>`;
+  } else {
+    ios = `<div class="p-ios">
+<a class="btn" href="kahani://">${openLabel}</a>
+${both("Coming soon on the App Store.", "जल्द ही App Store पर।", "note")}
+</div>`;
+  }
 
+  const storeButtons = [
+    p.appStoreUrl
+      ? `<a class="btn" href="${esc(p.appStoreUrl)}">Download on the App Store<span class="hi" lang="hi">App Store से पाएँ</span></a>`
+      : "",
+    playLive ? `<a class="btn" href="${esc(play)}">Get it on Google Play<span class="hi" lang="hi">Google Play से पाएँ</span></a>` : "",
+  ].filter(Boolean);
   const other = `<div class="p-other">
-<a class="btn" href="${esc(play)}">Get it on Google Play<span class="hi" lang="hi">Google Play से पाएँ</span></a>
-${p.appStoreUrl ? `<a class="btn2" href="${esc(p.appStoreUrl)}">Download on the App Store<span class="hi" lang="hi">App Store से पाएँ</span></a>` : ""}
+${storeButtons.length ? storeButtons.join("\n") : both("Coming soon on Google Play and the App Store.", "जल्द ही Google Play और App Store पर।", "note")}
 </div>`;
 
   const codeBox = code
     ? `<div class="code">Or search code <b>${esc(code)}</b> in the app.<span class="hi" lang="hi">या ऐप में कोड <b>${esc(code)}</b> खोजें।</span></div>`
     : "";
+  const foot = `<p class="foot"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="/delete-account">Delete account</a></p>`;
 
   return `${head}<body data-p="${p.platform}"><main>
 <p class="brand">Kahani<span lang="hi">कहानी</span></p>
 ${poster}${kicker}${heading}
-${android}${ios}${other}${codeBox}
+${android}${ios}${other}${codeBox}${foot}
 </main><script nonce="${p.nonce}">${SCRIPT}</script></body></html>`;
 }

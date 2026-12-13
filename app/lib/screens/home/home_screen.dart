@@ -809,7 +809,8 @@ class _PartTwoCard extends StatelessWidget {
                 height: 24,
                 alignment: Alignment.center,
                 decoration: const BoxDecoration(color: Color(0x8C000000), shape: BoxShape.circle),
-                child: const BrandLogo(ShareBrand.instagram, size: 14),
+                // A neutral mark: the Instagram logo is only used as a share target.
+                child: const Icon(Icons.movie_filter_rounded, size: 14, color: Colors.white),
               ),
             ),
           ),
@@ -1304,9 +1305,14 @@ Future<void> _showPeek(BuildContext context, Episode e) {
 }
 
 // =============================================================================
-// Banner ad slot (collapsed until an ad has loaded; never for Premium)
+// Banner ad slot (space reserved while it loads; never for Premium)
 // =============================================================================
 
+/// The Home banner. While ads may show, its full height (label + 320x50) is
+/// reserved from the first frame with a quiet placeholder, so the shelves
+/// below never jump when the ad arrives (no tap meant for a poster can land
+/// on a banner that just slid in). It collapses only when the ad failed or
+/// ads are off (Premium, no consent, Test Lab).
 class _BannerSlot extends StatefulWidget {
   const _BannerSlot();
 
@@ -1361,25 +1367,32 @@ class _BannerSlotState extends State<_BannerSlot> {
       });
     }
     final ad = _ad;
-    final show = enabled && _loaded && ad != null;
+    final reserve = enabled && !_failed;
+    // Only a collapse animates (content moves up, away from the finger).
     return AnimatedSize(
       duration: KMotion.base,
       curve: KMotion.easeOut,
       alignment: Alignment.topCenter,
-      child: show ? _BannerCard(ad: ad) : const SizedBox(width: double.infinity),
+      child: reserve
+          ? _BannerCard(key: const ValueKey('home-banner-slot'), ad: _loaded ? ad : null)
+          : const SizedBox(width: double.infinity),
     );
   }
 }
 
 class _BannerCard extends StatelessWidget {
-  const _BannerCard({required this.ad});
+  const _BannerCard({super.key, required this.ad});
 
-  final BannerAd ad;
+  /// Null while loading: a placeholder of exactly the banner's size.
+  final BannerAd? ad;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
+    final ad = this.ad;
+    final w = AdSize.banner.width.toDouble();
+    final h = AdSize.banner.height.toDouble();
     return Padding(
       padding: const EdgeInsets.fromLTRB(KSpace.gutter, _sectionGap, KSpace.gutter, 0),
       child: Container(
@@ -1396,9 +1409,24 @@ class _BannerCard extends StatelessWidget {
             const SizedBox(height: 6),
             Center(
               child: SizedBox(
-                width: ad.size.width.toDouble(),
-                height: ad.size.height.toDouble(),
-                child: AdWidget(ad: ad),
+                width: w,
+                height: h,
+                child: AnimatedSwitcher(
+                  duration: KMotion.base,
+                  child: ad == null
+                      // Not tappable, nothing to click by accident.
+                      ? IgnorePointer(
+                          key: const ValueKey('banner-placeholder'),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: c.border.withValues(alpha: 0.35),
+                              borderRadius: BorderRadius.circular(KRadius.sm),
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        )
+                      : AdWidget(key: ObjectKey(ad), ad: ad),
+                ),
               ),
             ),
           ],

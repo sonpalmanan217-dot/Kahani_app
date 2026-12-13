@@ -24,8 +24,33 @@ export 'package:google_mobile_ads/google_mobile_ads.dart' show NativeAd, AdWidge
 ///   stops counting impressions on ads loaded over an hour ago).
 /// * If consent/init failed (e.g. first launch offline) it retries on app
 ///   resume, without showing a consent form twice.
+/// * Off on Firebase Test Lab devices (Google Play's pre-launch report
+///   robots): no SDK, no consent form, no ad requests, so robots never load
+///   or tap live ads.
+/// * Every request is capped at [AppConfig.adMaxContentRating] (T by default).
 class AdService extends ChangeNotifier with WidgetsBindingObserver {
-  AdService({required this.isPremium, this.userId});
+  AdService({required this.isPremium, this.userId, Future<bool> Function()? testLabCheck})
+    : _testLabCheck = testLabCheck ?? PlatformExtras.isTestLab;
+
+  final Future<bool> Function() _testLabCheck;
+  bool? _onTestLab;
+
+  /// This device is a Firebase Test Lab / Play pre-launch robot: ads stay off.
+  bool get onTestLab => _onTestLab ?? false;
+
+  /// Applied before the SDK starts: the ad content rating cap and the owners'
+  /// test devices ([AppConfig.adTestDeviceIds]).
+  static RequestConfiguration requestConfiguration({
+    String rating = AppConfig.adMaxContentRating,
+    String testDevices = AppConfig.adTestDeviceIds,
+  }) {
+    final r = rating.trim().toUpperCase();
+    final ids = testDevices.split(',').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
+    return RequestConfiguration(
+      maxAdContentRating: const {'G', 'PG', 'T', 'MA'}.contains(r) ? r : 'T',
+      testDeviceIds: ids.isEmpty ? null : ids,
+    );
+  }
 
   /// Asked fresh each time, so buying Premium stops ads at once.
   final bool Function() isPremium;
@@ -64,6 +89,14 @@ class AdService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// SDK initialised and consent allows requesting ads.
   bool get ready => _ready;
+
+  /// Tests: pretend the SDK is ready (consent given), without loading the
+  /// full-screen ads, so ad slots render.
+  @visibleForTesting
+  void debugMarkReady() {
+    _ready = true;
+    notifyListeners();
+  }
 
   /// Bumped (with a notify) each time consent info was fetched, so Profile can
   /// re-check whether its Privacy settings row is needed.
@@ -117,6 +150,13 @@ class AdService extends ChangeNotifier with WidgetsBindingObserver {
     _initRunning = true;
     _initFailed = false;
     try {
+      // Play's pre-launch report: robots on Test Lab devices must never see
+      // a live ad (their taps count as invalid traffic). Checked once.
+      _onTestLab ??= await _testLabCheck();
+      if (_onTestLab! || _disposed) {
+        if (_onTestLab!) debugPrint('Ads off: Firebase Test Lab device (pre-launch report)');
+        return;
+      }
       // iPhone with the tracking question off (AppConfig.askIosTracking): skip
       // Google's consent screens (they include the "stay free" tracking
       // explainer) unless the law requires consent first (EEA/UK viewers).
@@ -136,6 +176,7 @@ class AdService extends ChangeNotifier with WidgetsBindingObserver {
         _initFailed = true;
         return;
       }
+      await MobileAds.instance.updateRequestConfiguration(requestConfiguration());
       await MobileAds.instance.initialize();
       if (_disposed) return;
       _ready = true;
@@ -426,6 +467,8 @@ class AdService extends ChangeNotifier with WidgetsBindingObserver {
       nativeTemplateStyle: NativeTemplateStyle(
         templateType: templateType,
         mainBackgroundColor: bg,
+        // Rounds the template's icon / call-to-action (iOS), not the ad view:
+        // never clip the AdWidget itself (AdChoices sits in its corner).
         cornerRadius: 14,
         callToActionTextStyle: NativeTemplateTextStyle(
           textColor: const Color(0xFFFFFFFF),

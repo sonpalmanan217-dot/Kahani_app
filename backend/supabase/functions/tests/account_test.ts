@@ -30,6 +30,15 @@ async function p8(): Promise<{ pem: string; publicKey: CryptoKey }> {
   return { pem: `-----BEGIN PRIVATE KEY-----\\n${b64}\\n-----END PRIVATE KEY-----`, publicKey: pair.publicKey };
 }
 
+/** A signed-in account with no store subscription and no RevenueCat secret. */
+const NOTHING_RUNNING = {
+  deleted: true,
+  guest: false,
+  apple: "not_apple",
+  subscription: "none",
+  revenuecat: "not_configured",
+};
+
 const idToken = (sub: string) => `x.${b64urlEncode(utf8.encode(JSON.stringify({ sub })))}.y`;
 
 Deno.test("apple client secret: ES256 JWT that verifies with the key", async () => {
@@ -62,7 +71,7 @@ Deno.test("delete-account: deletes the caller (rows cascade); Google has nothing
   assertEquals((await handler(post("delete-account", {}, "Bearer nope"))).status, 401);
   const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
   assertEquals(res.status, 200);
-  assertEquals(await res.json(), { deleted: true, apple: "not_apple" });
+  assertEquals(await res.json(), NOTHING_RUNNING);
   const del = calls.filter((c) => c.method === "DELETE");
   // The user first; then the rewarded-ad log, which has no foreign key to cascade.
   assertEquals(del.map((c) => c.path), [`/auth/v1/admin/users/${ACCOUNT}`, "/rest/v1/admob_ssv_log"]);
@@ -76,7 +85,7 @@ Deno.test("delete-account: a failed log cleanup never undoes or blocks the delet
   const handler = createDeleteAccountHandler({ rest, env: envOf({}), now: () => NOW });
   const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
   assertEquals(res.status, 200);
-  assertEquals(await res.json(), { deleted: true, apple: "not_apple" });
+  assertEquals(await res.json(), NOTHING_RUNNING);
   assertEquals(calls.filter((c) => c.method === "DELETE").length, 2);
 });
 
@@ -123,14 +132,14 @@ Deno.test("delete-account: Apple code is exchanged and the refresh token revoked
   const j =
     await (await handler(post("delete-account", { apple_authorization_code: "fresh-code" }, "Bearer jwt-apple")))
       .json();
-  assertEquals(j, { deleted: true, apple: "revoked" });
+  assertEquals(j, { ...NOTHING_RUNNING, apple: "revoked" });
   assertEquals(order, ["/auth/token", "/auth/revoke", "delete user"]);
 
   // A code from another Apple ID is never used to revoke; the deletion still happens.
   order.length = 0;
   sub = "someone-else";
   const k = await (await handler(post("delete-account", { apple_authorization_code: "c" }, "Bearer jwt-apple"))).json();
-  assertEquals(k, { deleted: true, apple: "wrong_account" });
+  assertEquals(k, { ...NOTHING_RUNNING, apple: "wrong_account" });
   assertEquals(order, ["/auth/token", "delete user"]);
 
   // Not configured / no code: still deleted (logged).
@@ -192,4 +201,132 @@ Deno.test("merge-guest: needs both sessions, an anonymous guest and a real accou
   assertEquals((await handler(post("merge-guest", { guest_token: "jwt-admin" }, "Bearer jwt-account"))).status, 400);
   assertEquals((await handler(post("merge-guest", {}, "Bearer jwt-account"))).status, 400);
   assertEquals(calls.filter((c) => c.method !== "GET").length, 0);
+});
+
+// ---------------------------------------------------------------- guests, subscriptions, RevenueCat
+
+/** Records RevenueCat API calls; answers with `status`. */
+function fakeRc(status = 200) {
+  const rcCalls: { method: string; url: string; auth: string | null }[] = [];
+  const f: typeof fetch = (input, init) => {
+    rcCalls.push({
+      method: init?.method ?? "GET",
+      url: String(input),
+      auth: new Headers(init?.headers).get("authorization"),
+    });
+    return Promise.resolve(new Response("{}", { status }));
+  };
+  return { f, rcCalls };
+}
+
+Deno.test("delete-account: a guest (anonymous session) deletes their data, admin gift included", async () => {
+  const { rest, calls } = fakeRest((c) =>
+    c.path === "/rest/v1/entitlements" && c.method === "GET"
+      ? [{ store_until: null, store: null }] // a complimentary (admin) gift: no store subscription
+      : {}
+  );
+  const { f, rcCalls } = fakeRc();
+  const handler = createDeleteAccountHandler({
+    rest,
+    env: envOf({ REVENUECAT_SECRET_API_KEY: "sk_test" }),
+    fetchFn: f,
+    now: () => NOW,
+  });
+  const res = await handler(post("delete-account", {}, "Bearer jwt-viewer"));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), {
+    deleted: true,
+    guest: true,
+    apple: "not_apple",
+    subscription: "none",
+    revenuecat: "deleted",
+  });
+  // The subscription state is read first, then the guest user goes (entitlements, unlocks,
+  // progress and analytics cascade), then the log without a foreign key.
+  const order = calls.filter((c) => c.path !== "/auth/v1/user").map((c) => `${c.method} ${c.path}`);
+  assertEquals(order, [
+    "GET /rest/v1/entitlements",
+    `DELETE /auth/v1/admin/users/${GUEST}`,
+    "DELETE /rest/v1/admob_ssv_log",
+  ]);
+  assertEquals(rcCalls, [{
+    method: "DELETE",
+    url: `https://api.revenuecat.com/v1/subscribers/${GUEST}`,
+    auth: "Bearer sk_test",
+  }]);
+});
+
+Deno.test("delete-account: a running store subscription is never cancelled; the answer says where to", async () => {
+  const until = new Date(NOW.getTime() + 20 * 86400_000).toISOString();
+  for (
+    const [store, url] of [
+      ["APP_STORE", "https://apps.apple.com/account/subscriptions"],
+      ["PLAY_STORE", "https://play.google.com/store/account/subscriptions"],
+    ]
+  ) {
+    const { rest } = fakeRest((c) =>
+      c.path === "/rest/v1/entitlements" && c.method === "GET" ? [{ store_until: until, store }] : {}
+    );
+    const { f, rcCalls } = fakeRc();
+    const handler = createDeleteAccountHandler({
+      rest,
+      env: envOf({ REVENUECAT_SECRET_API_KEY: "sk_test" }),
+      fetchFn: f,
+      now: () => NOW,
+    });
+    const j = await (await handler(post("delete-account", {}, "Bearer jwt-viewer"))).json();
+    assertEquals(j.deleted, true);
+    assertEquals(j.subscription, "active");
+    assertEquals(j.manage_url, url);
+    assert(String(j.subscription_note).includes("does not cancel"), j.subscription_note);
+    assertEquals(j.revenuecat, "kept_active_subscription");
+    assertEquals(rcCalls.length, 0, "the RevenueCat customer stays while the store bills it");
+  }
+});
+
+Deno.test("delete-account: an expired subscription counts as none; RevenueCat failures never block", async () => {
+  const past = new Date(NOW.getTime() - 86400_000).toISOString();
+  const { rest } = fakeRest((c) =>
+    c.path === "/rest/v1/entitlements" && c.method === "GET" ? [{ store_until: past, store: "APP_STORE" }] : {}
+  );
+  const { f, rcCalls } = fakeRc(500);
+  const handler = createDeleteAccountHandler({
+    rest,
+    env: envOf({ REVENUECAT_SECRET_API_KEY: "sk_test" }),
+    fetchFn: f,
+    now: () => NOW,
+  });
+  const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
+  assertEquals(res.status, 200);
+  const j = await res.json();
+  assertEquals([j.subscription, j.revenuecat, j.guest], ["none", "failed", false]);
+  assertEquals(rcCalls.length, 1);
+
+  // 404 = RevenueCat never had this customer: fine.
+  const nf = fakeRc(404);
+  const h404 = createDeleteAccountHandler({
+    rest,
+    env: envOf({ REVENUECAT_SECRET_API_KEY: "sk_test" }),
+    fetchFn: nf.f,
+    now: () => NOW,
+  });
+  assertEquals((await (await h404(post("delete-account", {}, "Bearer jwt-account"))).json()).revenuecat, "deleted");
+});
+
+Deno.test("delete-account: unreadable subscription state keeps the RevenueCat customer, still deletes", async () => {
+  const { rest, calls } = fakeRest((c) =>
+    c.path === "/rest/v1/entitlements" ? new Response("down", { status: 500 }) : {}
+  );
+  const { f, rcCalls } = fakeRc();
+  const handler = createDeleteAccountHandler({
+    rest,
+    env: envOf({ REVENUECAT_SECRET_API_KEY: "sk_test" }),
+    fetchFn: f,
+    now: () => NOW,
+  });
+  const res = await handler(post("delete-account", {}, "Bearer jwt-viewer"));
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).revenuecat, "failed");
+  assertEquals(rcCalls.length, 0);
+  assertEquals(calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/auth/")).length, 1);
 });

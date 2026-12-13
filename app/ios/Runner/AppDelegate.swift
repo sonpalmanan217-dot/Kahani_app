@@ -98,6 +98,23 @@ import UIKit
       }
     case "googleClientId":
       result(googleClientId())
+    case "clipboardHasWebUrl":
+      // lib/services/install_handoff.dart: true only when the clipboard holds
+      // something that looks like a web link. detectPatterns never shows the
+      // "Allow Paste" prompt (reading the value would), so organic installs
+      // with ordinary copied text (an OTP, an address) never see it.
+      if #available(iOS 14.0, *) {
+        UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { found in
+          let hasUrl: Bool
+          switch found {
+          case .success(let patterns): hasUrl = patterns.contains(.probableWebURL)
+          case .failure: hasUrl = false
+          }
+          DispatchQueue.main.async { result(hasUrl) }
+        }
+      } else {
+        result(UIPasteboard.general.hasURLs || UIPasteboard.general.hasStrings)  // no paste prompt before iOS 14
+      }
     case "hasFirebaseConfig":
       // lib/services/crash_reporting.dart: Firebase crashes at start-up without this file.
       result(Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil)

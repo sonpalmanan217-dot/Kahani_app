@@ -32,14 +32,20 @@ import 'supabase_headers.dart';
 ///
 /// The viewer can opt out (Profile › "Share usage data", [allowed]): nothing
 /// is queued or sent while that is off, and the waiting queue is deleted.
+///
+/// Until the viewer continues past the first-run 18+/Terms notice ([held]),
+/// events only wait in memory: nothing is saved or sent, and they are gone
+/// if the app closes first.
 class Analytics {
   Analytics(
     this._prefs, {
     required Future<String?> Function({bool forceRefresh}) accessToken,
     bool? enabled,
     bool allowed = true,
+    bool held = false,
     http.Client? client,
     String? endpoint,
+    String? forgetEndpoint,
     TargetPlatform? platform,
     this.flushEvery = defaultFlushEvery,
     this.maxBatch = defaultMaxBatch,
@@ -49,10 +55,28 @@ class Analytics {
        enabled = enabled ?? (enabledByConfig && AppConfig.hasBackend && AppConfig.functionsUrl.isNotEmpty),
        _client = client ?? http.Client(),
        _endpoint = endpoint ?? '${AppConfig.functionsUrl}/track',
+       _forgetEndpoint =
+           forgetEndpoint ??
+           (AppConfig.supabaseUrl.isEmpty ? '' : '${AppConfig.supabaseUrl}/rest/v1/rpc/analytics_forget'),
        _platform = platform ?? defaultTargetPlatform,
        _clock = clock ?? DateTime.now {
     _allowed = allowed;
+    _held = held;
     _load();
+  }
+
+  bool _held = false;
+
+  /// The first-run notice is not accepted yet: keep events in memory only.
+  bool get held => _held;
+
+  /// Accepted: what waited in memory is saved and sent from now on.
+  set held(bool v) {
+    if (v == _held) return;
+    _held = v;
+    if (v || !_on || _queue.isEmpty) return;
+    _save();
+    unawaited(flush());
   }
 
   static const defaultFlushEvery = Duration(minutes: 5);
@@ -88,6 +112,7 @@ class Analytics {
       _allowed = false,
       _client = null,
       _endpoint = '',
+      _forgetEndpoint = '',
       _platform = TargetPlatform.android,
       _clock = DateTime.now,
       flushEvery = Duration.zero,
@@ -102,6 +127,9 @@ class Analytics {
   late bool _allowed;
   final http.Client? _client;
   final String _endpoint;
+
+  /// `rpc/analytics_forget` (schema.sql): deletes the viewer's own analytics record.
+  final String _forgetEndpoint;
   final TargetPlatform _platform;
   final DateTime Function() _clock;
   final Duration flushEvery;
@@ -138,8 +166,9 @@ class Analytics {
   /// The viewer allows usage data (UserPrefs.shareUsageData).
   bool get allowed => _allowed;
 
-  /// Turning it off drops everything waiting (memory and storage) and stops
-  /// queueing and sending; turning it back on starts fresh.
+  /// Turning it off drops everything waiting (memory and storage), stops
+  /// queueing and sending, and asks the server to delete the viewer's
+  /// analytics record ([forget], best effort); turning it back on starts fresh.
   set allowed(bool v) {
     if (v == _allowed) return;
     _allowed = v;
@@ -155,6 +184,32 @@ class Analytics {
     if (p != null && enabled) {
       unawaited(p.remove(queueKey));
       unawaited(p.remove(installPendingKey));
+    }
+    if (enabled) unawaited(forget());
+  }
+
+  /// Deletes the viewer's analytics record on the server (POST
+  /// `rpc/analytics_forget` with the viewer's token). Best effort: offline,
+  /// signed out or an older server just leaves it to the account deletion /
+  /// e-mail route in the privacy policy. Waits for a batch already on its way,
+  /// so that batch cannot re-create the record afterwards. Never throws.
+  Future<bool> forget() async {
+    final client = _client;
+    if (!enabled || client == null || _forgetEndpoint.isEmpty) return false;
+    try {
+      await _sending;
+    } catch (_) {}
+    try {
+      final token = await _token();
+      if (token == null || token.isEmpty) return false;
+      final res = await client
+          .post(Uri.parse(_forgetEndpoint), headers: supabaseHeaders(accessToken: token, json: true), body: '{}')
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) debugPrint('analytics_forget: HTTP ${res.statusCode}');
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('analytics_forget failed (${e.runtimeType})');
+      return false;
     }
   }
 
@@ -324,6 +379,7 @@ class Analytics {
   // ------------------------------------------------------------ storage
 
   void _saveSoon() {
+    if (_held) return;
     _saveTimer ??= Timer(const Duration(seconds: 3), () {
       _saveTimer = null;
       _save();
@@ -332,7 +388,7 @@ class Analytics {
 
   void _save() {
     final p = _prefs;
-    if (p == null || !_on) return;
+    if (p == null || !_on || _held) return;
     _saveTimer?.cancel();
     _saveTimer = null;
     unawaited(
@@ -351,7 +407,7 @@ class Analytics {
 
   /// Sends queued events (one batch at a time). Never throws.
   Future<void> flush() {
-    if (!_on || _queue.isEmpty) return Future.value();
+    if (!_on || _held || _queue.isEmpty) return Future.value();
     return _sending ??= _send().whenComplete(() => _sending = null);
   }
 

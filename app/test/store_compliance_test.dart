@@ -99,6 +99,21 @@ void main() {
     test('an unconfigured release repository never returns content', () {
       expect(const UnconfiguredContentRepository().fetch(), throwsStateError);
     });
+
+    // Play News policy / IT Rules: the 'news' genre id is for explainers, never
+    // current affairs, so nothing labels it "News" (schema.sql relabels the live row).
+    test("the 'news' genre is labelled Explained, never News", () {
+      expect(S.en.genreName('news'), 'Explained');
+      expect(S.en.genreName('news'), isNot('News'));
+      expect(S.hi.genreName('news'), 'जानिए');
+      final feed = File('assets/demo_feed.json').readAsStringSync();
+      expect(feed.contains('"title_en": "News"'), isFalse, reason: 'demo_feed.json genre label');
+      expect(feed.contains('"title": "ख़बरें"'), isFalse, reason: 'demo_feed.json genre label');
+      final seed = File('../backend/supabase/seed.sql').readAsStringSync();
+      expect(seed.contains("'News'"), isFalse, reason: 'seed.sql genre label');
+      final admin = File('../admin/src/api/demoData.ts').readAsStringSync();
+      expect(admin.contains("'News'"), isFalse, reason: 'admin demo genre label');
+    });
   });
 
   test('daily reminder is off by default and its row is hidden', () async {
@@ -342,6 +357,23 @@ void main() {
   // ---------------------------------------------------------------- usage data
 
   group('usage data opt-out (analytics + crash reports)', () {
+    test('Crashlytics is off natively until the Dart side turns it on (after the notice)', () {
+      final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      expect(
+        RegExp(
+          r'<meta-data\s+android:name="firebase_crashlytics_collection_enabled"\s+android:value="false"\s*/>',
+        ).hasMatch(manifest),
+        isTrue,
+        reason: 'AndroidManifest.xml must default Crashlytics collection to off',
+      );
+      final plist = File('ios/Runner/Info.plist').readAsStringSync();
+      expect(
+        RegExp(r'<key>FirebaseCrashlyticsCollectionEnabled</key>\s*<false/>').hasMatch(plist),
+        isTrue,
+        reason: 'Info.plist must default Crashlytics collection to off',
+      );
+    });
+
     test('on by default, saved', () async {
       SharedPreferences.setMockInitialValues({});
       final sp = await SharedPreferences.getInstance();
@@ -379,6 +411,57 @@ void main() {
       expect(sp.getString(Analytics.queueKey), isNull);
       expect(sp.getBool(Analytics.seenKey), isNull);
       a.dispose();
+    });
+
+    test('switching off asks the server to delete the analytics record (rpc/analytics_forget)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final sp = await SharedPreferences.getInstance();
+      final calls = <http.Request>[];
+      final a = Analytics(
+        sp,
+        accessToken: ({bool forceRefresh = false}) async => 'jwt-user',
+        enabled: true,
+        client: MockClient((req) async {
+          calls.add(req);
+          return http.Response('true', 200);
+        }),
+        endpoint: 'https://x.supabase.co/functions/v1/track',
+        forgetEndpoint: 'https://x.supabase.co/rest/v1/rpc/analytics_forget',
+      );
+      a.allowed = false;
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      final forget = calls.where((r) => r.url.path == '/rest/v1/rpc/analytics_forget').toList();
+      expect(forget, hasLength(1));
+      expect(forget.single.method, 'POST');
+      expect(forget.single.headers['Authorization'], 'Bearer jwt-user');
+      // Switching back on does not call it again; off again does.
+      a.allowed = true;
+      a.allowed = false;
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls.where((r) => r.url.path.endsWith('analytics_forget')), hasLength(2));
+      a.dispose();
+
+      // Best effort: offline or no token never throws.
+      final offline = Analytics(
+        sp,
+        accessToken: ({bool forceRefresh = false}) async => 'jwt',
+        enabled: true,
+        client: MockClient((_) async => throw const SocketException('offline')),
+        forgetEndpoint: 'https://x.supabase.co/rest/v1/rpc/analytics_forget',
+      );
+      expect(await offline.forget(), isFalse);
+      offline.dispose();
+      final noToken = Analytics(
+        sp,
+        accessToken: ({bool forceRefresh = false}) async => null,
+        enabled: true,
+        client: MockClient((_) async => fail('no token: no call')),
+        forgetEndpoint: 'https://x.supabase.co/rest/v1/rpc/analytics_forget',
+      );
+      expect(await noToken.forget(), isFalse);
+      noToken.dispose();
     });
 
     test('switching off drops the waiting queue; back on starts fresh', () async {
@@ -451,7 +534,10 @@ void main() {
     });
 
     testWidgets('Profile switch turns analytics and crash reports off and on', (tester) async {
-      final prefs = await bootApp(tester, storage: returningViewer);
+      final prefs = await bootApp(
+        tester,
+        storage: {...returningViewer, UserPrefs.kLegalAccepted: '2026-12-01T10:00:00.000Z'},
+      );
       await passSplash(tester);
       expect(Analytics.I.allowed, isTrue);
       await goToTab(tester, AppTab.profile);
@@ -468,6 +554,27 @@ void main() {
       expect(prefs.shareUsageData, isTrue);
       expect(Analytics.I.allowed, isTrue);
       expect(CrashReporting.collecting, isTrue);
+      expectNoErrors(tester);
+      await shutDown(tester);
+    });
+
+    testWidgets('crash reports stay off until the first-run notice is accepted', (tester) async {
+      final prefs = await bootApp(tester, storage: returningViewer);
+      await passSplash(tester);
+      expect(prefs.legalAccepted, isFalse);
+      expect(Analytics.I.held, isTrue, reason: 'events only in memory');
+      await goToTab(tester, AppTab.profile);
+      await _scrollProfileToEnd(tester);
+      await tester.tap(find.text(S.en.shareUsageData));
+      await advance(tester);
+      await tester.tap(find.text(S.en.shareUsageData));
+      await advance(tester);
+      expect(prefs.shareUsageData, isTrue);
+      expect(CrashReporting.collecting, isFalse, reason: 'switch on, notice not accepted yet');
+      await prefs.acceptLegal();
+      await advance(tester);
+      expect(CrashReporting.collecting, isTrue);
+      expect(Analytics.I.held, isFalse);
       expectNoErrors(tester);
       await shutDown(tester);
     });

@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -95,9 +97,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  void _help() {
-    final mail = AppConfig.supportMailto(subject: S.of(context).feedbackSubject);
+  /// Last lines of every support e-mail: the full support ID, so a guest
+  /// (no e-mail on file) can be found too.
+  String _mailFooter() {
+    final s = S.of(context);
+    final platform = switch (defaultTargetPlatform) {
+      TargetPlatform.iOS => 'iOS',
+      TargetPlatform.android => 'Android',
+      _ => defaultTargetPlatform.name,
+    };
+    return s.supportMailBody(
+      userId: context.read<AuthService>().userId,
+      version: AppConfig.appVersion,
+      platform: platform,
+    );
+  }
+
+  void _mail(String subject, {String body = ''}) {
+    final mail = AppConfig.supportMailto(subject: subject, body: '$body${_mailFooter()}');
     if (mail != null) _launch(mail);
+  }
+
+  void _help() => _mail(S.of(context).feedbackSubject);
+
+  /// Inappropriate ads (interstitial, rewarded, native, banner): one place.
+  void _reportAd() {
+    final s = S.of(context);
+    _mail(s.reportAdSubject, body: s.reportAdBody);
+  }
+
+  /// IT Rules grievance route (same address, "Grievance" subject).
+  void _complaint() => _mail(S.of(context).grievanceSubject);
+
+  Future<void> _copySupportId(String id) async {
+    final s = S.of(context);
+    await Clipboard.setData(ClipboardData(text: id));
+    if (mounted) AppNav.toast(context, s.supportIdCopied);
+  }
+
+  /// The store page where a subscription is managed or cancelled.
+  Future<void> _manageSubscription() async {
+    final uri = await context.read<PremiumService>().manageSubscriptionUri();
+    if (uri != null && mounted) await _launch(uri);
   }
 
   Future<void> _pickTheme() async {
@@ -130,14 +171,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   /// Delete account (App Store 5.1.1(v), Google Play account deletion):
   /// confirm, then the server deletes the account and its data; the app
-  /// continues as a fresh guest.
+  /// continues as a fresh guest. Guests get the same path as "Delete my
+  /// data" (their guest ID holds unlocks, a usage record and maybe Premium).
   Future<void> _deleteAccount() async {
     if (_deleting) return;
     final s = S.of(context);
     final auth = context.read<AuthService>();
+    final guest = !auth.isSignedIn;
     // No Premium on this platform (Android v1): no subscription to mention.
     final premium = context.read<PremiumService>();
-    final body = premium.available || premium.isPremium ? s.deleteAccountBody : s.deleteAccountBodyBasic;
+    final mentionPremium = premium.available || premium.isPremium;
+    final body = guest
+        ? s.deleteMyDataBody(premium: mentionPremium)
+        : (mentionPremium ? s.deleteAccountBody : s.deleteAccountBodyBasic);
+    // Deleting never cancels a store subscription: offer the store page.
+    final manage = premium.isPremium && !premium.isDemo;
     final ok = await showKSheet<bool>(
       context,
       builder: (ctx) {
@@ -148,13 +196,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(s.deleteAccountTitle, style: KText.title.copyWith(color: c.ink)),
+              Text(guest ? s.deleteMyDataTitle : s.deleteAccountTitle, style: KText.title.copyWith(color: c.ink)),
               const SizedBox(height: KSpace.s1),
               Text(body, style: KText.body.copyWith(color: c.inkMuted)),
               const SizedBox(height: KSpace.s5),
+              if (manage) ...[
+                KButton(
+                  key: const ValueKey('delete-manage-subscription'),
+                  label: s.manageSubscription,
+                  variant: KButtonVariant.secondary,
+                  onTap: _manageSubscription,
+                ),
+                const SizedBox(height: KSpace.s2),
+              ],
               KButton(
                 key: const ValueKey('confirm-delete-account'),
-                label: s.deleteAccount,
+                label: guest ? s.deleteMyData : s.deleteAccount,
                 onTap: () => Navigator.of(ctx).pop(true),
               ),
               const SizedBox(height: KSpace.s2),
@@ -171,9 +228,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() => _deleting = false);
     switch (r) {
       case DeleteAccountResult.deleted:
-        AppNav.toast(context, s.accountDeleted);
+        AppNav.toast(context, guest ? s.guestDataDeleted : s.accountDeleted);
       case DeleteAccountResult.failed:
-        AppNav.toast(context, s.deleteAccountFailed);
+        AppNav.toast(context, guest ? s.deleteMyDataFailed : s.deleteAccountFailed);
       case DeleteAccountResult.cancelled:
         break;
     }
@@ -224,6 +281,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               // trial (App Review 3.1.2: never promise a trial they won't get).
               _PremiumCard(
                 isPremium: premium.isPremium,
+                onManage: premium.isPremium && !premium.isDemo ? _manageSubscription : null,
                 trial: premium.plans.any((p) => p.trialDays > 0 && (premium.isDemo || p.package != null)),
               ),
             ],
@@ -279,6 +337,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   onTap: _invite,
                 ),
                 if (hasSupport) _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
+                if (hasSupport && AppConfig.adsEnabled)
+                  _Row(icon: Icons.flag_outlined, label: s.reportAd, note: s.reportAdNote, onTap: _reportAd),
+                if (hasSupport)
+                  _Row(
+                    icon: Icons.gavel_rounded,
+                    label: s.complaints,
+                    note: s.complaintsNote,
+                    onTap: _complaint,
+                  ),
               ],
             ),
             const SizedBox(height: 16),
@@ -308,11 +375,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 if (privacyUri != null)
                   _Row(icon: Icons.privacy_tip_outlined, label: s.privacyPolicy, onTap: () => _launch(privacyUri)),
                 if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
-                if (auth.isSignedIn)
+                // Guests too: their guest ID holds server data (unlocks,
+                // usage record, maybe Premium bought as a guest).
+                if (auth.isSignedIn || auth.isServerGuest)
                   _Row(
+                    key: const ValueKey('delete-account-row'),
                     icon: Icons.person_remove_outlined,
                     iconColor: c.danger,
-                    label: s.deleteAccount,
+                    label: auth.isSignedIn ? s.deleteAccount : s.deleteMyData,
+                    note: auth.isSignedIn ? null : s.deleteMyDataNote,
                     trailing: _deleting
                         ? const SizedBox(
                             width: 40,
@@ -332,6 +403,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
               textAlign: TextAlign.center,
               style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
             ),
+            // A short ID to quote in e-mails (guests have no e-mail on file);
+            // tap copies the full one. Support e-mails carry it too.
+            if (auth.userId case final id? when id.isNotEmpty)
+              Center(
+                child: Pressable(
+                  key: const ValueKey('support-id'),
+                  onTap: () => _copySupportId(id),
+                  semanticLabel: s.supportId(shortSupportId(id)),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              s.supportId(shortSupportId(id)),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(Icons.copy_rounded, size: 14, color: c.inkMuted),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -433,10 +535,20 @@ class _Header extends StatelessWidget {
 
 /// Stage-black card with a gold border in both themes: crown tile, "Go
 /// Premium" and a gold "Try free" pill with a few sheens.
+/// First 8 characters of a user id (a uuid), upper case: enough to find a
+/// guest's record from an e-mail, short enough to read out.
+String shortSupportId(String id) {
+  final t = id.replaceAll('-', '');
+  return (t.length <= 8 ? t : t.substring(0, 8)).toUpperCase();
+}
+
 class _PremiumCard extends StatelessWidget {
-  const _PremiumCard({required this.isPremium, this.trial = false});
+  const _PremiumCard({required this.isPremium, this.trial = false, this.onManage});
 
   final bool isPremium;
+
+  /// Premium active: opens the store page to manage or cancel it.
+  final VoidCallback? onManage;
 
   /// The store offers this viewer a free trial (shows the "Try free" pill).
   final bool trial;
@@ -449,9 +561,9 @@ class _PremiumCard extends StatelessWidget {
     final title = isPremium ? s.premiumActive : s.goPremium;
     final sub = isPremium ? s.youArePremium : s.goPremiumSub;
     return Pressable(
-      onTap: isPremium ? null : () => AppNav.openPremium(context),
+      onTap: isPremium ? onManage : () => AppNav.openPremium(context),
       scale: KMotion.cardPressScale,
-      semanticLabel: isPremium ? s.premiumActive : s.goPremium,
+      semanticLabel: isPremium ? (onManage != null ? '${s.premiumActive}. ${s.manageSubscription}' : s.premiumActive) : s.goPremium,
       child: Container(
         constraints: const BoxConstraints(minHeight: 80),
         padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
@@ -786,6 +898,7 @@ class _Card extends StatelessWidget {
 
 class _Row extends StatelessWidget {
   const _Row({
+    super.key,
     required this.icon,
     required this.label,
     this.note,

@@ -23,7 +23,8 @@ Future<void> openLegalPage(BuildContext context, Uri uri) async {
 }
 
 /// "By continuing, you confirm you are 18 or older and agree to our Terms
-/// and Privacy Policy." on the first screen every new viewer sees
+/// and Privacy Policy. We collect app usage stats and crash reports…" on the
+/// first screen every new viewer sees
 /// (Interests, FromInsta / Series when a link skipped setup). Terms and
 /// Privacy Policy open [AppConfig.termsUri] / [AppConfig.privacyUri]; a link
 /// that is not configured is plain text, never a dead link.
@@ -115,6 +116,7 @@ class _LegalNoticeState extends State<LegalNotice> {
               recognizer: privacy == null ? null : _privacyTap,
             ),
             TextSpan(text: s.termsSuffix),
+            TextSpan(text: s.consentUsageNote),
           ],
         ),
         textAlign: TextAlign.center,

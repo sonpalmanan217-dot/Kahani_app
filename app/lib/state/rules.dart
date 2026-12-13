@@ -32,7 +32,9 @@ enum Gate {
 ///   opens them without Premium)
 /// - unlocked by a rewarded ad: open
 /// - `access: ad`: ad or Premium
-/// - `access: premium`: Premium only (falls back to ad-unlock when Premium is unavailable)
+/// - `access: premium`: Premium only; hidden when Premium is unavailable (the
+///   server never accepts an ad for it, so an ad must never be offered; the
+///   catalog drops these parts in such a build anyway)
 Gate gateFor(
   Episode e, {
   required DateTime now,
@@ -51,7 +53,7 @@ Gate gateFor(
     case EpisodeAccess.ad:
       return Gate.adOrPremium;
     case EpisodeAccess.premium:
-      return premiumAvailable ? Gate.premiumOnly : Gate.adOrPremium;
+      return premiumAvailable ? Gate.premiumOnly : Gate.hidden;
   }
 }
 

@@ -17,6 +17,10 @@ directory = "./public"
 html_handling = "drop-trailing-slash"
 not_found_handling = "none"
 
+# Keep-alive ping to Supabase every 6 hours (see keepAlive in src/index.ts).
+[triggers]
+crons = ["17 */6 * * *"]
+
 [vars]
 # Public catalog on the media Worker (titles + posters on the page).
 CATALOG_URL = "https://kahani-media.tracksync.tech/catalog/v1.json"
@@ -25,12 +29,24 @@ ANDROID_PACKAGE = "com.kahani.kahani"
 # Play Console > Test and release > App integrity > App signing key certificate > SHA-256.
 # Comma-separate several (e.g. upload key + Play signing key). Empty = assetlinks.json is 404.
 ANDROID_SHA256 = ""
-# App Store page once the app is live, e.g. https://apps.apple.com/app/id1234567890.
+# App Store page, e.g. https://apps.apple.com/app/id1234567890. The Apple ID exists as soon as
+# the App Store Connect app record does (App Information), before review: set it then.
+# Empty = iPhone share pages show "Open in the Kahani app" (kahani://code/K482) + the code.
 APP_STORE_URL = ""
 # "<Apple Team ID>.<bundle id>", e.g. ABCDE12345.com.kahani.kahani. Empty = no Universal Links file.
+# Also needs the app's associated-domains entitlement (applinks:kahani.tracksync.tech); README.md.
 IOS_APP_ID = ""
+# "false" until the Play production listing is public (during the closed test the listing is
+# "item not found" for everyone else): Android share pages then open an installed app or say
+# "Coming soon on Google Play", and no page shows a Play button. Set "true" on approval day.
+PLAY_LIVE = "false"
+# Keep-alive target (public values: project URL + publishable key).
+SUPABASE_URL = "https://tewhdppsxegceqlamoqt.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ALmjwaIoT5-CZL4mPx8E-A_jRJWFhdN"
 # Optional: other paths (e.g. /terms, /privacy) redirect to your website (must be another host).
 WEBSITE_URL = ""
 # AdMob app-ads.txt line (AdMob > Apps > View all apps > app-ads.txt), e.g.
-# "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0"
+# "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0". Empty = /app-ads.txt is 404 and
+# AdMob cannot verify the apps (OWNER: paste the line from AdMob and redeploy). robots.txt allows
+# every crawler, so Google's app-ads.txt crawler can read it.
 APP_ADS_TXT = ""

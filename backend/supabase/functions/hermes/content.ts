@@ -1,3 +1,4 @@
+import { boolEnv } from "../_shared/env.ts";
 import { pgrstValue } from "../_shared/rest.ts";
 import {
   ApiError,
@@ -65,7 +66,11 @@ const episodes: Record<string, Field> = {
   app_code: { type: ["string", "null"], pattern: "^K[0-9]{2,5}$" },
   part_label: text(),
   part_label_en: text(),
-  access: { ...oneOf("free", "ad", "premium"), description: "Defaults to free for parts 1–2 and ad for later parts." },
+  access: {
+    ...oneOf("free", "ad", "premium"),
+    description: "Defaults to free for parts 1–2 and ad for later parts. premium only in an exclusive series " +
+      "(Android has no Premium: a Premium-only part elsewhere would be a hole in the story there).",
+  },
   clip_url: url,
   aspect_ratio: { type: "number", minimum: 0.3, maximum: 3 },
   tags,
@@ -151,6 +156,24 @@ async function checkLinks(ctx: Context, entity: Entity, row: Row) {
   }
 }
 
+/**
+ * Premium-only parts live only in Exclusive series (Android v1 has no Premium, and the
+ * server never opens a Premium part with an ad). PREMIUM_PARTS_ALLOWED=true lifts this
+ * once every platform sells Premium. Checked only when a part becomes Premium-only in a
+ * series (created so, access changed to premium, or a Premium row moved to another series),
+ * like the database trigger check_premium_placement: an older Premium row can still be edited.
+ */
+async function checkPremiumPlacement(ctx: Context, access: unknown, seriesId: unknown) {
+  if (access !== "premium" || boolEnv(ctx.env, "PREMIUM_PARTS_ALLOWED", false)) return;
+  const [s] = await ctx.rest.select<{ exclusive?: boolean }>(
+    "series",
+    "select=exclusive&id=eq." + pgrstValue(String(seriesId ?? "")),
+  );
+  if (s?.exclusive !== true) {
+    invalid("Premium-only parts belong in an exclusive series. Use access 'ad' here (Android has no Premium).");
+  }
+}
+
 function operations(e: Entity): Tool[] {
   const { name, table, fields, draft } = e;
   const writer: Scope = draft ? "drafts.write" : "catalog.edit";
@@ -184,6 +207,7 @@ function operations(e: Entity): Tool[] {
       ["id", "title", ...e.required],
       async (ctx, a) => {
         await checkLinks(ctx, e, a);
+        if (table === "episodes") await checkPremiumPlacement(ctx, a.access, a.series_id);
         const row: Row = draft ? { ...a, source: "hermes", status: "pending_review" } : a;
         if (table === "episodes" && !row.access) row.access = Number(row.episode_number) <= 2 ? "free" : "ad";
         return first(await ctx.rest.insert(table, row));
@@ -205,6 +229,13 @@ function operations(e: Entity): Tool[] {
         if (pendingOnly) filter += "&status=eq.pending_review";
         const before = first(await ctx.rest.select<Row>(table, "select=*&" + filter));
         await checkLinks(ctx, e, { ...before, ...values });
+        if (table === "episodes") {
+          const access = values.access ?? before.access;
+          const seriesId = values.series_id ?? before.series_id;
+          if (access === "premium" && (before.access !== "premium" || seriesId !== before.series_id)) {
+            await checkPremiumPlacement(ctx, access, seriesId);
+          }
+        }
         // The same conditional PATCH enforces both the permission and version
         // if an editor approves or edits between the read and the write.
         filter += "&updated_at=eq." + encodeURIComponent(String(expected_updated_at ?? before.updated_at));

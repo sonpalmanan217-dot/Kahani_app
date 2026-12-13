@@ -6,6 +6,8 @@ import {
   normalizeIndianPhone,
   slugify,
   suggestEpisodeId,
+  PREMIUM_OUTSIDE_EXCLUSIVE,
+  premiumPlacement,
   validateEpisode,
   validateGenre,
   validateSeries,
@@ -78,6 +80,29 @@ describe('episode validation', () => {
   it('requires a part label with an app code', () => {
     expect(validateEpisode(ep({ app_code: 'K482' })).part_label).toBeTruthy();
     expect(validateEpisode(ep({ app_code: 'K482', part_label_en: 'Part 2' }))).toEqual({});
+  });
+  it('keeps Premium-only parts in Exclusive series (Android has no Premium)', () => {
+    expect(validateEpisode(ep({ access: 'premium', series_exclusive: false })).access).toBe(PREMIUM_OUTSIDE_EXCLUSIVE);
+    expect(validateEpisode(ep({ access: 'premium', series_exclusive: true }))).toEqual({});
+    // Series list not loaded yet: no false alarm (the server-side tools check again).
+    expect(validateEpisode(ep({ access: 'premium' }))).toEqual({});
+    expect(validateEpisode(ep({ access: 'ad', series_exclusive: false }))).toEqual({});
+  });
+  it('lets an older Premium row in a normal series be edited, as the database trigger does', () => {
+    const old = { access: 'premium', series_exclusive: false, stored_access: 'premium', stored_series_id: 'mahabharat-untold' };
+    // Typo fix / new time on a part that was already Premium only: a warning, not a block.
+    expect(premiumPlacement(ep(old))).toBe('warn');
+    expect(validateEpisode(ep({ ...old, title: 'नया शीर्षक' }))).toEqual({});
+    // Making a part Premium now is blocked.
+    expect(premiumPlacement(ep({ ...old, stored_access: 'ad' }))).toBe('block');
+    expect(validateEpisode(ep({ ...old, stored_access: 'ad' })).access).toBe(PREMIUM_OUTSIDE_EXCLUSIVE);
+    // A new episode (nothing stored) is blocked.
+    expect(premiumPlacement(ep({ access: 'premium', series_exclusive: false }))).toBe('block');
+    // Moving it to another normal series is blocked.
+    expect(validateEpisode(ep({ ...old, stored_series_id: 'other-series' })).access).toBe(PREMIUM_OUTSIDE_EXCLUSIVE);
+    // Exclusive series or not Premium: nothing to say.
+    expect(premiumPlacement(ep({ ...old, series_exclusive: true }))).toBe('ok');
+    expect(premiumPlacement(ep({ ...old, access: 'ad' }))).toBe('ok');
   });
 });
 

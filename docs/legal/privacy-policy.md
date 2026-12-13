@@ -22,9 +22,9 @@ Contact: **hello@tracksync.dev**
 - You can watch Kahani **without an account**. The app gives your phone a random guest ID so it can play videos, remember ad unlocks and Premium, and stop abuse.
 - If you choose to **sign in with Google or Apple**, we receive your name and e-mail address so your list, likes and watch progress follow you to other phones.
 - Free viewing is paid for by **ads from Google AdMob**. Google receives device and ad information (see section 3d).
-- **Premium** is bought through Google Play or the Apple App Store. We never see your card or UPI details.
+- **Premium** is currently sold only in the iPhone app, through the Apple App Store. We never see your card or UPI details.
 - We count app usage as **daily totals**. We do not use a third-party analytics SDK (such as Google Analytics), and we never sell your data. You can turn usage statistics and crash reports off in **Profile › Share usage data**.
-- You can **delete your account** in the app at any time: Profile › Delete account.
+- You can **delete your data** in the app at any time: Profile › Delete account (signed in) or Profile › Delete my data (guest).
 
 ---
 
@@ -49,7 +49,9 @@ When you are signed in we also store **My List** (series you saved), **likes** (
 
 ### c) Purchases (Premium)
 
-Subscriptions are sold and billed by **Google Play** or the **Apple App Store**. We use **RevenueCat** to check purchases. We and RevenueCat receive purchase details such as the product (monthly or yearly), store, purchase and expiry dates, trial status, and a transaction ID, linked to your Kahani user ID. RevenueCat also receives basic device and app information (such as operating system, app version, country and IP address) when the app talks to it. **We never receive your payment card, UPI or bank details.**
+Premium is currently sold **only in the iPhone app**, and is billed by the **Apple App Store**. The Android app has no Premium and no purchases. (If we add Premium to Android, it will be billed by Google Play, and we will update this policy first.)
+
+We use **RevenueCat** to check purchases. We and RevenueCat receive purchase details such as the product (monthly or yearly), store, purchase and expiry dates, trial status, and a transaction ID, linked to your Kahani user ID. **On iPhone, the app connects to RevenueCat each time it starts**, using your random Kahani user ID, to check whether you have Premium, even if you never buy anything. RevenueCat then also receives basic device and app information (such as operating system, app version, country and IP address). **We never receive your payment card, UPI or bank details.**
 
 ### d) Ads (Google AdMob and Google's consent tool)
 
@@ -73,11 +75,11 @@ When you watch a **rewarded ad**, we pass your Kahani user ID and the episode yo
 
 **Android:** you can reset or delete your advertising ID, or opt out of ad personalisation, in your phone's settings (usually **Settings › Google › Ads** or **Settings › Privacy › Ads**).
 
-The Share usage data switch does not affect ads. Use Privacy settings or your phone's ad settings for ad choices, or Premium for no ads.
+The Share usage data switch does not affect ads. Use Privacy settings or your phone's ad settings for ad choices, or Premium (iPhone app) for no ads.
 
 ### e) Usage analytics (our own, not a third-party SDK)
 
-The app sends us short, batched events, each with your random user ID and the time, such as: app opened, an episode started or finished (series and part number), a story opened from an Instagram link or app code, an ad unlock, an ad break shown, the Premium screen viewed, a Premium purchase (monthly or yearly), a share (which app you shared to, such as WhatsApp), an app code searched for, and how the app was installed (see 3g).
+The app sends us short, batched events, each with your random user ID and the time, such as: app opened, an episode started or finished (series and part number), a story opened from an Instagram link or app code, an ad unlock, an ad break shown, the Premium screen viewed, a Premium purchase (monthly or yearly), a share (which app you shared to, such as WhatsApp), that an app code was used to open a story (not which code, and not what you typed in Search), and how the app was installed (see 3g).
 
 On our server these events are **turned into daily totals and the raw events are not stored**. For each user ID we keep only one small record: the first and last day you were active, how the app was installed, and which of four steps you have reached (came from Instagram, watched a Part 2, unlocked with an ad, bought Premium).
 
@@ -87,7 +89,7 @@ We also count **views and likes** of each episode, so we can show public view an
 
 ### f) Crash reports (Firebase Crashlytics)
 
-If the app crashes, **Firebase Crashlytics** (by Google) receives a crash report: what went wrong in the code, the device model, operating system and app version, a Crashlytics installation ID, and your random Kahani user ID. Crash reports do not include your name, e-mail or phone number.
+**Firebase Crashlytics** (by Google) receives a crash report if the app crashes: what went wrong in the code, the device model, operating system and app version, a Firebase installation ID, and your random Kahani user ID. To measure how many sessions run without a crash, it also receives basic session events when the app opens or comes back to the screen (app version, operating system, device model, network type and the same installation ID). Crash reports and session events do not include your name, e-mail or phone number.
 
 If you turn off **Profile › Share usage data**, crash reporting is switched off and unsent crash reports on your phone are deleted.
 
@@ -96,7 +98,7 @@ If you turn off **Profile › Share usage data**, crash reporting is switched of
 Many people find Kahani through a link in an Instagram story. To open the exact part you came for after installing, the app checks **once, on its very first launch**:
 
 - **Android:** the **Google Play install referrer**, a short note Google Play passes to the app (for example `kahani_code=K482`).
-- **iPhone:** the **clipboard**. Our link page copies a short marker such as `kahani:K482` before sending you to the App Store. The app reads the clipboard only if it contains text, and only uses a Kahani marker or a Kahani share link. If it finds one, it opens that part and clears the clipboard. iPhone may ask whether to allow Kahani to paste, or show a "Kahani pasted from Safari" notice; if you don't allow it, nothing is read. **Anything else on your clipboard is ignored, left as it is, and is never stored or sent to us.**
+- **iPhone:** the **clipboard**. Our link page copies the story's Kahani link (for example `https://kahani.tracksync.tech/k482`) before sending you to the App Store. The app reads the clipboard only if iPhone reports that it holds a web link, and only uses a Kahani share link (or an older marker such as `kahani:K482`). If it finds one, it opens that part and clears the clipboard. iPhone may ask whether to allow Kahani to paste, or show a "Kahani pasted from Safari" notice; if you don't allow it, nothing is read. **Anything else on your clipboard is ignored, left as it is, and is never stored or sent to us.**
 
 This check only happens for new installs, never after an app update.
 
@@ -108,7 +110,7 @@ If you e-mail us (for example through **Profile › Help & feedback**), we recei
 
 ### i) Stored only on your phone
 
-Some things stay on your phone and are **not sent to us**: the genres you picked during setup, your settings (autoplay, dark mode, Share usage data), your watch history and streak, and your downloaded episodes. Downloaded episodes stay encrypted inside the app. If you are not signed in, your My List, likes and progress also stay only on your phone. Your phone's own backup (Google backup on Android, iCloud on iPhone) may include these settings and lists; that backup is under your control, and we cannot see it. Your sign-in session and downloads are left out of backups.
+Some things stay on your phone and are **not sent to us**: the genres you picked during setup, your settings (autoplay, dark mode, Share usage data), your Recently watched list and streak, and your downloaded episodes. (When you play an episode, our servers do see that request, and they keep a short-lived per-episode counter linked to your user ID so a view is counted only once; see section 7.) Downloaded episodes stay encrypted inside the app. If you are not signed in, your My List, likes and progress also stay only on your phone. Your phone's own backup (Google backup on Android, iCloud on iPhone) may include these settings and lists; that backup is under your control, and we cannot see it. Your sign-in session and downloads are left out of backups.
 
 ### j) Things we do not collect
 
@@ -138,7 +140,9 @@ We do **not** sell your personal data, and we do not use it to make decisions ab
 We process your personal data:
 
 - for **legitimate uses** allowed by section 7 of the DPDP Act: to provide the service you ask for when you choose to open the app and play stories (your guest ID, streaming, unlocks and the security checks that protect them), when you voluntarily give us information for a specific purpose (such as an e-mail asking for help), and to comply with the law; and
-- on the basis of your **consent**, which you give by a clear action: choosing to sign in, buying Premium, watching a rewarded ad, or answering the consent prompts the app shows. Usage analytics and crash reports are also based on your consent. The first screen of the app shows the notice "By continuing, you confirm you are 18 or older and agree to our Terms and Privacy Policy", with links to both, and you give consent by continuing.
+- on the basis of your **consent**, which you give by a clear action: continuing past the notice on the first screen, choosing to sign in, buying Premium, watching a rewarded ad, or answering the consent prompts the app shows. The first screen of the app shows the notice "By continuing, you confirm you are 18 or older and agree to our Terms and Privacy Policy. We collect app usage stats and crash reports to improve Kahani; turn this off in Profile.", with links to both.
+
+**Usage statistics, crash reports and ads start only after you continue past that notice.** Before that, usage events wait only in the phone's memory and are not saved or sent. Usage statistics and crash reports are on by default; you can turn them off at any time in **Profile › Share usage data**, and nothing more is sent after that.
 
 You can **withdraw your consent** at any time, as easily as you gave it:
 
@@ -146,7 +150,7 @@ You can **withdraw your consent** at any time, as easily as you gave it:
 - **Ads:** change your choices in Profile › Privacy settings (where shown), or in your phone's ad settings.
 - **Everything else:** sign out or delete your account (Profile › Sign out / Delete account), or e-mail us (for example, to have your analytics record deleted).
 
-We then stop the processing and delete the data unless the law requires us to keep it. Withdrawing consent does not affect processing done before it. If you withdraw consent, we may no longer be able to give you some features (for example, syncing your list).
+Turning off Share usage data stops all new collection straight away, deletes unsent events on your phone and asks our server to delete your analytics record (first and last active day, install type, four funnel steps) at once. If your phone is offline at that moment, the record is deleted with your account or guest data, or within 30 days if you e-mail us. For other withdrawals, we stop the processing and delete the data unless the law requires us to keep it. Withdrawing consent does not affect processing done before it. If you withdraw consent, we may no longer be able to give you some features (for example, syncing your list).
 
 ### EU / UK users (GDPR)
 
@@ -167,8 +171,7 @@ We use the following service providers. Each one only gets what it needs to do i
 - **Google Sign-In** (optional sign-in). Privacy: https://policies.google.com/privacy
 - **Sign in with Apple** (optional sign-in on iPhone). Privacy: https://www.apple.com/legal/privacy/
 - **RevenueCat** (checks and manages subscriptions). Privacy: https://www.revenuecat.com/privacy
-- **Google Play Billing** (subscriptions on Android). Privacy: https://policies.google.com/privacy
-- **Apple App Store** (subscriptions on iPhone). Privacy: https://www.apple.com/legal/privacy/
+- **Apple App Store** (Premium subscriptions, iPhone only). Privacy: https://www.apple.com/legal/privacy/
 - **Firebase Crashlytics** by Google (crash reports). Privacy: https://firebase.google.com/support/privacy
 
 We may also share information if required by law, a court or a government authority, to protect the rights and safety of our users or ourselves, or with a buyer if Kahani is ever transferred (you would be told, and this policy would continue to apply).
@@ -185,13 +188,13 @@ Our main database is in India (Mumbai). Some of our other providers (Cloudflare,
 - **Guest records** (random ID, unlocks, Premium status, analytics record; no name, e-mail or phone): deleted automatically, with all their data, after **12 months without any use**. A daily clean-up does this. Guest records with Premium or a store subscription that is still active are kept.
 - **Your analytics record** (first and last active day, install type, four funnel steps): until your account or guest record is deleted.
 - **Daily usage totals:** totals per episode are deleted after about **120 days**, and all other totals after about **400 days**. These are counts (for example "1,240 people started episode 3 today") and do not identify anyone.
-- **Raw usage events:** never stored on our server. On your phone they wait in a queue (at most 500 events) until sent, and are deleted if you turn off Share usage data. Our server ignores events more than 7 days old.
+- **Raw usage events:** never stored on our server. On your phone they wait in a queue (at most 1,000 events) until sent, and are deleted if you turn off Share usage data. Our server ignores events more than 7 days old.
 - **Rate-limit counters** (your user ID with what was requested, such as which episode was viewed, and the time window): deleted after about **2 days**, and straight away when an account is deleted.
 - **Rewarded-ad confirmations** (Google's transaction ID, your user ID, the episode and the ad unit), kept so one ad cannot be used twice: deleted after **30 days**, and straight away when your account is deleted.
 - **Video links:** streaming links expire after a short time. Download permissions last up to 7 days and are renewed when you are online.
 - **Crash reports:** kept by Firebase Crashlytics for **90 days**.
-- **Server and sign-in logs** kept by Supabase and Cloudflare (which can include IP addresses): held by the provider for a limited period, typically **up to 90 days**, then deleted.
-- **Purchase records:** Google, Apple and RevenueCat keep their own records of purchases under their policies and for tax and accounting law.
+- **Server and sign-in logs** kept by Supabase and Cloudflare (which can include IP addresses): kept for security for a limited period, typically **up to 90 days**, then deleted. These logs can outlast an account deletion by up to that period.
+- **Purchase records:** Apple and RevenueCat keep their own records of purchases under their policies and for tax and accounting law.
 - **Support e-mails:** until your question is resolved, then deleted within **12 months** unless we need them for a legal claim.
 - **Backups:** deleted data may stay in our provider's routine backups for up to **7 days** before they are overwritten.
 
@@ -215,7 +218,7 @@ No system is 100% secure. If a personal data breach affects you, we will tell yo
 
 - **Access:** ask for a summary of the personal data we hold about you, what we do with it, and who we have shared it with.
 - **Correction and updating:** ask us to correct or complete inaccurate or incomplete data.
-- **Erasure:** ask us to delete your data. You can also do this yourself in Profile › Delete account.
+- **Erasure:** ask us to delete your data. You can also do this yourself in Profile › Delete account (signed in) or Profile › Delete my data (guest).
 - **Grievance redressal:** complain to our Grievance Officer (section 12) and get a response.
 - **Nominate:** name another person who can use these rights for you if you die or become unable to do so. E-mail us with their name and contact details.
 - **Withdraw consent:** see section 5.
@@ -228,16 +231,16 @@ You can also ask us to restrict or stop certain processing, object to processing
 
 ### How to use your rights
 
-E-mail **hello@tracksync.dev** from the e-mail address linked to your Kahani account. We may ask you to confirm it is you. We do not charge for this, and we reply within the times in section 12.
+E-mail **hello@tracksync.dev** from the e-mail address linked to your Kahani account. If you never signed in, include your **Support ID**, shown at the bottom of the Profile tab (tap it to copy it); e-mails sent from Profile › Help & feedback include it automatically. We may ask you to confirm it is you. We do not charge for this, and we reply within the times in section 12.
 
 ### Choices in the app and on your phone
 
 - **Usage statistics and crash reports:** Profile › Share usage data (on or off).
-- **Delete account:** Profile › Delete account.
+- **Delete account or guest data:** Profile › Delete account (signed in) or Profile › Delete my data (guest).
 - **Sign out:** Profile › Sign out (the app continues as a new guest; your account data stays with your account).
 - **Ad consent** (EEA, UK, Switzerland): Profile › Privacy settings.
 - **Ad personalisation on Android:** your phone's ad settings.
-- **No ads at all:** Premium.
+- **No ads at all:** Premium (iPhone app).
 
 ---
 
@@ -245,7 +248,7 @@ E-mail **hello@tracksync.dev** from the e-mail address linked to your Kahani acc
 
 **Kahani is only for adults aged 18 and over.** It is not meant for anyone under 18, and we do not knowingly collect personal data from anyone under 18. The first screen of the app asks every new user to confirm that they are 18 or older before continuing.
 
-**Why the app store rating can be lower than 18+:** an app store age rating describes the **content**. Our stories are original fiction (drama, romance, suspense, mild horror, and mythological and devotional stories) with **no explicit sexual content**, so the content itself may be rated for teens. The rating does not change who Kahani is for: it is designed for, and offered to, adults.
+**Why the app store rating can be lower than 18+:** an app store age rating describes the **content**. Our videos include drama, romance, suspense and horror stories, mythological and devotional retellings, dramatised history, and short facts and motivation videos, with **no explicit sexual content**. Some horror stories are frightening, and the store ratings say so. The content itself may still be rated for teens. The rating does not change who Kahani is for: it is designed for, and offered to, adults.
 
 If you are a parent or guardian and believe someone under 18 has used Kahani, e-mail **hello@tracksync.dev** and we will delete their data.
 
@@ -253,16 +256,19 @@ If you are a parent or guardian and believe someone under 18 has used Kahani, e-
 
 ## 11. Deleting your account
 
-**In the app:** sign in, then go to **Profile › Delete account** and confirm. If you signed in with Apple, Apple asks you to confirm once more, and we also cancel Kahani's access to your Apple ID.
+**In the app, signed in:** go to **Profile › Delete account** and confirm. If you signed in with Apple, Apple asks you to confirm once more, and we also cancel Kahani's access to your Apple ID.
 
-Deleting your account removes your account and everything stored with it on our server **straight away**: your sign-in details, name and e-mail, My List, likes, watch progress, ad unlocks, rewarded-ad confirmations, Premium status and your analytics record. The app then continues as a new guest.
+**In the app, as a guest:** go to **Profile › Delete my data** and confirm. This deletes your guest ID and everything stored with it on our server.
+
+Deleting removes your account or guest ID and everything stored with it on our server **straight away**: your sign-in details, name and e-mail (if you signed in), My List, likes, watch progress, ad unlocks, rewarded-ad confirmations, Premium status and your analytics record. The app then continues as a new guest.
 
 Please note:
 
-- **Deleting your account does not cancel a Premium subscription.** Cancel it in Google Play or App Store subscriptions.
+- **Deleting your account does not cancel a Premium subscription.** Cancel it on your iPhone: Settings › your name › Subscriptions › Kahani.
+- We also ask RevenueCat, our subscription provider, to delete its record for your user ID, unless a store subscription is still running (the store keeps billing it, and Restore purchases needs that record). In that case, e-mail us after the subscription has ended and we will delete it.
 - The copy of your list, history and downloads **on your phone** stays until you uninstall the app or clear its data.
 
-**Without the app:** see our account deletion page, https://kahani.tracksync.tech/delete-account, or e-mail **hello@tracksync.dev** with the subject "Delete my Kahani account". We will delete it within 7 days.
+**Without the app:** see our account deletion page, https://kahani.tracksync.tech/delete-account, or e-mail **hello@tracksync.dev** with the subject "Delete my Kahani account" (guests: include your Support ID). We will delete it within 7 days.
 
 ---
 

@@ -50,6 +50,18 @@ export function supabaseVideoTokenDb(rest: Rest): VideoTokenDb {
     async addAdUnlocks(userId, episodeId, source, count, now) {
       return await recordAdUnlocks(rest, userId, episodeId, source, count, now) ?? [];
     },
+    async savePremium(userId, premium, now) {
+      // Only what RevenueCat confirmed; last_event_at stays the webhook's (event ordering).
+      await rest.insert("entitlements", {
+        user_id: userId,
+        premium_until: premium.until,
+        store_until: premium.until,
+        source: "revenuecat",
+        product_id: premium.product_id,
+        store: premium.store,
+        updated_at: now.toISOString(),
+      }, { onConflict: "user_id", mode: "merge", returning: false });
+    },
     async getRows(kind: Kind, ids: string[]) {
       if (ids.length === 0) return [];
       const list = `in.(${ids.map(pgrstValue).join(",")})`;

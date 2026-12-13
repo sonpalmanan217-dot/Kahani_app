@@ -2,6 +2,7 @@ import { assertEquals } from "./assert.ts";
 import { LIFETIME, planFromEvent, resolveUserId } from "../revenuecat-webhook/logic.ts";
 import { authorized, createRevenueCatHandler } from "../revenuecat-webhook/handler.ts";
 import { envOf, fakeRest } from "./fakes.ts";
+import { deleteRevenueCatSubscriber, lookupRevenueCatPremium, rcAuthHint } from "../_shared/revenuecat.ts";
 
 const UID = "00000000-0000-0000-0000-000000000003";
 const NOW = new Date("2026-12-05T12:00:00Z");
@@ -196,4 +197,65 @@ Deno.test("revenuecat: trial conversion counted; a redelivered event is counted 
   // RevenueCat retries the same event after a timeout: applied again, not counted again.
   assertEquals((await post({ type: "RENEWAL", ...base, is_trial_conversion: true })).status, 200);
   assertEquals(counted(), ["premium_conversion"]);
+});
+
+Deno.test("revenuecat webhook: App Review's sandbox purchase grants Premium unless sandbox is switched off", async () => {
+  const run = async (vars: Record<string, string>) => {
+    const { rest, calls } = fakeRest(() => []);
+    const h = createRevenueCatHandler({
+      rest,
+      env: envOf({ REVENUECAT_WEBHOOK_AUTH: "whsec", ...vars }),
+      now: () => NOW,
+    });
+    const res = await h(
+      new Request("https://fn/", {
+        method: "POST",
+        headers: { authorization: "whsec" },
+        body: JSON.stringify({
+          event: { type: "INITIAL_PURCHASE", ...base, store: "APP_STORE", environment: "SANDBOX" },
+        }),
+      }),
+    );
+    return {
+      body: await res.json(),
+      writes: calls.filter((c) => c.path === "/rest/v1/entitlements" && c.method === "POST"),
+    };
+  };
+  // Default (secret missing) and the live setting: applied.
+  for (const vars of [{}, { REVENUECAT_ALLOW_SANDBOX: "true" }] as Record<string, string>[]) {
+    const { body, writes } = await run(vars);
+    assertEquals(body.premium_until, new Date(EXP).toISOString());
+    assertEquals(writes.length, 1);
+  }
+  const off = await run({ REVENUECAT_ALLOW_SANDBOX: "false" });
+  assertEquals(off.body, { ok: true, ignored: "sandbox event" });
+  assertEquals(off.writes.length, 0);
+});
+
+Deno.test("revenuecat API: a refused secret key (V2 or public key) logs a 'use a V1 sk_ key' hint", async () => {
+  assertEquals(rcAuthHint(200), "");
+  assertEquals(rcAuthHint(500), "");
+  assertEquals(rcAuthHint(401).includes("V1"), true);
+  assertEquals(rcAuthHint(403).includes("V1"), true);
+
+  const warned: string[] = [];
+  const orig = console.warn;
+  console.warn = (...a: unknown[]) => void warned.push(a.map(String).join(" "));
+  try {
+    const refused = (() => Promise.resolve(new Response("{}", { status: 403 }))) as typeof fetch;
+    const t = new Date("2026-01-01T00:00:00Z");
+    assertEquals(
+      await lookupRevenueCatPremium(
+        { secret: "sk_v2", entitlementId: "premium", allowSandbox: true, fetchFn: refused },
+        "u",
+        t,
+      ),
+      null,
+    );
+    assertEquals(await deleteRevenueCatSubscriber("sk_v2", "u", refused), "failed");
+  } finally {
+    console.warn = orig;
+  }
+  assertEquals(warned.length, 2);
+  assertEquals(warned.every((w) => w.includes("API version V1")), true);
 });

@@ -182,9 +182,14 @@ npx wrangler login          # skip if you did it in step 2
    - un-comment `routes = [{ pattern = "<share domain>", custom_domain = true }]`
    - `CATALOG_URL = "https://media.yourdomain.com/catalog/v1.json"`
    - `ANDROID_PACKAGE` = your final app id (step 10.2; the same as `applicationId`)
-   - `APP_STORE_URL`: leave empty until the app is live on the App Store (iPhone visitors see
-     "Coming soon on iPhone" and the code). Then `https://apps.apple.com/app/id<digits>`
+   - `APP_STORE_URL`: empty until the App Store Connect app record exists. While it is empty,
+     iPhone visitors see **"Open in the Kahani app"** (opens an installed app, e.g. TestFlight)
+     and the code box ("search code K482 in the app"). Then set `https://apps.apple.com/app/id<digits>`
      (App Store Connect › App Information › **Apple ID**) and deploy again.
+   - `PLAY_LIVE = "false"` while Android is only in the closed test (the Play listing is "item not
+     found" for everyone else): Android visitors without the app see "Coming soon on Google Play"
+     and no page shows a Play button. **Set `PLAY_LIVE = "true"` and deploy again the day Play
+     production is approved** (step 10.8); until then share links never lead to a Play install.
    - `ANDROID_SHA256` and `IOS_APP_ID`: fill in later, in steps 10.7 and 11.7.
    - `WEBSITE_URL`: optional, your website on another host (see above).
 3. [ ] Deploy: `npx wrangler deploy`. Check `https://<share domain>/healthz` shows `ok`, and
@@ -222,7 +227,7 @@ open -e supabase/functions/.env                  # fill it in (see below), save
    - `ALLOWED_ORIGINS` = `https://admin.yourdomain.com`
    - `REVENUECAT_WEBHOOK_AUTH` = `Bearer ` + a new random secret (`openssl rand -base64 32`)
    - `ADMOB_AD_UNIT_IDS` = your **rewarded** ad unit numbers (step 6.3); leave for now and come back
-   - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=false`
+   - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=true` (permanently: Apple reviews every iPhone release with sandbox purchases; only TestFlight and sandbox Apple IDs can make them)
    - `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0` (instant ad unlocks; the daily cap `AD_CLAIMS_PER_DAY` stays).
      It only matters while `ADMOB_SSV_REQUIRED=false`: then a script with fresh anonymous accounts
      can claim ad parts without watching ads (the cap is per account). Keep SSV on; use `false`
@@ -340,7 +345,7 @@ old job. Then delete the old secret: `delete from vault.secrets where name = 'ka
 6. [ ] Unit ids (with `/`) → `app/config/prod.json` (`ADMOB_*_ANDROID` / `_IOS`).
 7. [ ] **Privacy & messaging**: create and publish the GDPR consent message (EEA/UK only). Do **not** create the IDFA (iOS) explainer message: the iPhone tracking question is OFF (`AppConfig.askIosTracking` in `app/lib/config.dart`; to turn it on, flip that and uncomment `NSUserTrackingUsageDescription` in `app/ios/Runner/Info.plist`, then add the IDFA message here).
 8. [ ] Publish `app-ads.txt` on the website you list in the stores (AdMob › Apps › app-ads.txt shows the line).
-9. [ ] Add your own phones as **test devices** (Settings › Test devices) so you never click your own ads.
+9. [ ] Add your own phones as **test devices** (Settings › Test devices) so you never click your own ads. Closed testers get **live** ads: tell them "Ads are live. Please don't tap or replay ads to help us; it can get our ad account suspended." Never ask followers to "watch or tap ads to support us".
 
 ---
 
@@ -349,9 +354,9 @@ old job. Then delete the old secret: `delete from vault.secrets where name = 'ka
 1. [ ] Create the subscriptions in both stores first (step 10.6 and 11.5): **yearly** and **monthly**, each with a **7-day free trial** offer.
 2. [ ] https://app.revenuecat.com › new project › add the **Play Store** app (service-account JSON from Play Console) and the **App Store** app (App Store Connect API key / in-app purchase key).
 3. [ ] **Entitlements**: create `premium`, attach all four products. **Offerings**: one default offering with the yearly and monthly packages.
-4. [ ] **Integrations › Webhooks › Add**: URL `https://<PROJECT_REF>.supabase.co/functions/v1/revenuecat-webhook`, **Authorization header** = the exact `REVENUECAT_WEBHOOK_AUTH` value from step 3 (including `Bearer `). Environment: **Production only** (sandbox events are also ignored by the function).
+4. [ ] **Integrations › Webhooks › Add**: URL `https://<PROJECT_REF>.supabase.co/functions/v1/revenuecat-webhook`, **Authorization header** = the exact `REVENUECAT_WEBHOOK_AUTH` value from step 3 (including `Bearer `). Environment: **Production and Sandbox**, and leave it that way. Apple's reviewers buy with sandbox accounts for every release; the function counts those because `REVENUECAT_ALLOW_SANDBOX=true`.
 5. [ ] **Send test event**: RevenueCat shows 200.
-6. [ ] Copy the **public SDK keys** (Project settings › API keys: `goog_…` and `appl_…`) into `app/config/prod.json` as `REVENUECAT_ANDROID_KEY` / `REVENUECAT_IOS_KEY`. The app already calls `Purchases.logIn(<Supabase user id>)`, so purchases land on the right account.
+6. [ ] Copy the **public SDK keys** (Project settings › API keys: `goog_…` and `appl_…`) into `app/config/prod.json` as `REVENUECAT_IOS_KEY` (and, only for the later Android Premium update, `REVENUECAT_ANDROID_KEY`; it stays empty in Android v1). Also create a **secret** API key (`sk_…`; when RevenueCat asks for the API version, choose **V1**: the functions call the v1 API, and a V2 key quietly fails) and set it as the function secret `REVENUECAT_SECRET_API_KEY` (step 3): it lets Premium work seconds after a purchase and lets account deletion remove the RevenueCat customer, as the privacy policy says. The app already calls `Purchases.logIn(<Supabase user id>)`, so purchases land on the right account.
 
 ---
 
@@ -442,7 +447,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 
 ## 10. Google Play
 
-1. [ ] Play Console account ($25 once). New **personal** accounts must run a **closed test with 12 testers for 14 days** before production: start this early.
+1. [ ] Play Console account ($25 once). New **personal** accounts must run a **closed test with at least 12 testers opted in for 14 days in a row** before they can apply for production, and the identity, phone and Android device checks must show **verified**. Google often refuses production when testers didn't really use the app: follow "Getting production access" in `docs/store/forms.md`. Turn **off** the pre-launch report before the first upload (its robots tap live ads).
 2. [ ] Pick the app id **now** (can never change): `applicationId` in `app/android/app/build.gradle.kts`, e.g. `com.yourname.kahani`. App name: `android:label` in `app/android/app/src/main/AndroidManifest.xml` and `APP_NAME`. Replace the launcher icons (`app/android/app/src/main/res/mipmap-*`).
 3. [ ] Upload key (once; back it up, losing it means a support ticket to Google):
    ```sh
@@ -455,10 +460,10 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    flutter build appbundle --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/app/outputs/bundle/release/app-release.aab`. Keep `build/debug-info` for crash symbols.
-5. [ ] Store listing, screenshots (`screenshots/`), **Data safety** (ads, purchases, device id, optional account sign-in: name + e-mail address from Google), **Ads: yes**, content rating, target audience (not for children), privacy policy URL.
+5. [ ] Store listing (`docs/store/play-listing.md`), screenshots (rules in that file; never from `design-proposals/`), **Data safety** (answers in `docs/store/forms.md`: ads, device ids, optional Google sign-in with name + e-mail; **no purchases** while Android has no Premium), **Ads: yes**, content rating, target audience **18+ only**, privacy policy URL.
    **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.tracksync.tech/delete-account` (already live), that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
    Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
-6. [ ] **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
+6. [ ] *(Later: the Android Premium update only. Android v1 sells nothing.)* **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
 7. [ ] Recommended, App Links (share links open the app directly when it is installed, no page in between):
    - Play Console › Test and release › Setup › **App integrity** › App signing: copy the **SHA-256** of the
      *App signing key certificate* (and of the *Upload key certificate*). Put both, comma-separated, in
@@ -467,6 +472,10 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    - Un-comment the App Link block in `app/android/app/src/main/AndroidManifest.xml` and put your share
      domain in `android:host`. Release an update.
    - Check on a phone: `adb shell pm get-app-links <your app id>` shows the domain as `verified`.
+8. [ ] **The day Play production is approved:** set `PLAY_LIVE = "true"` in `backend/cloudflare-links/wrangler.toml`
+   and `npx wrangler deploy` (step 2b). Check on an Android phone without Kahani that
+   `https://<share domain>/k482` now shows the Google Play button. Until you do this, share links from Instagram
+   never offer a Play install.
 
 ---
 
@@ -481,10 +490,10 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    flutter build ipa --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
-5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Account deletion (guideline 5.1.1(v)) is in the app: **Profile › Delete account** (shown when signed in) deletes the account and its data through the `delete-account` function, and for Sign in with Apple users asks Apple once more and revokes the app's Apple tokens (needs the step 1c.4 key in the function secrets). Mention it in the review note: "Account deletion: Profile › Delete account (after signing in)".
+5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Account deletion (guideline 5.1.1(v)) is in the app through the `delete-account` function; for Sign in with Apple users it asks Apple once more and revokes the app's Apple tokens (needs the step 1c.4 key in the function secrets). Paste the review notes from `docs/store/forms.md` section 2.5, which say exactly where deletion is for signed-in users and for guests. In Pricing and Availability, untick Mac (Apple silicon) and Apple Vision Pro.
 6. [ ] TestFlight with a few real users first.
 7. [ ] Share links (step 2b):
-   - Once the app is live, put its App Store address in `APP_STORE_URL` (in `backend/cloudflare-links/wrangler.toml`
+   - As soon as the App Store Connect app record exists (its Apple ID is known before review), put its App Store address in `APP_STORE_URL` (in `backend/cloudflare-links/wrangler.toml`
      **and** `app/config/prod.json`) and deploy the Worker again.
    - Recommended, Universal Links (share links open the app directly when it is installed): developer.apple.com ›
      Identifiers › your App ID › tick **Associated Domains**; Xcode › Runner › Signing & Capabilities › **+ Capability ›
@@ -502,7 +511,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 - [ ] The `kahani-retention-cleanup` job exists (step 4.5): `select jobname, schedule from cron.job;` lists it with `30 21 * * *`.
 - [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
 - [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
-- [ ] RevenueCat webhook test event → 200; a sandbox purchase does **not** create an `entitlements` row (expected), a real one does.
+- [ ] RevenueCat webhook test event → 200; a sandbox purchase (TestFlight) **does** create an `entitlements` row, and an Exclusive part then plays. If it doesn't, check `REVENUECAT_ALLOW_SANDBOX=true` and the webhook environment (Production and Sandbox).
 - [ ] Packaging service is running (`systemctl status kahani-packager`); no job stuck in `processing`.
 - [ ] R2 bucket **public access: OFF**; opening a video URL without `?t=` gives 403.
 - [ ] Share links: `https://<share domain>/<a real code>` shows the poster; on a phone without the app, the button leads to the store and the first open lands on that part (step 2b.5).

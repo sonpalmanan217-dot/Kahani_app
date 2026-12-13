@@ -870,9 +870,9 @@ class _StatusPrompt extends StatelessWidget {
   }
 }
 
-/// Small native ad (Google's small template, white, rounded by the template
-/// itself), labelled SPONSORED. Not clipped: the template draws AdChoices in
-/// its corner. Size follows Google's small-template guidance (min 320 x 90).
+/// Small native ad (Google's small template, white), labelled SPONSORED.
+/// Never clipped: the SDK draws the AdChoices badge in the ad view's corner
+/// (the template's cornerRadius only rounds its icon and button on iOS). Size follows Google's small-template guidance (min 320 x 90).
 /// Static: never inside a transform, fade or clip animation.
 class _SponsoredCard extends StatelessWidget {
   const _SponsoredCard({required this.ad, required this.label});

@@ -58,6 +58,42 @@ What changed in v4:
 - **One Today's pick per date.** Clear the old episode's `todays_pick_date`
   before giving the same date to another one.
 
+## Content rules (stores and Indian law)
+
+These rules apply to every episode, short, poster and Part 1 reel, whoever makes it. The approver in the admin panel checks them before pressing Approve. `docs/VIDEO_BOT_BRIEF.md` gives the same rules to video makers.
+
+### Who may approve
+
+- **Only a person approves and publishes.** Never give a Hermes agent key the **"Review and edit live content"** permission (`review.write`). With it, an agent can approve and publish episodes with nobody looking at them. Agent keys keep the default permissions: Read catalog, Prepare drafts, Upload media.
+- Episodes in **Mythology**, **Devotional**, **Facts**, **History** and **Explained** (id `news`) need the checklists below. If you are unsure, don't approve: ask a second person.
+
+### Premium-only content
+
+- While Android has no Premium, Premium-only content goes **only in an Exclusive series** (`exclusive = true`; Android v1 hides these). Never set `access = premium` on a part of a normal series: the server never opens such a part with an ad, so on Android (no Premium) it is just a hole in the story. The admin panel, Hermes and a database trigger now refuse it (lifted later with `PREMIUM_PARTS_ALLOWED=true` and `kahani.premium_parts_allowed = 'on'` once every platform sells Premium).
+
+### Mythology and Devotional (religious sensitivity)
+
+Stories about gods, saints, scriptures and holy places can lead to police complaints in India (BNS sections 298 and 299), takedown orders under the IT Rules Code of Ethics, and removal from the stores. Before approving, check:
+
+- [ ] **No horror framing of the sacred.** Don't put deities, saints or scriptures in a Horror series, and don't use jump scares, horror music or "cursed" framing with them.
+- [ ] **No mockery.** No jokes at the expense of any faith, and no insulting, sexualised or gory depictions of deities, saints, scriptures, places of worship or communities. Battle and death scenes stay non-graphic.
+- [ ] **Sources for "untold" claims.** An "untold" or "secret" story must come from a real source (a scripture, a known regional retelling, a folk tradition), and the description says which ("From a folk retelling…"). Never present invented events as scripture.
+- [ ] **No present-day disputes.** Don't link stories to current religious or political disputes, or to real living people or groups.
+- [ ] **Same respect for every faith.**
+
+If someone complains (a grievance e-mail), **hide the series or return the episode to review first, then look at it**, within 24 hours. The Terms promise this.
+
+### Facts, History and Explained: dramatised and AI-made content
+
+- [ ] **Say when it is dramatised.** If a video acts out or reconstructs real events or people, show **"Dramatised retelling"** on screen in the first 5 seconds and add "(dramatised)" to the English summary.
+- [ ] **Say when it is AI-made.** If faces, scenes or voices are AI-generated, show **"AI-generated visuals"** (or "AI voice") on screen at the start and add it to the English summary. This follows India's 2026 IT Rules amendment on synthetic content and both stores' rules against deceptive content.
+- [ ] **No synthetic real people.** Never make AI or look-alike images, video or voices of real living people, in any genre. No made-up quotes from real people.
+- [ ] **Facts must be checkable.** Keep a short source list for every Facts and History episode. No health, legal or money advice.
+- [ ] **"Explained" is not news.** The genre with id `news` is now labelled **Explained / जानिए**. Use it only for evergreen explainers: no breaking news or current events, and nothing about recent tragedies, disasters, attacks, elections or communal incidents. Publishing real current news would make Kahani a news app under Google Play's News policy and a news publisher under India's IT Rules.
+- [ ] **Art too.** Posters and store art follow the same rules. Keep a note of which image generator made AI art and its terms.
+
+There is no separate "AI" or "dramatised" field in the database yet, so the on-screen label and the summary are the label for now.
+
 ## Genres (`genres`)
 
 | Field | Example | Notes |
@@ -67,8 +103,8 @@ What changed in v4:
 | `art` | URL | Tile image (9:16). Poster uploads give `https://<media>/p/genre/<id>/<hash>.webp`. |
 | `sort_order` | `1` | |
 
-Starter genres: mythology, suspense, romance, facts, news, horror, history,
-motivation, devotional. Admins can add, rename and reorder genres.
+Starter genres: mythology, suspense, romance, facts, news (labelled "Explained /
+जानिए": explainers only, never current affairs), horror, history, motivation, devotional. Admins can add, rename and reorder genres.
 
 ## Series (`series`)
 
@@ -104,7 +140,7 @@ motivation, devotional. Admins can add, rename and reorder genres.
 | `instagram_part2` | no | `true` | v4. Show in Home › "From Instagram · Part 2s". |
 | `featured` | no | `false` | v4. Promote on Home. |
 | `todays_pick_date` | no | `2026-12-06` | v4. Home "Today's pick" for that **IST** date (one per date). |
-| `access` | no | `free` (admin panel: parts 1–2 `free`, 3+ `ad`) | `free`, `ad` (a rewarded ad unlocks it, or Premium; one ad opens the next `AD_UNLOCK_EPISODES` (3) `ad` parts of the series) or `premium` (Premium only; watermarked; never opened by an ad). |
+| `access` | no | `free` (admin panel: parts 1–2 `free`, 3+ `ad`) | `free`, `ad` (a rewarded ad unlocks it, or Premium; one ad opens the next `AD_UNLOCK_EPISODES` (3) `ad` parts of the series) or `premium` (Premium only; watermarked; never opened by an ad). While Android has no Premium, don't use `premium` in a normal series: put Premium-only content in an Exclusive series (see "Content rules"). |
 | `likes` / `views` | no | `12000` | Starting counts; the app increments them. |
 | `duration_sec` | yes | `108` | Filled by the packager when you upload through the admin panel. |
 | `aspect_ratio` | no | `0.5625` | width / height. |
@@ -200,8 +236,9 @@ checks its caller itself (`verify_jwt = false` in `config.toml`).
 
 ### `video-token` (app + admin preview)
 
-`POST {"kind": "episode" | "short", "id": "<id>", "offline": false, "ad_completed": false}`
-(`"ad_unlocked": true` is accepted as an alias of `ad_completed`; the Flutter app sends `ad_unlocked`)
+`POST {"kind": "episode" | "short", "id": "<id>", "offline": false, "ad_completed": false, "refresh_premium": false, "no_fill": false}`
+(`"ad_unlocked": true` is accepted as an alias of `ad_completed`; the Flutter app sends `ad_unlocked`;
+every flag is optional, and older servers ignore the ones they don't know)
 with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
 
 - `200 {"url", "expires_at", "expires_in", "watermark", "protected", "kind", "id", "offline"}`
@@ -237,7 +274,9 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   `"<user id>:<episode id>"`, JSON `{"u","e"}` or a bare episode id are accepted too).
   Google then calls `admob-ssv`, which records the unlock. If that callback has
   not arrived yet, the app calls `video-token` again with
-  `"ad_unlocked": true` (or `"ad_completed": true`) and retries for a few seconds.
+  `"ad_unlocked": true` (or `"ad_completed": true`): the part the ad was watched for
+  retries after 1, 2, 3, 4 and 5 s (about 15 s, the player shows "Confirming your
+  unlock…"), the rest of its batch twice, 1.5 s apart.
   With `ADMOB_SSV_REQUIRED=true` (the default) that claim alone unlocks nothing;
   with `false` (temporary fallback only) it is accepted up to `AD_CLAIMS_PER_DAY`
   (10) times a day. `AD_CLAIM_MIN_ACCOUNT_AGE_SEC` (default 0 = no wait) can refuse
@@ -255,6 +294,23 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   the next 10 Shorts once fewer than 3 ahead have a token (`VideoTokenService.prefetchShorts`), so
   swiping costs about one call per 7–10 Shorts; on `400` (an older function) it goes back to one
   request per Short. The single-id request above is unchanged (older apps).
+- **Premium right after a purchase** (`refresh_premium`): when the store already says Premium
+  but the server answers 403 (`needs_ad` or `needs_premium`: the RevenueCat webhook can arrive
+  seconds to a minute later), the app retries after 1, 2, 4 and 8 s (about 15 s, the player
+  shows "Activating Premium…") with `"refresh_premium": true`. With `REVENUECAT_SECRET_API_KEY`
+  set (a **V1** secret key), the server then asks RevenueCat directly (`GET /v1/subscribers/<user id>`),
+  saves a running entitlement to `entitlements` and plays, for `ad` parts as well as
+  Premium-only ones (Premium opens both). Without the flag only a `needs_premium` refusal asks,
+  with a 60 s cool-down after a "no"; at most `REVENUECAT_REFRESH_PER_HOUR` (20) lookups per user
+  per hour. Sandbox purchases count (`REVENUECAT_ALLOW_SANDBOX=true`, permanently). If it is still
+  refused after the retries, the player says "Premium is still activating" only for a 403
+  `needs_ad`/`needs_premium`; a 401 or any other reason shows the normal lock.
+- **No-fill pass** (`no_fill`, server side only for now): with `NOFILL_PASS_ENABLED=true`
+  (off by default) a request with `"no_fill": true` for an `ad` part unlocks that one part (never a
+  batch) at most `NOFILL_PER_DAY` (2) times per user per day, logged as `ad_unlocks.source = 'nofill'`;
+  exclusive and Premium-only parts never open this way. **The app does not send `no_fill` yet**
+  (audit finding #60, deferred to the next app update: the unlock sheet should offer it when AdMob
+  reports no fill for the rewarded ad). Keep `NOFILL_PASS_ENABLED` off until that app ships.
 - Offline: `"offline": true` returns a 7-day token (`"o": 1`) for anything the
   viewer may watch (`OFFLINE_REQUIRES_PREMIUM=true` makes it Premium-only; the
   app then shows "unlock this episode first" instead of "download failed").
@@ -311,7 +367,8 @@ to RevenueCat with the Supabase user id. Purchases/renewals set
 `entitlements.premium_until` to the expiration; cancellations keep access until
 then; expirations end it; transfers move it. A longer complimentary grant by
 an admin is never shortened. `SANDBOX` events (TestFlight / Play testers) are
-ignored unless `REVENUECAT_ALLOW_SANDBOX=true`. First purchases (`premium_purchase:trial|paid`)
+ignored unless `REVENUECAT_ALLOW_SANDBOX=true`. Production keeps it `true` permanently, because Apple's
+reviewers buy with sandbox accounts for every release. First purchases (`premium_purchase:trial|paid`)
 and renewals (`premium_renewal`) are also counted for admin › Analytics.
 
 ### `admob-ssv` (Google AdMob)
@@ -326,6 +383,29 @@ callbacks with the same keys) or that are older than 6 h, inserts
 transaction in `admob_ssv_log` (so an AdMob retry after a failed insert still
 unlocks; replays are harmless).
 
+### `delete-account` (app: Profile › Delete account, or › Delete my data for guests)
+
+`POST {"apple_authorization_code"?: "<one-time code from Apple's sheet>"}` with
+`Authorization: Bearer <user access token>` (guests' anonymous sessions too).
+Deletes the Auth user; every row of that user goes with it (`ON DELETE CASCADE`, plus the
+`on_auth_user_deleted` trigger for `admob_ssv_log` and `rate_limits`), including the analytics record.
+
+- `200 {"deleted": true, "guest": <bool>, "apple": "revoked" | "not_configured" | "wrong_account" | "failed" | "no_code" | "not_apple",
+  "subscription": "none" | "active", "subscription_note"?, "manage_url"?, "revenuecat": "deleted" | "kept_active_subscription" | "not_configured" | "failed"}`
+  - `guest`: the caller was an anonymous session. (The app checks only the status code today; the fields
+    below are for support and future app versions.)
+  - `subscription: "active"`: a paid store subscription (`entitlements.store_until`) is still running. Store
+    subscriptions are **never** cancelled here; `manage_url` is the store's subscription page
+    (`https://apps.apple.com/account/subscriptions` or Google Play's) and `subscription_note` says to cancel
+    there; Restore Purchases attaches it to a new account. Both fields are only present when `"active"`.
+  - `revenuecat`: with `REVENUECAT_SECRET_API_KEY` (a **V1** secret key) and no running store subscription the
+    RevenueCat customer is deleted (`"deleted"`); with one running it is kept (`"kept_active_subscription"`);
+    `"failed"` when RevenueCat refused or the state could not be read (a V2 key is refused: 401/403 in the logs).
+  - `apple`: Sign in with Apple users send a fresh one-time code; the refresh token is revoked at Apple first
+    (needs `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_CLIENT_ID`). A problem is logged but never
+    blocks the deletion.
+- `401 unauthorized` · `503 auth_unavailable` + `Retry-After`.
+
 ### `track` (app analytics)
 
 `POST {"batch": "<id>", "events": [{"n": "<name>", "t": <epoch ms>, "p": {…}}]}` with
@@ -335,7 +415,9 @@ when it goes to the background, every 5 minutes while it is open (only if
 something is waiting), or at 200 events; max 200 events (128 KB) per batch.
 A batch that was sent but not confirmed is resent with the same `batch` id
 (also after a restart); the server ignores a repeat of the user's last batch.
-Nothing is queued or sent while the viewer has turned off "Share usage data".
+Nothing is queued or sent while the viewer has turned off "Share usage data". Turning it off also
+calls `POST <SUPABASE_URL>/rest/v1/rpc/analytics_forget` with the viewer's token (best effort), which
+deletes that viewer's `analytics_users` row at once.
 
 | Event | `p` |
 |---|---|

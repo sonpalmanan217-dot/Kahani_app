@@ -1,7 +1,9 @@
 // A build without this platform's RevenueCat key (Android v1) must show no
 // Premium at all: no pill, crown, "Go Premium" row, price, upsell, Premium
 // option in the unlock sheet, Premium labels, and no exclusive series (not
-// even by link or app code). Premium-access parts fall back to an ad.
+// even by link or app code). Premium-access parts of normal series are not
+// shown either: the server only opens them with Premium, so an ad must never
+// be offered for them (the rest of their series stays).
 // The positive test proves the same screens DO show Premium when it is on.
 import 'dart:async';
 import 'dart:convert';
@@ -35,9 +37,11 @@ const s = S.en;
 /// "The Last Local" becomes a Premium exclusive (the demo feed has none).
 const _exclusiveId = 'last-train';
 
-/// "The Hill Road House": part 4 is `access: premium` in the demo feed.
+/// "The Hill Road House": part 4 is `access: premium` in the demo feed,
+/// part 3 is `access: ad`.
 const _premiumSeries = 'hill-road-house';
 const _premiumPart = 'hill-road-house-04';
+const _adPart = 'hill-road-house-03';
 
 /// App code of an exclusive part (last-train-02 in the demo feed).
 const _exclusiveCode = 'K479';
@@ -203,8 +207,22 @@ void main() {
     expect(catalog.byCode(_exclusiveCode), isNull);
     expect(catalog.shorts.where((x) => x.seriesId == _exclusiveId), isEmpty);
     expect(catalog.seriesById(_premiumSeries), isNotNull);
-    // A Premium-access part falls back to an ad.
-    expect(access.gate(catalog.episodeById(_premiumPart)!), Gate.adOrPremium);
+    // A Premium-access part is not offered at all (no ad the server would
+    // refuse); its ad part is still there and takes an ad.
+    expect(catalog.episodeById(_premiumPart), isNull);
+    expect(catalog.episodesOf(_premiumSeries).map((e) => e.id), isNot(contains(_premiumPart)));
+    expect(access.gate(catalog.episodeById(_adPart)!), Gate.adOrPremium);
+    expect(
+      gateFor(
+        Episode.fromJson({'id': 'x', 'series_id': _premiumSeries, 'episode_number': 9, 'access': 'premium'}),
+        now: DateTime.now().toUtc(),
+        isPremium: false,
+        unlockedByAd: false,
+        premiumAvailable: false,
+      ),
+      Gate.hidden,
+      reason: 'even a stale Premium part never shows "Watch one ad"',
+    );
 
     // Home (header, reel, wheel, shelves, continue watching, new episodes).
     await _expectClean(tester, 'Home');
@@ -263,8 +281,16 @@ void main() {
     await _expectClean(tester, 'Series ($_premiumSeries)');
     await _back(tester);
 
-    // Unlock sheet for the Premium-access part: an ad, never Premium.
+    // The Premium-access part cannot be opened (no unlock sheet, no ad).
     unawaited(AppNav.openPlayer(ctx, _premiumPart));
+    await advance(tester);
+    expect(find.byType(PlayerScreen), findsNothing);
+    expect(find.text(s.watchShortAd), findsNothing);
+    expect(find.text(s.watchOneAd), findsNothing);
+    await advance(tester, const Duration(seconds: 3)); // toast gone
+
+    // Unlock sheet for an ad part of the same series: an ad, never Premium.
+    unawaited(AppNav.openPlayer(ctx, _adPart));
     await advance(tester);
     expect(find.text(s.watchShortAd).evaluate().length + find.text(s.watchOneAd).evaluate().length, 1);
     expect(find.text(s.getPremium), findsNothing);
@@ -277,7 +303,7 @@ void main() {
     unawaited(
       _nav(tester).push(
         MaterialPageRoute<void>(
-          builder: (_) => const AdBreakScreen(nextEpisodeId: _premiumPart, previewFallback: true),
+          builder: (_) => const AdBreakScreen(nextEpisodeId: _adPart, previewFallback: true),
         ),
       ),
     );

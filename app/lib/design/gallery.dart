@@ -73,7 +73,7 @@ class _DesignGalleryState extends State<DesignGallery> with SingleTickerProvider
                 height: 24,
                 alignment: Alignment.center,
                 decoration: const BoxDecoration(color: Color(0x8C000000), shape: BoxShape.circle),
-                child: const BrandLogo(ShareBrand.instagram, size: 14),
+                child: const Icon(Icons.movie_filter_rounded, size: 14, color: Colors.white),
               ),
             ),
             Positioned(

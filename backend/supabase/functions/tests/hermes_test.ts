@@ -733,3 +733,47 @@ Deno.test("hermes media: list_media_jobs filters by target and kind", async () =
     "?select=id,kind,target_id,status,progress,attempts,error,created_at,updated_at,finished_at&order=created_at.desc,id&target_id=eq.ep-9&kind=eq.episode&limit=6&offset=0",
   );
 });
+
+Deno.test("hermes content: Premium-only parts only in exclusive series (Android has no Premium)", async () => {
+  const exclusive: Record<string, boolean> = { s1: false, s2: false, vip: true };
+  let storedAccess = "premium";
+  const route: Route = (c) => {
+    if (c.path === "/rest/v1/series" && c.method === "GET") {
+      const id = /id=eq\.([^&]+)/.exec(c.query)?.[1] ?? "";
+      return id in exclusive ? [{ exclusive: exclusive[id] }] : [];
+    }
+    if (c.path === "/rest/v1/episodes" && c.method === "GET") {
+      return [{ id: "ep-9", series_id: "s1", status: "pending_review", access: storedAccess, updated_at: "t" }];
+    }
+    if (c.method === "POST") return [{ ...(c.body as object), updated_at: "t" }];
+    if (c.method === "PATCH") return [{ id: "ep-9", ...(c.body as object) }];
+    return [];
+  };
+  const { handler, work } = setup(route);
+  const input = { id: "ep-9", series_id: "s1", episode_number: 4, title: "भाग 4", access: "premium" };
+  const bad = await call(handler, act("create_episode", input));
+  assertEquals([bad.status, bad.body.error], [400, "invalid_input"]);
+  assert(String(bad.body.detail).includes("exclusive series"), bad.body.detail);
+  assertEquals(work().filter((c) => c.method === "POST").length, 0);
+  assertEquals((await call(handler, act("create_episode", { ...input, series_id: "vip" }))).status, 200);
+  assertEquals((await call(handler, act("create_episode", { ...input, series_id: "nope" }))).status, 400);
+  assertEquals((await call(handler, act("create_episode", { ...input, access: "ad" }))).status, 200);
+  // Updates, like the database trigger: an old Premium row in a normal series can still be
+  // edited, even with access: "premium" re-sent unchanged ...
+  assertEquals((await call(handler, act("update_episode", { id: "ep-9", summary: "x" }))).status, 200);
+  assertEquals(
+    (await call(handler, act("update_episode", { id: "ep-9", access: "premium", summary: "y" }))).status,
+    200,
+  );
+  // ... but moving it to another normal series is checked (access not even sent),
+  const moved = await call(handler, act("update_episode", { id: "ep-9", series_id: "s2" }));
+  assertEquals([moved.status, moved.body.error], [400, "invalid_input"]);
+  assertEquals((await call(handler, act("update_episode", { id: "ep-9", series_id: "vip" }))).status, 200);
+  // ... and so is making an 'ad' part Premium-only.
+  storedAccess = "ad";
+  assertEquals((await call(handler, act("update_episode", { id: "ep-9", access: "premium" }))).status, 400);
+  assertEquals((await call(handler, act("update_episode", { id: "ep-9", summary: "z" }))).status, 200);
+  // The switch for when every platform sells Premium.
+  const { handler: open } = setup(route, { PREMIUM_PARTS_ALLOWED: "true" });
+  assertEquals((await call(open, act("create_episode", input))).status, 200);
+});

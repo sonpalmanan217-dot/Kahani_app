@@ -44,9 +44,10 @@ Future<void> main() async {
     ),
   );
   // Crashlytics only when the Firebase files are in the build; never blocks
-  // start-up. The viewer's "Share usage data" choice applies before anything
-  // is collected.
-  unawaited(CrashReporting.init(collect: prefs.shareUsageData));
+  // start-up. Nothing is collected before the viewer continues past the
+  // first-run 18+/Terms notice, and the "Share usage data" choice applies
+  // before anything is collected.
+  unawaited(CrashReporting.init(collect: prefs.shareUsageData && prefs.legalAccepted));
   // Missing legal pages are hidden in the app; say so loudly in the logs.
   final missing = AppConfig.missingLegalConfig;
   if (kReleaseMode && missing.isNotEmpty) {
@@ -104,6 +105,8 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
     adUnlocked: (id) => access.unlockedByAd.contains(id),
     adWatchedFor: (id) => access.adWatchedFor(id),
+    // Just bought: a 403 retries while the server hears about it.
+    isPremium: () => premium.isPremium,
   );
   late final DownloadService downloads = DownloadService(
     prefs.raw,
@@ -141,8 +144,12 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     enabled: widget.platformServices ? null : false,
     // Profile › "Share usage data", read before the first event.
     allowed: prefs.shareUsageData,
+    // Nothing is saved or sent before the first-run notice is accepted.
+    held: !prefs.legalAccepted,
   );
   bool _lastShareUsage = true;
+  bool _lastLegal = false;
+  bool _adsScheduled = false;
 
   @override
   void initState() {
@@ -170,6 +177,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     access.addListener(_onAccess);
     auth.addListener(_onAuth);
     _lastShareUsage = prefs.shareUsageData;
+    _lastLegal = prefs.legalAccepted;
     prefs.addListener(_onPrefs);
     if (widget.platformServices) {
       // Every install gets a Supabase user id (anonymous) for tokens, ad
@@ -190,9 +198,17 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       // needs an ad while it animates).
       WidgetsBinding.instance.addPostFrameCallback((_) {
         unawaited(premium.init());
-        Timer(const Duration(milliseconds: 1200), () => unawaited(ads.init()));
+        // A new viewer gets no ad SDK, consent form or ad request before
+        // continuing past the 18+/Terms notice (_onPrefs starts it then).
+        if (prefs.legalAccepted) _scheduleAds();
       });
     }
+  }
+
+  void _scheduleAds() {
+    if (_adsScheduled || !widget.platformServices) return;
+    _adsScheduled = true;
+    Timer(const Duration(milliseconds: 1200), () => unawaited(ads.init()));
   }
 
   bool _lastPremium = false;
@@ -231,12 +247,26 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   /// Profile › "Share usage data" switched: analytics and crash reports follow.
   /// (UserPrefs notifies often during playback; this is one bool compare.)
   void _onPrefs() {
+    final legal = prefs.legalAccepted;
+    if (legal != _lastLegal) {
+      _lastLegal = legal;
+      if (legal) {
+        // Continued past the first-run notice: usage data and ads may start.
+        analytics.held = false;
+        if (prefs.shareUsageData) {
+          unawaited(CrashReporting.setCollectionEnabled(true));
+          CrashReporting.setUser(auth.userId);
+        }
+        _scheduleAds();
+      }
+    }
     final share = prefs.shareUsageData;
     if (share == _lastShareUsage) return;
     _lastShareUsage = share;
     analytics.allowed = share;
-    unawaited(CrashReporting.setCollectionEnabled(share));
-    if (share) CrashReporting.setUser(auth.userId);
+    final collect = share && prefs.legalAccepted;
+    unawaited(CrashReporting.setCollectionEnabled(collect));
+    if (collect) CrashReporting.setUser(auth.userId);
   }
 
   /// A link that arrives while the app is already past the splash opens at once.

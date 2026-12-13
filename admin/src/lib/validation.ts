@@ -90,6 +90,29 @@ export interface EpisodeDraft {
   publish_at_local: string; // IST wall clock, "YYYY-MM-DDTHH:mm"
   duration_sec: number;
   todays_pick_date: string;
+  /** The chosen series is Premium exclusive (undefined = not known yet, e.g. series list loading). */
+  series_exclusive?: boolean;
+  /** The saved row's access and series (undefined for a new episode). */
+  stored_access?: string;
+  stored_series_id?: string;
+}
+
+/** Shown when a Premium-only part is put in a normal series. */
+export const PREMIUM_OUTSIDE_EXCLUSIVE =
+  'Premium-only parts belong in an Exclusive series. Android has no Premium, so this part would be a hole in the story there: use Ad unlock, or move it to an Exclusive series.';
+
+/**
+ * Premium-only in a normal series, judged like the database trigger
+ * (schema.sql check_premium_placement): "block" when the part becomes so now (new
+ * episode, access changed to premium, or series changed); "warn" for an older row
+ * that already was (it can still be edited, e.g. a typo or a new time); else "ok".
+ */
+export function premiumPlacement(
+  ep: Pick<EpisodeDraft, 'access' | 'series_id' | 'series_exclusive' | 'stored_access' | 'stored_series_id'>,
+): 'ok' | 'warn' | 'block' {
+  if (ep.access !== 'premium' || ep.series_exclusive !== false) return 'ok';
+  const unchanged = ep.stored_access === 'premium' && (ep.stored_series_id ?? ep.series_id) === ep.series_id;
+  return unchanged ? 'warn' : 'block';
 }
 
 export function validateEpisode(ep: EpisodeDraft): Errors {
@@ -102,6 +125,7 @@ export function validateEpisode(ep: EpisodeDraft): Errors {
   if (ep.app_code && !ep.part_label.trim() && !ep.part_label_en.trim())
     e.part_label = 'Add a part label (e.g. भाग 2 / Part 2) so it shows in "From Instagram"';
   if (!(ACCESS as readonly string[]).includes(ep.access)) e.access = 'Choose free, ad or premium';
+  else if (premiumPlacement(ep) === 'block') e.access = PREMIUM_OUTSIDE_EXCLUSIVE;
   if (!(STATUSES as readonly string[]).includes(ep.status)) e.status = 'Invalid status';
   if (!ep.publish_at_local || !istLocalToIso(ep.publish_at_local)) e.publish_at = 'Pick a valid date and time (IST)';
   if (!Number.isFinite(ep.duration_sec) || ep.duration_sec < 0) e.duration_sec = '0 or more seconds';

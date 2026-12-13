@@ -21,8 +21,9 @@ class FakeClipboard implements ClipboardAccess {
   String? text;
   int reads = 0;
 
+  /// Like iOS `detectPatterns(.probableWebURL)`: only a web link counts.
   @override
-  Future<bool> hasStrings() async => (text ?? '').isNotEmpty;
+  Future<bool> hasLink() async => RegExp(r'https?://\S').hasMatch(text ?? '');
 
   @override
   Future<String?> read() async {
@@ -77,6 +78,7 @@ void main() {
 
     test('share links on our domain', () {
       expect(linkFromClipboard('https://kahani.app/k482', shareBaseUrl: share).toString(), 'kahani://code/K482');
+      expect(linkFromClipboard('https://kahani.app/code/K482', shareBaseUrl: share).toString(), 'kahani://code/K482');
       expect(
         linkFromClipboard('https://www.kahani.app/e/ep-2', shareBaseUrl: share).toString(),
         'kahani://episode/ep-2',
@@ -134,11 +136,26 @@ void main() {
       expect(prefs.getBool(InstallHandoff.doneKey), isTrue);
     });
 
-    test('iOS: reads the marker and clears it', () async {
-      final clip = FakeClipboard('kahani:K482');
+    test('iOS: reads the copied share link and clears it', () async {
+      final clip = FakeClipboard('https://kahani.app/k482');
       final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
       expect((await h.run(newViewer: true)).toString(), 'kahani://code/K482');
       expect(clip.text, '');
+      expect(clip.reads, 1);
+    });
+
+    test('iOS: text that is not a web link is never read (no "Allow Paste" prompt)', () async {
+      for (final t in ['482913', 'call mom', '12 MG Road, Pune', 'kahani:K482']) {
+        final clip = FakeClipboard(t);
+        final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
+        expect(await h.run(newViewer: true), isNull, reason: t);
+        expect(clip.reads, 0, reason: t);
+        expect(clip.text, t);
+      }
+    });
+
+    test('iOS: a missing native pattern check counts as "no link"', () async {
+      expect(await const ClipboardAccess().hasLink(), isFalse);
     });
 
     test('iOS: no text → clipboard is never read (no paste prompt)', () async {
@@ -148,15 +165,15 @@ void main() {
       expect(clip.reads, 0);
     });
 
-    test('iOS: other clipboard text is left alone', () async {
-      final clip = FakeClipboard('call mom');
+    test('iOS: another web link is read but left alone', () async {
+      final clip = FakeClipboard('https://example.com/recipe');
       final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
       expect(await h.run(newViewer: true), isNull);
-      expect(clip.text, 'call mom');
+      expect(clip.text, 'https://example.com/recipe');
     });
 
     test('returning viewers (app update) and disabled builds never look', () async {
-      final clip = FakeClipboard('kahani:K482');
+      final clip = FakeClipboard('https://kahani.app/k482');
       final prefs = await _prefs();
       final h = InstallHandoff(prefs, platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
       expect(await h.run(newViewer: false), isNull);
@@ -183,8 +200,8 @@ void main() {
       return prefs;
     }
 
-    testWidgets('iPhone clipboard marker skips setup and opens that part', (tester) async {
-      final clip = FakeClipboard('kahani:K482');
+    testWidgets('iPhone clipboard share link skips setup and opens that part', (tester) async {
+      final clip = FakeClipboard('https://kahani.app/k482');
       final prefs = await boot(
         tester,
         (raw) => InstallHandoff(raw, platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share),

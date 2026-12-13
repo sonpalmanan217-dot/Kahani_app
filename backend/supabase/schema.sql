@@ -950,6 +950,22 @@ grant select on public.analytics_daily to authenticated;            -- RLS: admi
 grant all on public.analytics_daily, public.analytics_users to service_role;
 alter table public.analytics_daily enable row level security;
 alter table public.analytics_users enable row level security;       -- no policies: service role only
+
+-- "Share usage data" turned off in the app: the viewer's own analytics record (first/last
+-- day, install source, funnel steps) is deleted at once (privacy policy: withdrawal stops the
+-- processing and deletes the data). Guests (anonymous sessions) included. Daily totals hold no
+-- user id and stay. Turning it back on starts a new record. Returns true if a row was deleted.
+create or replace function public.analytics_forget() returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  if auth.uid() is null then raise exception 'sign-in required' using errcode = '42501'; end if;
+  delete from public.analytics_users where user_id = auth.uid();
+  get diagnostics n = row_count;
+  return n > 0;
+end $$;
+revoke execute on function public.analytics_forget() from public, anon;
+grant execute on function public.analytics_forget() to authenticated, service_role;
 drop policy if exists "admin read analytics" on public.analytics_daily;
 create policy "admin read analytics" on public.analytics_daily for select to authenticated
   using ((select public.is_admin()));
@@ -1158,6 +1174,33 @@ end $$;
 revoke execute on function public.hermes_add_editor(uuid) from public, anon, authenticated;
 grant execute on function public.hermes_add_editor(uuid) to service_role;
 
+-- ================================================================ Premium-only parts live in Exclusive series
+-- Android v1 sells no Premium, and video-token never opens a Premium part with an ad, so
+-- a Premium-only part inside a normal series would be a hole in the story on Android.
+-- Premium-only content therefore lives only in Exclusive series (series.exclusive): this
+-- refuses setting access = 'premium' on a part of a normal series (new parts, a changed
+-- access or a move to another series). Older rows are not touched, other edits of them
+-- still work, and demo rows (source 'demo', seed.sql) are exempt. Once every platform
+-- sells Premium: alter database postgres set kahani.premium_parts_allowed = 'on';
+-- (and the Hermes secret PREMIUM_PARTS_ALLOWED=true).
+create or replace function public.check_premium_placement() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.access = 'premium'
+     and new.source is distinct from 'demo'
+     and (tg_op = 'INSERT' or old.access is distinct from 'premium' or old.series_id is distinct from new.series_id)
+     and coalesce(current_setting('kahani.premium_parts_allowed', true), '') <> 'on'
+     and not exists (select 1 from public.series s where s.id = new.series_id and s.exclusive is true) then
+    raise exception 'Premium-only parts belong in an Exclusive series (Android has no Premium): use access ad here'
+      using errcode = '23514';
+  end if;
+  return new;
+end $$;
+revoke execute on function public.check_premium_placement() from public, anon, authenticated;
+drop trigger if exists episodes_premium_placement on public.episodes;
+create trigger episodes_premium_placement before insert or update of access, series_id on public.episodes
+  for each row execute function public.check_premium_placement();
+
 -- ================================================================ data retention
 -- Promised in the privacy policy (docs/legal): rewarded-ad confirmations are kept
 -- 30 days and go with the account; guest (anonymous) accounts unused for 12 months
@@ -1241,16 +1284,45 @@ end $$;
 revoke execute on function public.purge_inactive_guests(interval, int) from public, anon, authenticated;
 grant execute on function public.purge_inactive_guests(interval, int) to service_role;
 
--- The daily job: prune rewarded-ad confirmations older than 30 days, then delete
--- inactive guests. An error fails the cron run (visible in cron.job_run_details)
--- and the next day's run does it all again.
+-- The daily job: prune rewarded-ad confirmations older than 30 days, rate-limit rows
+-- (they include per-user 'view:<kind>:<id>' counters) older than 2 days, analytics
+-- totals past their retention (per-part counts 120 days, the rest 400), Supabase
+-- Auth's sign-in audit log (it holds IP addresses) older than 90 days, then delete
+-- inactive guests. The privacy policy promises these periods, so they no longer
+-- depend on the random housekeeping inside hit_rate_limit / analytics_ingest.
+-- The audit-log step is skipped (reported as null) when that table is missing or
+-- the database role may not touch the auth schema; it never fails the run.
+-- Any other error fails the cron run (visible in cron.job_run_details) and the
+-- next day's run does it all again.
 create or replace function public.retention_cleanup()
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare v_ssv int;
+declare
+  v_ssv int;
+  v_rl int;
+  v_an int;
+  v_audit int;
+  v_today date := (now() at time zone 'Asia/Kolkata')::date;
 begin
   delete from public.admob_ssv_log where created_at < now() - interval '30 days';
   get diagnostics v_ssv = row_count;
+  delete from public.rate_limits where window_start < now() - interval '2 days';
+  get diagnostics v_rl = row_count;
+  delete from public.analytics_daily
+   where day < v_today - 400
+      or (day < v_today - 120 and metric in ('episode_start', 'episode_complete', 'part2_start'));
+  get diagnostics v_an = row_count;
+  if to_regclass('auth.audit_log_entries') is not null then
+    begin
+      execute $q$delete from auth.audit_log_entries where created_at < now() - interval '90 days'$q$;
+      get diagnostics v_audit = row_count;
+    exception when insufficient_privilege or undefined_table or undefined_column then
+      v_audit := null;
+    end;
+  end if;
   return jsonb_build_object('ssv_log_deleted', v_ssv,
+                            'rate_limits_deleted', v_rl,
+                            'analytics_daily_deleted', v_an,
+                            'auth_audit_deleted', v_audit,
                             'guests_deleted', public.purge_inactive_guests(interval '12 months', 5000));
 end $$;
 revoke execute on function public.retention_cleanup() from public, anon, authenticated;
@@ -1263,12 +1335,19 @@ insert into public.genres (id, title, title_en, sort_order) values
   ('suspense',   'रहस्य',          'Suspense',   2),
   ('romance',    'प्रेम कहानियाँ', 'Romance',    3),
   ('facts',      'रोचक तथ्य',      'Facts',      4),
-  ('news',       'ख़बरें',          'News',       5),
+  ('news',       'जानिए',          'Explained',  5),
   ('horror',     'डरावनी',         'Horror',     6),
   ('history',    'इतिहास',         'History',    7),
   ('motivation', 'प्रेरणा',         'Motivation', 8),
   ('devotional', 'भक्ति',          'Devotional', 9)
 on conflict (id) do nothing;
+-- The 'news' genre is for explainers, not current affairs or breaking news (Play's
+-- News policy, the IT Rules news-publisher duties): its labels say so. The id stays
+-- 'news' (saved interests and series keep working). Only the untouched starter labels
+-- change; an admin's own wording is left alone. The app's own label for this id is in
+-- app/lib/l10n/strings.dart.
+update public.genres set title = 'जानिए', title_en = 'Explained'
+ where id = 'news' and title_en = 'News' and title = 'ख़बरें';
 
 -- ================================================================ REQUIRED at launch: catalog refresh check every minute
 -- The public catalog only lists episodes and shorts already released when it was

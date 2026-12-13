@@ -14,7 +14,7 @@ export function seed(now = Date.now()) {
     ['suspense', 'रहस्य', 'Suspense'],
     ['romance', 'प्रेम कहानियाँ', 'Romance'],
     ['facts', 'रोचक तथ्य', 'Facts'],
-    ['news', 'ख़बरें', 'News'],
+    ['news', 'जानिए', 'Explained'],
     ['horror', 'डरावनी', 'Horror'],
     ['history', 'इतिहास', 'History'],
     ['motivation', 'प्रेरणा', 'Motivation'],

@@ -82,8 +82,10 @@ export function planFromEvent(
 ): Plan {
   if (!ev || typeof ev.type !== "string") return { action: "ignore", reason: "no event type" };
   if (ev.type === "TEST") return { action: "ignore", reason: "test event" };
-  // TestFlight / Play test purchases must not grant real Premium in production
-  // (REVENUECAT_ALLOW_SANDBOX=true for a staging project).
+  // Sandbox purchases (App Review, TestFlight, Play test tracks) grant Premium only when
+  // allowSandbox: REVENUECAT_ALLOW_SANDBOX, true on the live project and the handler's
+  // default, so the reviewer's purchase unlocks Exclusive series. Sandbox Premium expires
+  // on its own within minutes to hours (Apple's accelerated renewals).
   if (!allowSandbox && String(ev.environment ?? "").toUpperCase() === "SANDBOX") {
     return { action: "ignore", reason: "sandbox event" };
   }

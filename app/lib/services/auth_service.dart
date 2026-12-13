@@ -663,13 +663,21 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  /// Profile › Delete account: deletes the account and everything stored
-  /// with it on the server, then continues as a fresh guest. Apple accounts
-  /// confirm once more in Apple's sheet (its one-time code lets the server
-  /// revoke the app's Sign in with Apple access). In the demo the simulated
-  /// account is just forgotten.
+  /// A guest (anonymous user, no sign-in) that has data on our server: its
+  /// guest ID, ad unlocks, analytics record and, on iPhone, a Premium bought
+  /// as a guest. Profile then offers "Delete my data".
+  bool get isServerGuest => !isDemo && !isSignedIn && _access != null && _userId != null;
+
+  /// Profile › Delete account (signed in) or Delete my data (guest): deletes
+  /// the account and everything stored with it on the server (the
+  /// `delete-account` function deletes anonymous users the same way), then
+  /// continues as a fresh guest. Apple accounts confirm once more in Apple's
+  /// sheet (its one-time code lets the server revoke the app's Sign in with
+  /// Apple access). In the demo the simulated account is just forgotten.
   Future<DeleteAccountResult> deleteAccount() async {
-    if (!isSignedIn) return DeleteAccountResult.failed;
+    final guest = isServerGuest;
+    if (!isSignedIn && !guest) return DeleteAccountResult.failed;
+    final guestId = guest ? _userId : null;
     if (isDemo) {
       await Future<void>.delayed(const Duration(milliseconds: 400));
       await signOut();
@@ -688,7 +696,10 @@ class AuthService extends ChangeNotifier {
       }
       if (_functionsUrl.isEmpty) return DeleteAccountResult.failed;
       final bearer = await validAccessToken();
-      if (bearer == null || _anonymous) return DeleteAccountResult.failed;
+      if (bearer == null) return DeleteAccountResult.failed;
+      // The session changed under us (an account's session expired and a new
+      // guest started, or another guest ID): never delete the wrong user.
+      if (guest ? _userId != guestId : _anonymous) return DeleteAccountResult.failed;
       final res = await _client
           .post(
             _function('delete-account'),

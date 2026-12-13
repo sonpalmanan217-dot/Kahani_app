@@ -71,7 +71,7 @@ drafts and upload videos, and everything waits for your approval. It sees 20 too
 | `media.upload` (Upload media) | Upload videos and posters for packaging. **Default.** |
 | `media.preview` (Preview video) | Get a 15-minute private link to watch any video, including Premium and unreleased ones. |
 | `catalog.edit` (Manage genres and series) | Create and change genres and series and their order. These can go live at the next catalog refresh. |
-| `review.write` (Review and edit live content) | Approve or reject drafts, edit live items, renumber episodes and (with `media.upload`) replace live videos. **Skips your review.** |
+| `review.write` (Review and edit live content) | Approve or reject drafts, edit live items, renumber episodes and (with `media.upload`) replace live videos. **Skips your review.** Give it only to agents a person supervises: a human should approve Mythology and Devotional episodes before they go live. |
 | `catalog.publish` (Publish catalog) | Refresh the app's catalog right away. |
 | `content.delete` (Delete content) | Permanently delete items, including a whole series with its episodes. |
 | `analytics.read` (View analytics) | Read the aggregate reports from Admin › Analytics. |
@@ -192,3 +192,11 @@ should not be in use.
 - Unit tests: `backend/supabase/functions/run_tests.sh` (`tests/hermes_test.ts`).
 - SQL tests: `backend/supabase/tests/run_sql_tests.sh` (`05_hermes.sql`).
 - Full end-to-end run on a private local stack: [`e2e/README.md`](e2e/README.md).
+
+## Premium-only parts
+
+`access: "premium"` is accepted only for parts of an **Exclusive** series (Android v1 has no
+Premium, so a Premium-only part of a normal series would be a hole in the story there).
+Anything else gets `400 invalid_input`; use `"ad"` instead. The function secret
+`PREMIUM_PARTS_ALLOWED=true` lifts this once every platform sells Premium.
+

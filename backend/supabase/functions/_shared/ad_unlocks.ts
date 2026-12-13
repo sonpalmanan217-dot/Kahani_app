@@ -57,7 +57,7 @@ export async function recordAdUnlocks(
   rest: Rest,
   userId: string,
   episodeId: string,
-  source: "client" | "ssv",
+  source: "client" | "ssv" | "nofill",
   count: number,
   now: Date,
 ): Promise<string[] | null> {

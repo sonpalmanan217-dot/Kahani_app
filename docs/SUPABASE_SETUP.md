@@ -17,7 +17,7 @@ Never paste into chat: the database password, the **secret** key (`sb_secret_…
 3. It asks to create an **organization**:
    - Name: `Kahani`
    - Type: **Personal**
-   - Plan: **Free – $0/month**
+   - Plan: **Pro – $25/month**. If you start on Free to try things out, upgrade to Pro **before the first store upload** (see "Why Pro before the stores" at the end).
    - **Create organization**.
 
 ### A2. Create the project (5 min)
@@ -94,7 +94,8 @@ A browser tab opens → **Authorize**. Tell Claude **"logged in"**. Claude links
 Needs from Cloudflare: the media Worker address, the R2 account id + an R2 API token (access key id + secret), and the shared `MEDIA_TOKEN_SECRET` (Claude generates it and sets it in both places).
 
 ### B1. Secrets file (5 min, you + Claude)
-1. Claude creates `backend/supabase/functions/.env` (git-ignored) with everything it can fill: `MEDIA_TOKEN_SECRET` (random), `MEDIA_BASE_URL`, `R2_ACCOUNT_ID`, `R2_BUCKET`, `ALLOWED_ORIGINS`, `REVENUECAT_WEBHOOK_AUTH` (random), `ADMOB_SSV_REQUIRED=true`, `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0`, `AD_UNLOCK_EPISODES=3`, `REVENUECAT_ALLOW_SANDBOX=false`.
+1. Claude creates `backend/supabase/functions/.env` (git-ignored) with everything it can fill: `MEDIA_TOKEN_SECRET` (random), `MEDIA_BASE_URL`, `R2_ACCOUNT_ID`, `R2_BUCKET`, `ALLOWED_ORIGINS`, `REVENUECAT_WEBHOOK_AUTH` (random), `ADMOB_SSV_REQUIRED=true`, `AD_CLAIM_MIN_ACCOUNT_AGE_SEC=0`, `AD_UNLOCK_EPISODES=3`, `REVENUECAT_ALLOW_SANDBOX=true`.
+   `REVENUECAT_ALLOW_SANDBOX=true` stays on **permanently** (it is already set on the live project). Apple's reviewers buy Premium with sandbox accounts for the first release and for every update, and the server must count those purchases. Only TestFlight and sandbox Apple IDs can make sandbox purchases, and they expire within hours, so real users can't use it to get free Premium. Set the RevenueCat webhook to **Production and Sandbox** to match.
 2. You open it (`open -e backend/supabase/functions/.env`) and paste only the secrets: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and later `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID`, `APPLE_PRIVATE_KEY` (Part C), `ADMOB_AD_UNIT_IDS` (AdMob step). Save.
 
 ### B2. Deploy (Claude, 5 min)
@@ -124,7 +125,8 @@ Sign-in is optional in Kahani, so the app works for reviewers even before Part C
 
 ---
 
-## Free plan limits to watch (Project Settings → Usage)
-- **Edge Function invocations:** 500,000/month — the one that runs out first (≈1,000–1,500 daily users after the call-saving changes).
-- **Monthly active users:** 50,000 · **Database:** 500 MB · **Egress:** 5 GB.
-- Upgrade to **Pro ($25/month)** when any reaches ~70%, or move to self-hosted Supabase on your server (needs a cheap domain).
+## Why Pro before the stores
+- The **Free** plan **pauses** a project after about a week with little traffic. App Review and the 14-day Play closed test can be quiet for days. A paused backend shows reviewers an empty app, which is a rejection (Apple Guideline 2.1).
+- Free also caps **Edge Function calls at 500,000 a month** (about 1,000–1,500 daily users), and `video-token`, `track` and `admob-ssv` all count. One popular reel can use that up, and then nobody can play a story.
+- So: be on **Pro ($25/month)** before the first upload. `docs/LAUNCH_CHECKLIST.md` step 1.2 and `docs/SCALING.md` say the same.
+- If you must stay on Free for a short time: add a free uptime monitor (for example UptimeRobot) that opens `https://kahani-media.tracksync.tech/catalog/v1.json` and the `video-token` function every 5 minutes and e-mails you on failure, and check Project Settings → Usage daily. Upgrade the moment any limit passes about 70%.

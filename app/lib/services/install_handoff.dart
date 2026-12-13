@@ -13,10 +13,13 @@ import '../state/rules.dart';
 /// * Android: the Play Install Referrer (`kahani_code=K482` / `kahani_ep=<id>`,
 ///   added by the share page, backend/cloudflare-links). Native side:
 ///   `InstallReferrer.kt`, channel `kahani/install`.
-/// * iOS: the share page copied `kahani:K482` (or `kahani:e/<id>`) to the
-///   clipboard before opening the App Store. The clipboard is read only if it
-///   has text (`hasStrings` never shows the paste prompt), and the marker is
-///   cleared afterwards. Anything else on the clipboard is ignored.
+/// * iOS: the share page copied the story's share link
+///   (`<SHARE_BASE_URL>/k482`, `/code/K482` or `/e/<id>`; older pages:
+///   `kahani:K482`) to the clipboard before opening the App Store. The
+///   clipboard is read only when iOS says it holds a web link
+///   (`UIPasteboard.detectPatterns`, which never shows the "Allow Paste"
+///   prompt), so a new viewer with other text copied never sees the prompt.
+///   The link is cleared afterwards; anything else is ignored.
 ///
 /// [run] returns a `kahani://` link for `DeepLinkController.handle`, or null.
 class InstallHandoff {
@@ -68,7 +71,7 @@ class InstallHandoff {
   }
 
   Future<Uri?> _fromClipboard() async {
-    if (!await _clipboard.hasStrings()) return null;
+    if (!await _clipboard.hasLink()) return null;
     final text = await _clipboard.read();
     final link = linkFromClipboard(text, shareBaseUrl: shareBaseUrl);
     if (link != null) await _clipboard.clear();
@@ -80,8 +83,17 @@ class InstallHandoff {
 class ClipboardAccess {
   const ClipboardAccess();
 
-  /// Never shows the iOS paste prompt.
-  Future<bool> hasStrings() => Clipboard.hasStrings();
+  static const _platform = MethodChannel('kahani/platform');
+
+  /// The clipboard probably holds a web link (iOS `detectPatterns`, through
+  /// AppDelegate.swift). Never shows the iOS paste prompt; false when unsure.
+  Future<bool> hasLink() async {
+    try {
+      return await _platform.invokeMethod<bool>('clipboardHasWebUrl').timeout(const Duration(seconds: 1)) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<String?> read() async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
 
@@ -114,9 +126,10 @@ Uri? linkFromInstallReferrer(String? referrer) {
   return null;
 }
 
-/// The clipboard text the share page leaves for a new iPhone install:
-/// `kahani:K482`, `kahani:e/<id>`, or a share link on [shareBaseUrl]'s host
-/// (`<SHARE_BASE_URL>/k482`, `/e/<id>`). Anything else → null.
+/// The clipboard text the share page leaves for a new iPhone install: a
+/// share link on [shareBaseUrl]'s host (`<SHARE_BASE_URL>/k482`,
+/// `/code/K482`, `/e/<id>`), or the older `kahani:K482` / `kahani:e/<id>`
+/// marker. Anything else → null.
 Uri? linkFromClipboard(String? text, {required String shareBaseUrl}) {
   final t = text?.trim() ?? '';
   if (t.isEmpty || t.length > 300) return null;
@@ -138,6 +151,10 @@ Uri? linkFromClipboard(String? text, {required String shareBaseUrl}) {
   final seg = uri.pathSegments.where((s) => s.isNotEmpty).toList();
   if (seg.length == 2 && seg.first == 'e' && _isEpisodeId(seg[1])) {
     return Uri.parse('kahani://episode/${Uri.encodeComponent(seg[1])}');
+  }
+  if (seg.length == 2 && seg.first == 'code') {
+    final code = normalizeAppCode(seg[1]);
+    if (code != null) return Uri.parse('kahani://code/$code');
   }
   if (seg.length == 1 && seg.first.toUpperCase().startsWith('K')) {
     final code = normalizeAppCode(seg.first);

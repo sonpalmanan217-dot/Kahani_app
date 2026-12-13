@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { findStory, resetCatalogMemo, type Catalog } from "../src/catalog";
-import worker, { handle, type Env } from "../src/index";
+import worker, { cameFromInstagram, handle, keepAlive, ROBOTS_TXT, type Env } from "../src/index";
 import {
   appleAppSiteAssociation,
   assetLinks,
@@ -18,6 +18,9 @@ const ANDROID_UA =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 Instagram 350.0";
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 350.0";
+const SAFARI_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0)";
 
 const CATALOG: Catalog = {
   series: [
@@ -97,6 +100,27 @@ describe("links", () => {
   it("clipboard markers match what the app reads", () => {
     expect(clipboardMarker({ kind: "code", code: "K482" })).toBe("kahani:K482");
     expect(clipboardMarker({ kind: "episode", id: "ep-2" })).toBe("kahani:e/ep-2");
+    // With the page origin: the share link itself (app: linkFromClipboard), which iOS can
+    // detect as a web URL without the paste prompt.
+    expect(clipboardMarker({ kind: "code", code: "K482" }, "https://kahani.tracksync.tech")).toBe(
+      "https://kahani.tracksync.tech/k482",
+    );
+    expect(clipboardMarker({ kind: "episode", id: "ep-2" }, "https://kahani.tracksync.tech/")).toBe(
+      "https://kahani.tracksync.tech/e/ep-2",
+    );
+    expect(clipboardMarker({ kind: "code", code: "K482" }, "http://insecure.example")).toBe("kahani:K482");
+  });
+
+  it("intent links can fall back somewhere other than Play", () => {
+    const intent = intentUrl("com.kahani.kahani", { kind: "code", code: "K482" }, "https://kahani.app/k482#soon");
+    expect(decodeURIComponent(/S\.browser_fallback_url=([^;]+)/.exec(intent)![1])).toBe("https://kahani.app/k482#soon");
+  });
+
+  it("knows a visitor from Instagram", () => {
+    expect(cameFromInstagram(IPHONE_UA, new URL("https://kahani.app/k482"))).toBe(true);
+    expect(cameFromInstagram(SAFARI_UA, new URL("https://kahani.app/k482?src=ig"))).toBe(true);
+    expect(cameFromInstagram(SAFARI_UA, new URL("https://kahani.app/k482"))).toBe(false);
+    expect(cameFromInstagram(null, new URL("https://kahani.app/k482"))).toBe(false);
   });
 
   it("detects the platform", () => {
@@ -158,14 +182,16 @@ describe("worker", () => {
   it("iPhone: App Store button that carries the clipboard marker", async () => {
     const html = await (await get("/k482", IPHONE_UA)).text();
     expect(html).toContain('data-p="ios"');
-    expect(html).toContain('id="ios-install" href="https://apps.apple.com/app/id1234567890" data-copy="kahani:K482"');
+    expect(html).toContain(
+      'id="ios-install" href="https://apps.apple.com/app/id1234567890" data-copy="https://kahani.app/k482"',
+    );
     expect(html).toContain("open your story right after install");
     expect(html).toContain('href="kahani://code/K482"');
   });
 
   it("episode links use kahani_ep and the episode marker", async () => {
     const html = await (await get("/e/ep-2", IPHONE_UA)).text();
-    expect(html).toContain('data-copy="kahani:e/ep-2"');
+    expect(html).toContain('data-copy="https://kahani.app/e/ep-2"');
     expect(html).toContain("intent://episode/ep-2#Intent");
     expect(html).toContain("referrer%3Dkahani_ep%253Dep-2");
   });
@@ -268,5 +294,113 @@ describe("worker", () => {
     expect(r.status).toBe(405);
     const ok = await worker.fetch(new Request("https://kahani.app/healthz"), base);
     expect(await ok.text()).toBe("ok");
+  });
+});
+
+describe("store review and crawlers", () => {
+  const noStore: Env = { ...catalogEnv, APP_STORE_URL: "" };
+
+  it("robots.txt lets every crawler read app-ads.txt and the legal pages", async () => {
+    const r = await get("/robots.txt");
+    expect(r.status).toBe(200);
+    const body = await r.text();
+    expect(body).toBe(ROBOTS_TXT);
+    expect(body).not.toMatch(/Disallow:\s*\//);
+    expect(body).toContain("Allow: /");
+    // app-ads.txt itself is served to Google's crawler, without noindex.
+    const line = "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0";
+    const ads = await handle(
+      new Request("https://kahani.app/app-ads.txt", { headers: { "User-Agent": "Google-adstxt" } }),
+      { ...catalogEnv, APP_ADS_TXT: line },
+    );
+    expect(ads.status).toBe(200);
+    expect(ads.headers.get("X-Robots-Tag")).toBeNull();
+  });
+
+  it("share pages are noindex (meta and header); the home page is indexable", async () => {
+    const share = await get("/k482");
+    expect(share.headers.get("X-Robots-Tag")).toBe("noindex");
+    expect(await share.text()).toContain('<meta name="robots" content="noindex">');
+    const home = await get("/", DESKTOP_UA);
+    expect(home.headers.get("X-Robots-Tag")).toBeNull();
+    expect(await home.text()).not.toContain("noindex");
+    expect((await get("/nope")).headers.get("X-Robots-Tag")).toBe("noindex");
+  });
+
+  it("iPhone with no App Store page yet: Open in the app + the code, never a dead end", async () => {
+    for (const ua of [IPHONE_UA, SAFARI_UA]) {
+      const html = await (await get("/k482", ua, noStore)).text();
+      expect(html).not.toContain("Coming soon on iPhone");
+      expect(html).toContain('id="ios-open" href="kahani://code/K482"');
+      expect(html).toContain("Open in the Kahani app");
+      expect(html).toContain("<b>K482</b>");
+    }
+    const ep = await (await get("/e/ep-3", SAFARI_UA, noStore)).text();
+    expect(ep).toContain('href="kahani://episode/ep-3"');
+    // Catalog down: still the button and the code from the link.
+    const down = await (await get("/code/K482", SAFARI_UA, noStore, failingFetch)).text();
+    expect(down).toContain('href="kahani://code/K482"');
+    expect(down).toContain("<b>K482</b>");
+    // Home page on iPhone: an open button, and no claim that the app does not exist.
+    const home = await (await get("/", SAFARI_UA, noStore)).text();
+    expect(home).toContain('href="kahani://"');
+    expect(home).not.toContain("Coming soon on iPhone");
+  });
+
+  it("iPhone with an App Store page keeps the App Store button and the open-it link", async () => {
+    const html = await (await get("/k482", SAFARI_UA)).text();
+    expect(html).toContain('id="ios-install" href="https://apps.apple.com/app/id1234567890"');
+    expect(html).toContain('class="btn2" href="kahani://code/K482"');
+  });
+
+  it("only visitors from Instagram are told they saw it on Instagram", async () => {
+    expect(await (await get("/k482", IPHONE_UA)).text()).toContain("Continue the story you saw on Instagram");
+    const shared = await (await get("/e/ep-2", SAFARI_UA)).text();
+    expect(shared).toContain("Someone shared a Kahani story with you");
+    expect(shared).not.toContain("Instagram");
+    expect(await (await get("/k482?src=ig", SAFARI_UA)).text()).toContain("you saw on Instagram");
+    expect(await (await get("/", SAFARI_UA)).text()).not.toContain('<p class="kicker">');
+  });
+
+  it("PLAY_LIVE=false: no Play links anywhere, Android opens an installed app or stays", async () => {
+    const closed: Env = { ...catalogEnv, PLAY_LIVE: "false" };
+    const android = await (await get("/k482", ANDROID_UA, closed)).text();
+    expect(android).not.toContain("play.google.com");
+    expect(android).toContain("intent://code/K482#Intent;scheme=kahani;package=com.kahani.kahani;");
+    expect(android).toContain(encodeURIComponent("https://kahani.app/k482#soon"));
+    expect(android).toContain("Coming soon on Google Play.");
+    const desk = await (await get("/", DESKTOP_UA, { ...closed, APP_STORE_URL: "" })).text();
+    expect(desk).not.toContain("play.google.com");
+    expect(desk).toContain("Coming soon on Google Play and the App Store.");
+    const deskIos = await (await get("/", DESKTOP_UA, closed)).text();
+    expect(deskIos).toContain("Download on the App Store");
+    expect(deskIos).not.toContain("play.google.com");
+  });
+
+  it("desktop home page: App Store first when set, then Google Play; legal links in the footer", async () => {
+    const html = await (await get("/", DESKTOP_UA)).text();
+    const appStore = html.indexOf("Download on the App Store");
+    const play = html.indexOf("Get it on Google Play");
+    expect(appStore).toBeGreaterThan(-1);
+    expect(play).toBeGreaterThan(appStore);
+    for (const p of ["/privacy", "/terms", "/support", "/delete-account"]) expect(html).toContain(`href="${p}"`);
+  });
+});
+
+describe("keep-alive", () => {
+  it("reads one public row with the publishable key in apikey only", async () => {
+    const seen: { url: string; headers: Headers }[] = [];
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(url), headers: new Headers(init?.headers) });
+      return new Response("[]", { status: 200 });
+    }) as typeof fetch;
+    const status = await keepAlive({ SUPABASE_URL: "https://p.supabase.co/", SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x" }, f);
+    expect(status).toBe(200);
+    expect(seen[0].url).toBe("https://p.supabase.co/rest/v1/genres?select=id&limit=1");
+    expect(seen[0].headers.get("apikey")).toBe("sb_publishable_x");
+    expect(seen[0].headers.get("authorization")).toBeNull();
+  });
+  it("does nothing without settings", async () => {
+    expect(await keepAlive({}, (() => { throw new Error("no call"); }) as unknown as typeof fetch)).toBe(0);
   });
 });

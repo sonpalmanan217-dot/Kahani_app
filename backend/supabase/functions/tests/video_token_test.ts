@@ -6,6 +6,8 @@ import { envOf } from "./fakes.ts";
 import { fakeRest, USERS } from "./fakes.ts";
 import { supabaseVideoTokenDb } from "../video-token/db.ts";
 import { adUnlockBatch, type BatchEpisode } from "../_shared/ad_unlocks.ts";
+import { premiumFromSubscriber } from "../_shared/revenuecat.ts";
+import { LIFETIME } from "../revenuecat-webhook/logic.ts";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 const NOW_S = NOW.getTime() / 1000;
@@ -781,4 +783,263 @@ Deno.test("video-token batch db: one PostgREST query and a weighted rate limit",
   fnMissing = true;
   assertEquals(await db.rateLimit("u-1", "video_token_short", 3600, 1500, 10), true);
   assertEquals(calls.at(-1)!.path, "/rest/v1/rpc/hit_rate_limit");
+});
+
+// ---------------------------------------------------------------- Premium straight from RevenueCat
+
+const RC_ENV = { ...ENV_VARS, REVENUECAT_SECRET_API_KEY: "sk_test" };
+const inDays = (d: number) => new Date(NOW.getTime() + d * 86400_000).toISOString();
+
+/** Fake RevenueCat API: GET /subscribers answers `body` (or `status`). */
+function fakeRcApi(body: unknown, status = 200) {
+  const urls: string[] = [];
+  const f: typeof fetch = (input, init) => {
+    urls.push(`${init?.method ?? "GET"} ${String(input)} ${new Headers(init?.headers).get("authorization")}`);
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  };
+  return { f, urls };
+}
+
+const rcBody = (expires: string | null, sandbox = false, extra: Record<string, unknown> = {}) => ({
+  subscriber: {
+    entitlements: { premium: { expires_date: expires, product_identifier: "kahani_monthly", ...extra } },
+    subscriptions: { kahani_monthly: { is_sandbox: sandbox, store: "app_store" } },
+  },
+});
+
+function rcHandler(db: VideoTokenDb, env: Record<string, string>, f: typeof fetch) {
+  const h = createVideoTokenHandler({ db, env: envOf(env), now: () => NOW, fetchFn: f });
+  return (body: unknown) =>
+    h(
+      new Request("https://fn/video-token", {
+        method: "POST",
+        headers: { authorization: "Bearer good", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+}
+
+Deno.test("premiumFromSubscriber: running, lifetime, grace period, expired, sandbox", () => {
+  assertEquals(premiumFromSubscriber(rcBody(inDays(30)), "premium", NOW, false), {
+    until: inDays(30),
+    product_id: "kahani_monthly",
+    store: "app_store",
+    sandbox: false,
+  });
+  assertEquals(premiumFromSubscriber(rcBody(null), "premium", NOW, false)?.until, LIFETIME);
+  assertEquals(premiumFromSubscriber(rcBody(inDays(-1)), "premium", NOW, false), null);
+  assertEquals(
+    premiumFromSubscriber(rcBody(inDays(-1), false, { grace_period_expires_date: inDays(2) }), "premium", NOW, false)
+      ?.until,
+    inDays(2),
+  );
+  assertEquals(premiumFromSubscriber(rcBody(inDays(30), true), "premium", NOW, false), null);
+  assertEquals(premiumFromSubscriber(rcBody(inDays(30), true), "premium", NOW, true)?.sandbox, true);
+  assertEquals(premiumFromSubscriber(rcBody(inDays(30)), "gold", NOW, false), null);
+  assertEquals(premiumFromSubscriber({}, "premium", NOW, false), null);
+  assertEquals(premiumFromSubscriber(rcBody(""), "premium", NOW, false), null);
+});
+
+Deno.test("video-token: Premium bought a moment ago plays before the webhook arrives", async () => {
+  const saved: unknown[] = [];
+  const d = fakeDb();
+  const db: VideoTokenDb = { ...d.db, savePremium: (u, p) => (saved.push([u, p.until, p.store]), Promise.resolve()) };
+  const rc = fakeRcApi(rcBody(inDays(30)));
+  const res = await rcHandler(db, RC_ENV, rc.f)({ kind: "episode", id: "prem" });
+  assertEquals(res.status, 200);
+  assertEquals((await res.json()).watermark, true);
+  assertEquals(rc.urls, ["GET https://api.revenuecat.com/v1/subscribers/u-1 Bearer sk_test"]);
+  assertEquals(saved, [["u-1", inDays(30), "app_store"]]);
+  // Exclusive series too.
+  const ex = await rcHandler(db, RC_ENV, fakeRcApi(rcBody(inDays(30))).f)({ kind: "episode", id: "exAd" });
+  assertEquals(ex.status, 200);
+});
+
+Deno.test("video-token: RevenueCat 'no', errors and sandbox keep the lock; no secret = no call", async () => {
+  // No secret: the webhook alone decides, RevenueCat is never called.
+  const quiet = fakeRcApi(rcBody(inDays(30)));
+  assertEquals((await rcHandler(fakeDb().db, ENV_VARS, quiet.f)({ kind: "episode", id: "prem" })).status, 403);
+  assertEquals(quiet.urls.length, 0);
+
+  const expired = fakeRcApi(rcBody(inDays(-1)));
+  const r1 = await rcHandler(fakeDb().db, RC_ENV, expired.f)({ kind: "episode", id: "prem" });
+  assertEquals(r1.status, 403);
+  assertEquals((await r1.json()).reason, "needs_premium");
+
+  const down = fakeRcApi({ message: "boom" }, 500);
+  assertEquals((await rcHandler(fakeDb().db, RC_ENV, down.f)({ kind: "episode", id: "prem" })).status, 403);
+
+  // A sandbox (TestFlight / App Review) purchase counts, like in the webhook, unless
+  // REVENUECAT_ALLOW_SANDBOX=false.
+  const sb = rcBody(inDays(1), true);
+  assertEquals((await rcHandler(fakeDb().db, RC_ENV, fakeRcApi(sb).f)({ kind: "episode", id: "prem" })).status, 200);
+  const strict = { ...RC_ENV, REVENUECAT_ALLOW_SANDBOX: "false" };
+  assertEquals((await rcHandler(fakeDb().db, strict, fakeRcApi(sb).f)({ kind: "episode", id: "prem" })).status, 403);
+
+  // A saving error does not take away what RevenueCat confirmed.
+  const failing: VideoTokenDb = { ...fakeDb().db, savePremium: () => Promise.reject(new Error("db")) };
+  const ok = await rcHandler(failing, RC_ENV, fakeRcApi(rcBody(inDays(3))).f)({ kind: "episode", id: "prem" });
+  assertEquals(ok.status, 200);
+});
+
+Deno.test("video-token: RevenueCat is asked only for Premium-only refusals, with a cooldown and a cap", async () => {
+  const d = fakeDb();
+  const rc = fakeRcApi(rcBody(inDays(-1)));
+  const play = rcHandler(d.db, { ...RC_ENV, REVENUECAT_REFRESH_PER_HOUR: "3" }, rc.f);
+  // Free parts, 'ad' parts and Premium viewers never trigger a lookup.
+  assertEquals((await play({ kind: "episode", id: "free" })).status, 200);
+  assertEquals((await play({ kind: "episode", id: "ad" })).status, 403);
+  assertEquals(rc.urls.length, 0);
+  // First refusal asks; the next ones within 60 s on this instance do not.
+  await play({ kind: "episode", id: "prem" });
+  await play({ kind: "episode", id: "prem" });
+  assertEquals(rc.urls.length, 1);
+  assertEquals(d.hits.rc_refresh, 1);
+
+  // The app's retry after a purchase (refresh_premium) skips the cooldown, not the cap.
+  await play({ kind: "episode", id: "prem", refresh_premium: true });
+  assertEquals(rc.urls.length, 2);
+
+  // Refused, then bought within the cooldown: the app's refresh_premium retry plays.
+  const buyer = fakeDb();
+  let bought = false;
+  const rcBuy: typeof fetch = () =>
+    Promise.resolve(new Response(JSON.stringify(rcBody(bought ? inDays(30) : inDays(-1)))));
+  const tap = rcHandler(buyer.db, RC_ENV, rcBuy);
+  assertEquals((await tap({ kind: "episode", id: "prem" })).status, 403);
+  bought = true;
+  assertEquals((await tap({ kind: "episode", id: "prem" })).status, 403, "cooldown without the flag");
+  assertEquals((await tap({ kind: "episode", id: "prem", refresh_premium: true })).status, 200);
+
+  // The per-user hourly cap (fresh instances, so no cooldown).
+  const capped = fakeDb();
+  const rc2 = fakeRcApi(rcBody(inDays(-1)));
+  for (let i = 0; i < 5; i++) {
+    await rcHandler(capped.db, { ...RC_ENV, REVENUECAT_REFRESH_PER_HOUR: "3" }, rc2.f)({ kind: "episode", id: "prem" });
+  }
+  assertEquals(rc2.urls.length, 3);
+
+  // Premium on our side already: no lookup at all.
+  const prem = fakeRcApi(rcBody(inDays(30)));
+  const p = rcHandler(fakeDb({ premiumUntil: inDays(5) }).db, RC_ENV, prem.f);
+  assertEquals((await p({ kind: "episode", id: "prem" })).status, 200);
+  assertEquals(prem.urls.length, 0);
+});
+
+Deno.test("video-token: an 'ad' part asks RevenueCat only on the app's refresh_premium retry", async () => {
+  // Bought a moment ago, webhook not here yet, tapped an 'ad' part.
+  const d = fakeDb();
+  const rc = fakeRcApi(rcBody(inDays(30)));
+  const play = rcHandler(d.db, RC_ENV, rc.f);
+  const plain = await play({ kind: "episode", id: "ad" });
+  assertEquals(plain.status, 403);
+  assertEquals((await plain.json()).reason, "needs_ad");
+  assertEquals(rc.urls.length, 0, "no flag: ad parts never trigger a lookup");
+  const retry = await play({ kind: "episode", id: "ad", refresh_premium: true });
+  assertEquals(retry.status, 200);
+  assertEquals(rc.urls.length, 1);
+  assertEquals(d.hits.rc_refresh, 1);
+
+  // Not Premium after all: still needs an ad (not needs_premium).
+  const no = await rcHandler(fakeDb().db, RC_ENV, fakeRcApi(rcBody(inDays(-1))).f)({
+    kind: "episode",
+    id: "ad",
+    refresh_premium: true,
+  });
+  assertEquals(no.status, 403);
+  assertEquals((await no.json()).reason, "needs_ad");
+});
+
+Deno.test("video-token: Premium-only downloads also ask RevenueCat", async () => {
+  const env = { ...RC_ENV, OFFLINE_REQUIRES_PREMIUM: "true" };
+  const no = await rcHandler(fakeDb().db, env, fakeRcApi(rcBody(inDays(-1))).f)({
+    kind: "episode",
+    id: "free",
+    offline: true,
+  });
+  assertEquals(no.status, 403);
+  assertEquals((await no.json()).reason, "offline_needs_premium");
+  const yes = await rcHandler(fakeDb().db, env, fakeRcApi(rcBody(inDays(9))).f)({
+    kind: "episode",
+    id: "free",
+    offline: true,
+  });
+  assertEquals(yes.status, 200);
+  assertEquals((await yes.json()).offline, true);
+});
+
+Deno.test("supabase db: savePremium upserts what RevenueCat confirmed, not last_event_at", async () => {
+  const { rest, calls } = fakeRest(() => []);
+  const db = supabaseVideoTokenDb(rest);
+  await db.savePremium!(
+    "u-1",
+    { until: inDays(30), product_id: "kahani_monthly", store: "app_store", sandbox: false },
+    NOW,
+  );
+  const c = calls.find((x) => x.method === "POST")!;
+  assertEquals(c.path, "/rest/v1/entitlements");
+  assertEquals(c.query, "?on_conflict=user_id");
+  assert((c.prefer ?? "").includes("merge-duplicates"));
+  assertEquals(c.body, {
+    user_id: "u-1",
+    premium_until: inDays(30),
+    store_until: inDays(30),
+    source: "revenuecat",
+    product_id: "kahani_monthly",
+    store: "app_store",
+    updated_at: NOW.toISOString(),
+  });
+});
+
+// ---------------------------------------------------------------- no-fill pass
+
+Deno.test("video-token: no-fill pass is off by default", async () => {
+  const d = fakeDb();
+  const res = await call(d.db, { kind: "episode", id: "ad", no_fill: true });
+  assertEquals(res.status, 403);
+  assertEquals(d.unlocks, []);
+});
+
+Deno.test("video-token: no-fill pass opens one 'ad' part, twice a day, never Premium or exclusive", async () => {
+  const env = envOf({ ...ENV_VARS, NOFILL_PASS_ENABLED: "true", AD_UNLOCK_EPISODES: "3" });
+  const d = fakeDb();
+  const ok = await call(d.db, { kind: "episode", id: "ad", no_fill: true }, "Bearer good", env);
+  assertEquals(ok.status, 200);
+  assertEquals(d.unlocks, ["ad"], "only the tapped part, never the batch");
+  assertEquals((await call(d.db, { kind: "episode", id: "ad7", no_fill: true }, "Bearer good", env)).status, 200);
+  const third = await call(
+    d.db,
+    { kind: "episode", id: "ad", no_fill: true },
+    "Bearer good",
+    envOf({
+      ...ENV_VARS,
+      NOFILL_PASS_ENABLED: "true",
+      NOFILL_PER_DAY: "2",
+    }),
+  );
+  // Already unlocked: plays without spending the pass.
+  assertEquals(third.status, 200);
+  const d2 = fakeDb({ limit: 0 });
+  const limited = await call(d2.db, { kind: "episode", id: "ad", no_fill: true }, "Bearer good", env);
+  // limit 0 also stops the hourly token limit, so this is the plain 429.
+  assertEquals(limited.status, 429);
+  const d3 = fakeDb();
+  for (const id of ["prem", "exAd"]) {
+    assertEquals((await call(d3.db, { kind: "episode", id, no_fill: true }, "Bearer good", env)).status, 403);
+  }
+  assertEquals(d3.unlocks, []);
+  // New accounts wait like client ad claims.
+  const young = fakeDb({ createdAt: ago(0.01) });
+  const wait = envOf({ ...ENV_VARS, NOFILL_PASS_ENABLED: "true", AD_CLAIM_MIN_ACCOUNT_AGE_SEC: "3600" });
+  assertEquals((await call(young.db, { kind: "episode", id: "ad", no_fill: true }, "Bearer good", wait)).status, 403);
+});
+
+Deno.test("video-token: no-fill pass has its own daily cap", async () => {
+  const env = envOf({ ...ENV_VARS, NOFILL_PASS_ENABLED: "true", NOFILL_PER_DAY: "1" });
+  const d = fakeDb();
+  assertEquals((await call(d.db, { kind: "episode", id: "ad", no_fill: true }, "Bearer good", env)).status, 200);
+  const r = await call(d.db, { kind: "episode", id: "ad7", no_fill: true }, "Bearer good", env);
+  assertEquals(r.status, 429);
+  assertEquals((await r.json()).reason, "nofill_per_day");
+  assertEquals(d.unlocks, ["ad"]);
 });

@@ -46,7 +46,7 @@ function appPath(t: Target): string {
   return t.kind === "code" ? `code/${t.code}` : `episode/${encodeURIComponent(t.id)}`;
 }
 
-/** Opens the app directly (only works when it is installed). */
+/** Opens the app directly (only works when it is installed): `kahani://code/K482`, `kahani://episode/<id>`. */
 export function appLink(t: Target): string {
   return `kahani://${appPath(t)}`;
 }
@@ -56,8 +56,20 @@ export function referrerFor(t: Target): string {
   return t.kind === "code" ? `kahani_code=${t.code}` : `kahani_ep=${t.id}`;
 }
 
-/** Text copied to the iPhone clipboard; the app reads it once on first launch. */
-export function clipboardMarker(t: Target): string {
+/**
+ * Text copied to the iPhone clipboard; the app reads it once on first launch.
+ * With the page's origin it is the share link itself (`https://<host>/k482`,
+ * `https://<host>/e/<id>`): iOS can see that the clipboard holds a web URL
+ * without the "Allow Paste" prompt (UIPasteboard.detectPatterns), so the app
+ * can skip the read for installs that did not come from a share page.
+ * Without an origin: the older `kahani:K482` / `kahani:e/<id>` marker (the app
+ * accepts both).
+ */
+export function clipboardMarker(t: Target, origin = ""): string {
+  const o = origin.replace(/\/+$/, "");
+  if (/^https:\/\/[^/]+$/.test(o)) {
+    return t.kind === "code" ? `${o}/${t.code.toLowerCase()}` : `${o}/e/${encodeURIComponent(t.id)}`;
+  }
   return t.kind === "code" ? `kahani:${t.code}` : `kahani:e/${t.id}`;
 }
 
@@ -69,10 +81,11 @@ export function playStoreUrl(pkg: string, t?: Target | null): string {
 
 /**
  * Android: opens the app if installed, otherwise Chrome follows
- * `browser_fallback_url` to the Play Store (with the referrer).
+ * `browser_fallback_url` to the Play Store (with the referrer), or to
+ * `fallbackUrl` while the Play listing is not public yet (PLAY_LIVE=false).
  */
-export function intentUrl(pkg: string, t: Target): string {
-  const fallback = encodeURIComponent(playStoreUrl(pkg, t));
+export function intentUrl(pkg: string, t: Target, fallbackUrl?: string): string {
+  const fallback = encodeURIComponent(fallbackUrl ?? playStoreUrl(pkg, t));
   return `intent://${appPath(t)}#Intent;scheme=kahani;package=${pkg};S.browser_fallback_url=${fallback};end`;
 }
 

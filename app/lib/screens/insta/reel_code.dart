@@ -38,7 +38,8 @@ class ReelCodePrompt extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    BrandLogo(ShareBrand.instagram, size: 16, color: c.primary),
+                    // Kahani's own code ticket: never the Instagram logo as our UI icon.
+                    Icon(Icons.confirmation_number_outlined, size: 16, color: c.primary),
                     const SizedBox(width: 5),
                     Text(
                       s.reelCode,
@@ -77,7 +78,7 @@ class ReelCodePrompt extends StatelessWidget {
                 height: 36,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(10)),
-                child: BrandLogo(ShareBrand.instagram, size: 18, color: c.primary),
+                child: Icon(Icons.confirmation_number_outlined, size: 18, color: c.primary),
               ),
               const SizedBox(width: 12),
               Expanded(

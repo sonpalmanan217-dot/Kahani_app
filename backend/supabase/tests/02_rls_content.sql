@@ -2,6 +2,9 @@
 -- admins read everything and write.
 begin;
 select t.setup_users();
+-- These fixtures include Premium-only parts of normal series, as databases from before the
+-- Exclusive-only rule have (09_premium_placement.sql tests the rule itself).
+select set_config('kahani.premium_parts_allowed', 'on', true);
 update public.series set hidden = true where id = 'legacy-series';
 insert into public.episodes (id, series_id, episode_number, title, status, publish_at)
 values ('future-ep', 'mahabharat-untold', 99, 'भविष्य', 'published', now() + interval '3 days');

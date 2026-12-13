@@ -415,6 +415,9 @@ class _EpisodePageState extends State<_EpisodePage> {
   /// The server refused this episode for this viewer (HTTP 401/403).
   bool _denied = false;
 
+  /// The refusal is one Premium opens (403 needs_ad / needs_premium).
+  bool _deniedPremiumWouldOpen = false;
+
   /// View counted (bump_view after 5 s watched).
   bool _viewReported = false;
   bool _userPaused = false;
@@ -590,14 +593,14 @@ class _EpisodePageState extends State<_EpisodePage> {
     } catch (e) {
       if (!mounted) return;
       _loading = false;
-      _failed(denied: e is VideoAccessDenied);
+      _failed(denied: e is VideoAccessDenied, premiumWouldOpen: e is VideoAccessDenied && e.premiumWouldOpen);
     }
   }
 
   /// A load or playback failure: network errors retry on their own (1 s,
   /// then 3 s, resuming where the viewer was); after that, or when the
   /// server refused the episode, the error + Retry shows.
-  void _failed({bool denied = false}) {
+  void _failed({bool denied = false, bool premiumWouldOpen = false}) {
     PlaybackWakelock.set(this, false);
     if (!denied && _retries < 2 && widget.active && !widget.locked) {
       final wait = Duration(seconds: _retries == 0 ? 1 : 3);
@@ -613,6 +616,7 @@ class _EpisodePageState extends State<_EpisodePage> {
     setState(() {
       _error = true;
       _denied = denied;
+      _deniedPremiumWouldOpen = denied && premiumWouldOpen;
     });
   }
 
@@ -933,13 +937,40 @@ class _EpisodePageState extends State<_EpisodePage> {
           onLongPressCancel: _onLongPressEnd,
         ),
       ),
+      // Waiting on the server after a 403 (just bought Premium, or AdMob's
+      // reward callback is late): say so instead of looking stuck or locked.
+      if (_loading && !_error && _pool.tokens != null)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Align(
+              alignment: const Alignment(0, -0.12),
+              child: ValueListenableBuilder<Map<String, TokenWait>>(
+                valueListenable: _pool.tokens!.waits,
+                builder: (context, waits, _) => switch (waits[ep.id]) {
+                  null => const SizedBox.shrink(),
+                  final w => _WaitNote(
+                    key: const ValueKey('token-wait'),
+                    text: w == TokenWait.premium ? s.activatingPremium : s.confirmingUnlock,
+                  ),
+                },
+              ),
+            ),
+          ),
+        ),
       // Centre: play/pause glyph, or the error card.
       if (_error)
         Positioned.fill(
           child: Align(
             alignment: const Alignment(0, -0.12),
             child: _ErrorCard(
-              text: _denied ? s.videoLocked : s.videoError,
+              // Store says Premium but the server still refused a lock that
+              // Premium opens: it is catching up (RevenueCat webhook), not a
+              // real lock. A 401 or another reason is a plain "locked".
+              text: _denied
+                  ? (_deniedPremiumWouldOpen && context.read<AccessController>().isPremium
+                        ? s.premiumStillActivating
+                        : s.videoLocked)
+                  : s.videoError,
               denied: _denied,
               retryLabel: s.retry,
               onRetry: _manualRetry,
@@ -1347,6 +1378,27 @@ class _Rail extends StatelessWidget {
       ],
     );
   }
+}
+
+/// "Activating Premium…" / "Confirming your unlock…" while video-token retries.
+class _WaitNote extends StatelessWidget {
+  const _WaitNote({super.key, required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Container(
+      margin: const EdgeInsets.symmetric(horizontal: KSpace.s8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(color: const Color(0xB3000000), borderRadius: BorderRadius.circular(KRadius.full)),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: KText.forText(KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600), text),
+      ),
+    ),
+  );
 }
 
 /// Inline error over the poster: a warm-dark card with the reason and Retry.

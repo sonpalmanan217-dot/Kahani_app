@@ -21,14 +21,14 @@ Part 1 goes on Instagram. The app has the next parts first, so a viewer who want
 >> Every video should make the viewer want to see the next part right away.
 
 GENRES
-Mythology, suspense, romance, facts, news, horror, history, motivation, devotional.
+Mythology, suspense, romance, facts, explained (id "news": explainers, never current affairs), horror, history, motivation, devotional.
 
 WHO WATCHES
 Indian mobile viewers, mostly Hindi speakers, who watch on short breaks ("a story with your tea"). They hold the phone upright, often watch with the sound on, and can scroll away at any moment.
 
 HOW THE APP MAKES MONEY (use these exact claims, nothing more)
 • Free with ads. Watching one short ad unlocks the next 3 parts of a series.
-• Kahani Premium: every part, no ads, plus Premium-only "exclusive" series.
+• Kahani Premium (iPhone only for now; the Android app has no Premium yet): every part, no ads, plus Premium-only "exclusive" series. Don't mention Premium in anything aimed at Android users.
 Do NOT promise:
 • prices (they come from the app stores)
 • "Premium gets episodes early" (this was removed: new parts come out for everyone at the same time)
@@ -36,7 +36,22 @@ Do NOT promise:
 
 TONE
 Warm, gripping and respectful, like a skilled storyteller (kathavaachak). Respect mythology and devotional subjects: no mocking, no shock value.
-All content must be our own. No copyrighted music, film clips or other creators' footage.
+All content must be our own. No copyrighted music, film clips or other creators' footage. Instagram's in-app music library is licensed for Instagram only: never use it in app episodes.
+
+MYTHOLOGY AND DEVOTIONAL: CHECK BEFORE YOU SUBMIT
+• No horror framing of gods, saints or scriptures (no jump scares, horror music or "curse" angles with them).
+• No jokes about any faith, and no insulting, sexualised or gory images of deities, saints, scriptures, temples or communities. Battles and deaths stay non-graphic.
+• An "untold" story needs a real source (scripture, a known regional retelling, a folk tradition). Say which in summary_en, e.g. "From a folk retelling". Never present made-up events as scripture.
+• Nothing about today's religious or political disputes, or real living people.
+
+FACTS, HISTORY AND EXPLAINED: LABEL IT
+• Acted out or reconstructed? Show "Dramatised retelling" on screen in the first 5 seconds and add "(dramatised)" to summary_en.
+• AI-made faces, scenes or voices? Show "AI-generated visuals" (or "AI voice") on screen at the start and add it to summary_en.
+• Never make AI or look-alike images, video or voices of real living people. No made-up quotes.
+• Facts must be checkable: keep a short source list for each Facts or History episode and send it with the submission.
+• "Explained" (genre id "news") is for explainers only: no breaking news, current events, recent tragedies, disasters, attacks, elections or communal incidents.
+
+Only a person at Kahani approves and publishes episodes. Agents never get approval rights.
 
 
 ===== MESSAGE 2 OF 4 =====
@@ -141,7 +156,7 @@ FIELD RULES
 • series_id must already exist. The owner creates each new series in the admin panel first. If the series does not exist, stop and ask.
 • title is in Hindi (required). title_en is in English. The cliffhanger is a question or a tease.
 • access: parts 1–2 use "free" and part 3 onward uses "ad". If you leave it out, that is what you get.
-  Use "premium" only when the owner says so.
+  Never use "premium" in a normal series. Premium-only content goes in an Exclusive series, which the owner creates.
 • publish_at must include +05:30 (IST). Without a timezone it is rejected. Leave it out to publish as soon as the part is approved.
 • app_code (K + 2–5 digits) and part_label: only add them when the owner gives you the code. Never invent one.
   python3 kahani.py check_app_code --json '{"app_code": "K482"}' tells you whether a code is free.
