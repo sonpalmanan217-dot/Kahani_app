@@ -25,7 +25,7 @@ Usage:
   python3 package_hls.py ep.mp4 --id mahabharat-untold-02 --verify            # package locally, check decrypt
   python3 package_hls.py ep.mp4 --id mahabharat-untold-02 --upload            # package + upload to R2 (R2_* env)
   python3 package_hls.py clip.mp4 --id sh-karna --kind short --upload --no-clip
-  python3 package_hls.py ep.mp4 --id x --watermark "Kahani app · kahani.app/K482"
+  python3 package_hls.py ep.mp4 --id x --watermark "Kahani app · Code K482"
 
 Prints a JSON manifest (media_path, media_ver, duration_sec, poster_key, clip_key…).
 """

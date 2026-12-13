@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../config.dart';
 import '../models/models.dart';
+import 'supabase_headers.dart';
 
 enum MediaKind { episode, short }
 
@@ -103,6 +104,13 @@ class TokenCache {
 ///   one ad never costs two claims (the first claim records the whole batch).
 /// * Network / 5xx / missing function with a legacy public `video_url` in the
 ///   catalog: falls back to that URL (never for 401/403).
+/// * Shorts: [prefetchShorts] asks for the next [shortBatchMax] (10) clips'
+///   tokens in ONE call (`{kind: "short", ids: [...]}`), and only when fewer
+///   than [shortLowWater] clips ahead are covered, so swiping costs about one
+///   call per 7–10 Shorts instead of one per Short. A clip whose batch is on
+///   its way waits for it; a failed batch falls back to the single request.
+///   An older server without batches (400) switches the session back to
+///   one-by-one tokens.
 class VideoTokenService {
   VideoTokenService({
     required Future<String?> Function({bool forceRefresh}) accessToken,
@@ -137,6 +145,21 @@ class VideoTokenService {
   final TokenCache cache;
   final Map<String, Future<PlaybackSource>> _inflight = {};
 
+  /// Most Shorts in one batch call (the server's MAX_BATCH_IDS).
+  static const shortBatchMax = 10;
+
+  /// A new batch is fetched when one of the next this-many clips (current
+  /// first) has no token yet.
+  static const shortLowWater = 3;
+
+  /// Shorts whose token is coming in a batch call (null result: not in it).
+  final Map<String, Future<PlaybackSource?>> _batched = {};
+  bool _batchUnsupported = false;
+  int _generation = 0;
+
+  @visibleForTesting
+  bool get batchUnsupported => _batchUnsupported;
+
   /// Playback goes through signed tokens (false in the demo).
   bool get enabled => _enabled;
 
@@ -157,10 +180,94 @@ class VideoTokenService {
   void invalidate(MediaKind kind, String id) {
     cache.invalidate(TokenCache.keyFor(kind, id));
     cache.invalidate(TokenCache.keyFor(kind, id, offline: true));
+    _batched.remove(TokenCache.keyFor(kind, id));
   }
 
   /// Premium / sign-in changed: every token may now carry other rights.
-  void invalidateAll() => cache.clear();
+  void invalidateAll() {
+    _generation++; // a batch still on its way is not cached
+    _batched.clear();
+    cache.clear();
+  }
+
+  bool _covered(String key) => cache.get(key) != null || _inflight.containsKey(key) || _batched.containsKey(key);
+
+  /// Fetches the tokens of the Shorts the viewer will see next ([upcoming],
+  /// in order, the current clip first) in one call, when one of the first
+  /// [shortLowWater] has none yet. Up to [shortBatchMax] uncovered clips go
+  /// in that call. Never throws; [short] / [resolve] pick the tokens up.
+  Future<void> prefetchShorts(List<Short> upcoming) async {
+    if (!_enabled || upcoming.isEmpty) return;
+    String keyOf(Short s) => TokenCache.keyFor(MediaKind.short, s.id);
+    if (upcoming.take(shortLowWater).every((s) => _covered(keyOf(s)))) return;
+    if (_batchUnsupported) {
+      // Older server: the next uncovered clip only, one call (as before batches).
+      final next = upcoming.firstWhere((s) => !_covered(keyOf(s)));
+      await short(next).then<void>((_) {}, onError: (_) {});
+      return;
+    }
+    final want = <String>[];
+    for (final s in upcoming) {
+      if (want.length >= shortBatchMax) break;
+      if (!_covered(keyOf(s)) && !want.contains(s.id)) want.add(s.id);
+    }
+    if (want.isEmpty) return;
+    final gen = _generation;
+    final batch = _fetchShortBatch(want);
+    for (final id in want) {
+      final key = TokenCache.keyFor(MediaKind.short, id);
+      late final Future<PlaybackSource?> pending;
+      pending = batch
+          .then((found) {
+            final src = found?[id];
+            if (src != null && gen == _generation) cache.put(key, src);
+            return src;
+          })
+          .whenComplete(() {
+            if (identical(_batched[key], pending)) _batched.remove(key);
+          });
+      _batched[key] = pending;
+    }
+    await batch;
+  }
+
+  /// One batch call: id -> source, or null when the call failed (the clips
+  /// then fall back to single requests when they play). Never throws.
+  Future<Map<String, PlaybackSource>?> _fetchShortBatch(List<String> ids) async {
+    var forceRefresh = false;
+    while (true) {
+      http.Response res;
+      try {
+        final jwt = await _accessToken(forceRefresh: forceRefresh);
+        res = await _client
+            .post(
+              Uri.parse('$_functionsUrl/video-token'),
+              headers: supabaseHeaders(accessToken: jwt, json: true),
+              body: jsonEncode({'kind': MediaKind.short.name, 'ids': ids}),
+            )
+            .timeout(const Duration(seconds: 15));
+      } catch (e) {
+        debugPrint('video-token batch unreachable (${e.runtimeType})');
+        return null;
+      }
+      if (res.statusCode == 200) {
+        try {
+          return parseBatchResponse(res.body, now: _clock().toUtc());
+        } catch (e) {
+          debugPrint('video-token batch: bad answer ($e)');
+          return null;
+        }
+      }
+      if (res.statusCode == 401 && !forceRefresh) {
+        forceRefresh = true;
+        continue;
+      }
+      // A video-token from before batches wants an "id": one by one from now on.
+      if (res.statusCode == 400) _batchUnsupported = true;
+      debugPrint('video-token batch: HTTP ${res.statusCode}');
+      return null;
+    }
+  }
 
   Future<PlaybackSource> resolve(MediaKind kind, String id, {String fallbackUrl = '', bool offline = false}) {
     if (!_enabled) {
@@ -173,7 +280,14 @@ class VideoTokenService {
       final hit = cache.get(key);
       if (hit != null) return Future.value(hit);
     }
-    return _inflight[key] ??= _fetch(kind, id, fallbackUrl, offline)
+    final running = _inflight[key];
+    if (running != null) return running;
+    // Coming in a Shorts batch: wait for it; not in it (or it failed): ask alone.
+    final batched = offline ? null : _batched[key];
+    final Future<PlaybackSource> source = batched == null
+        ? _fetch(kind, id, fallbackUrl, offline)
+        : batched.then((s) => s ?? _fetch(kind, id, fallbackUrl, offline));
+    return _inflight[key] = source
         .then((s) {
           if (!offline) cache.put(key, s);
           return s;
@@ -199,11 +313,7 @@ class VideoTokenService {
         res = await _client
             .post(
               Uri.parse('$_functionsUrl/video-token'),
-              headers: {
-                'Content-Type': 'application/json',
-                'apikey': AppConfig.supabaseAnonKey,
-                if (jwt != null) 'Authorization': 'Bearer $jwt',
-              },
+              headers: supabaseHeaders(accessToken: jwt, json: true),
               body: jsonEncode({
                 'kind': kind.name,
                 'id': id,
@@ -258,11 +368,34 @@ class VideoTokenService {
     throw error;
   }
 
+  /// Parses a batch answer `{items: [{id, url, expires_at, watermark}, ...],
+  /// missing: [...]}` into id -> source. Items without an id or url are skipped.
+  static Map<String, PlaybackSource> parseBatchResponse(String body, {required DateTime now}) {
+    final j = jsonDecode(body);
+    if (j is! Map || j['items'] is! List) throw const FormatException('video-token: no items');
+    final out = <String, PlaybackSource>{};
+    for (final item in j['items'] as List) {
+      if (item is! Map) continue;
+      final id = item['id'];
+      if (id is! String || id.isEmpty) continue;
+      try {
+        out[id] = _sourceFrom(item, now: now);
+      } on FormatException {
+        // one bad item never spoils the rest
+      }
+    }
+    return out;
+  }
+
   /// Parses `{url, expires_at, watermark}`. `expires_at` may be unix seconds
   /// or an ISO-8601 string; missing → 4 h (the contract default).
   static PlaybackSource parseResponse(String body, {required DateTime now}) {
     final j = jsonDecode(body);
     if (j is! Map) throw const FormatException('video-token: not an object');
+    return _sourceFrom(j, now: now);
+  }
+
+  static PlaybackSource _sourceFrom(Map<dynamic, dynamic> j, {required DateTime now}) {
     final url = j['url'];
     if (url is! String || url.isEmpty) throw const FormatException('video-token: no url');
     final exp = j['expires_at'];

@@ -44,9 +44,11 @@ secret = "env(APPLE_SECRET)"
 skip_nonce_check = false
 
 # verify_jwt = false everywhere: each function checks the caller itself
-# (user token via Supabase Auth, the service role key, a webhook secret or Google's
-# signature). This also lets browser CORS preflights through and works with the new
-# Supabase API keys.
+# (a user's access token via Supabase Auth /auth/v1/user, a Supabase secret key
+# sb_secret_… in the `apikey` header, a webhook secret, Google's signature or a
+# Hermes kh_ key). Required with the new API keys: publishable / secret keys are
+# not JWTs, and user tokens may be signed with asymmetric signing keys. It also lets
+# browser CORS preflights through.
 
 [functions.video-token]
 verify_jwt = false

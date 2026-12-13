@@ -11,7 +11,7 @@ keeps `.env` files out of Git; do not remove it.
 
 | Secret | Where it comes from | Where it goes |
 |---|---|---|
-| Supabase **service role key** | Supabase › Project Settings › API keys | Supabase function secrets (automatic), packaging server `.env`, the cron (Vault) |
+| Supabase **secret key** (`sb_secret_…`, the "default" one) | Supabase › Project Settings › API Keys › Secret keys | the cron (Vault, step 4) and the packaging server `.env` as `SUPABASE_SECRET_KEY` (step 8). The Edge Functions get it automatically (`SUPABASE_SECRET_KEYS`): never set it as a function secret. Kahani does not use the legacy `service_role` key. |
 | `MEDIA_TOKEN_SECRET` | you generate it (step 3.3) | Cloudflare Worker secret **and** Supabase function secret (same value) |
 | R2 access key id + secret | Cloudflare › R2 › Manage API tokens | Supabase function secrets, packaging server `.env` |
 | `REVENUECAT_WEBHOOK_AUTH` | you generate it (step 7.4) | Supabase function secret **and** RevenueCat webhook settings |
@@ -19,8 +19,8 @@ keeps `.env` files out of Git; do not remove it.
 | Google **Web** client **secret** | Google Cloud › Credentials (step 1b.4) | Supabase › Auth › Providers › Google only |
 | Apple Sign in **key** (`.p8`) | Apple Developer › Keys (step 1c.4) | Supabase function secret `APPLE_PRIVATE_KEY` (account deletion revokes Apple sign-in) and your password manager |
 
-Public values (fine to put in the app and admin panel): Supabase URL, Supabase **anon**
-key, media domain, AdMob ids, RevenueCat **public SDK** keys, Google OAuth **client ids**
+Public values (fine to put in the app and admin panel): Supabase URL, Supabase **publishable**
+key (`sb_publishable_…`; never the legacy `anon` key), media domain, AdMob ids, RevenueCat **public SDK** keys, Google OAuth **client ids**
 (Web, Android, iOS — ids, not secrets).
 
 To generate a long random secret on a Mac: open Terminal and run `openssl rand -base64 48`.
@@ -54,7 +54,8 @@ brew install node supabase/tap/supabase python@3.12 ffmpeg
    - [ ] **Email: ON** (only the admin panel uses e-mail sign-in).
 6. [ ] **Authentication › Rate Limits**: raise **anonymous sign-ins per hour per IP** to about **2,000** (many Indian mobile users share one IP through Jio/Airtel). Raise **token refreshes / sign-ins** (the "Token refreshes" and "Sign-ups and sign-ins" limits) the same way.
 7. [ ] **Authentication › URL Configuration**: Site URL = your admin panel address (step 5), e.g. `https://admin.yourdomain.com`.
-8. [ ] **Project Settings › API**: copy the **Project URL**, the **anon public** key and the **service_role** key (secret!).
+8. [ ] **Project Settings › API Keys**: copy the **Project URL**, the **Publishable key** (`sb_publishable_…`, public: app + admin panel) and the **default Secret key** (`sb_secret_…`, secret!: password manager, then the cron in step 4 and the packaging server in step 8). Kahani uses only these new keys, never the **Legacy API keys** tab (`anon` / `service_role`, retired by Supabase in early 2027). The **JWT Keys** tab needs nothing: new asymmetric signing keys are fine, the functions check viewers through Supabase Auth.
+   After the launch checks pass (step 9.2), you may click **Disable legacy API keys** (Legacy tab; reversible) to prove nothing depends on them.
 
 ---
 
@@ -129,7 +130,7 @@ npx wrangler login
    - `MEDIA_BASE_URL = "https://media.yourdomain.com"`
    - `ADMIN_ORIGIN = "https://admin.yourdomain.com"` (your admin panel address from step 5)
    - un-comment `routes = [{ pattern = "media.yourdomain.com", custom_domain = true }]`.
-     **A custom domain is required**: the edge cache that makes video cheap does not work on `*.workers.dev` (that is why `workers_dev = false`).
+     **No domain yet?** It works on the free `https://kahani-media.<account>.workers.dev` address (`workers_dev = true`). Cloudflare's edge cache is skipped there, so every video segment is read from R2: fine at launch (R2 reads are cheap and egress is free). Add a custom domain later for the edge cache.
 4. [ ] Generate the token secret and give it to the Worker (keep the value, step 3 needs it too):
    ```sh
    openssl rand -base64 48          # copy the output into your password manager
@@ -162,7 +163,7 @@ the story's poster and one button:
 - **Everyone**: the page shows the code, and the app's first screen (Interests) and Home
   (until something is watched) show **"Came from Instagram? Enter the code from the reel"**.
 
-**Pick the share domain**: the domain in the app's `SHARE_BASE_URL` (e.g. `kahani.app`, or a
+**Pick the share domain**: the domain in the app's `SHARE_BASE_URL` (ours: `kahani.tracksync.tech`; e.g. a
 sub-domain like `go.yourdomain.com`). This Worker answers **every** path on it, so your website
 (terms, privacy, delete-account pages) must be served from a **different** host, e.g.
 `www.yourdomain.com`, and `TERMS_URL`, `PRIVACY_URL` and `ACCOUNT_DELETION_URL` must point there.
@@ -242,17 +243,29 @@ open -e supabase/functions/.env                  # fill it in (see below), save
 
 Scheduled episodes and shorts stay hidden from everyone (Premium included, there is no
 early access) and only reach the app when the catalog is rebuilt after `publish_at`. The admin
-panel rebuilds it after every save; this cron rebuilds it every minute for everything
-you schedule ahead (including "NEW EP DAILY" series). A part scheduled for 19:05 is in the
-app by about 19:07 (cron + 60 s CDN cache): post the Instagram reel that points to it a few
-minutes after its `publish_at`, never before. Runs where nothing changed upload nothing.
-(Already set up with `*/15`? Run step 3 again: the same job name replaces the schedule.)
+panel rebuilds it after every save; this cron covers everything you schedule ahead (including
+"NEW EP DAILY" series). It checks **every minute inside the database** (`catalog_publish_due()`,
+free) and calls the `publish-catalog` function only when it has work: a scheduled part went
+live, content changed since the last build (Hermes approvals, SQL edits, an admin tab closed
+before its auto-publish), or the last publish is 6 hours old (refreshes view/like counts).
+That is a handful of function calls a day instead of 43,200 a month. A part scheduled for 19:05
+is still in the app by about 19:07 (cron + 60 s CDN cache): post the Instagram reel that points
+to it a few minutes after its `publish_at`, never before.
+(Already set up with an older version of this job, every minute, `*/15`, or one that sends
+`Authorization: Bearer` with the Vault secret `kahani_service_role_key`? Paste the current `schema.sql`,
+then run **steps 2 and 3** again: step 2 stores your `sb_secret_` key as `kahani_secret_key` (the old
+service_role Bearer is refused once the project has a secret key), and the same job name replaces the
+old job. Then delete the old secret: `delete from vault.secrets where name = 'kahani_service_role_key';`)
 
 1. [ ] Supabase › **Database › Extensions**: enable **pg_cron** and **pg_net**.
-2. [ ] **SQL Editor**, run once (paste your service role key between the quotes):
+2. [ ] **SQL Editor**, run once (paste your **secret key** `sb_secret_…` between the quotes; never the
+   publishable key, and not the legacy service_role key):
    ```sql
-   select vault.create_secret('<SERVICE_ROLE_KEY>', 'kahani_service_role_key');
+   select vault.create_secret('<sb_secret_...>', 'kahani_secret_key');
    ```
+   The cron sends it in the `apikey` header only: `sb_secret_` keys are not JWTs, so Supabase rejects
+   them as `Authorization: Bearer`. (Rotated the key? `select vault.update_secret((select id from
+   vault.secrets where name = 'kahani_secret_key'), '<new key>');`)
 3. [ ] Run (replace `<PROJECT_REF>`):
    ```sql
    select cron.schedule('kahani-publish-catalog', '* * * * *', $cron$
@@ -261,12 +274,37 @@ minutes after its `publish_at`, never before. Runs where nothing changed upload 
        url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/publish-catalog',
        headers := jsonb_build_object(
                     'Content-Type', 'application/json',
-                    'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
-                                                    where name = 'kahani_service_role_key')),
+                    'apikey', (select decrypted_secret from vault.decrypted_secrets
+                               where name = 'kahani_secret_key')),
        body    := '{"trigger":"cron"}'::jsonb)
+     where public.catalog_publish_due();
    $cron$);
    ```
+   (The last line is what saves the calls: `schema.sql` must be pasted first, it adds
+   `catalog_publish_due()`.)
 4. [ ] After 2 minutes: `select status, return_message from cron.job_run_details order by start_time desc limit 3;` shows `succeeded`, and `https://media.yourdomain.com/catalog/v1.json` opens.
+   A `1` in `return_message` (`1 row`) = it called `publish-catalog` that minute; `0` = nothing to do
+   (normal most minutes). Right after a publish, `select public.catalog_publish_due();` returns `false`.
+   `succeeded` only means the request was queued, not that the function accepted the key. Check the
+   answers too: `select status_code, left(content::text, 120) from net._http_response order by created desc limit 3;`
+   must show `200` (a `401` = the Vault secret is missing or not your `sb_secret_` key: redo step 2),
+   and `select trigger, ok, created_at from public.catalog_publish_log order by created_at desc limit 3;`
+   shows a fresh `cron` row with `ok = true`.
+5. [ ] **Daily data cleanup (REQUIRED: the privacy policy promises it).** Make sure you have
+   pasted the current `backend/supabase/schema.sql` (it adds `retention_cleanup()`), then run once:
+   ```sql
+   select cron.schedule('kahani-retention-cleanup', '30 21 * * *', $cron$
+     select public.retention_cleanup()
+   $cron$);
+   ```
+   Every day at 03:00 IST it deletes rewarded-ad confirmations (`admob_ssv_log`) older than
+   30 days, and guest (anonymous) accounts with no sign of use for 12 months, with their
+   data. It never deletes Google/Apple/e-mail/phone accounts, admins, or anyone with Premium
+   or a store subscription still running. (A user's rewarded-ad rows also go at once when
+   they delete their account.) No key or pg_net needed. Try it now: `select public.retention_cleanup();`
+   returns e.g. `{"ssv_log_deleted": 0, "guests_deleted": 0}`. The day after, check:
+   `select status, return_message, start_time from cron.job_run_details where jobid = (select jobid from cron.job where jobname = 'kahani-retention-cleanup') order by start_time desc limit 3;`
+   shows `succeeded`.
 
 ---
 
@@ -274,7 +312,7 @@ minutes after its `publish_at`, never before. Runs where nothing changed upload 
 
 1. [ ] Cloudflare › **Workers & Pages › Create › Pages › Connect to Git**, pick the repository:
    - Root directory `admin`, build command `npm run build`, output directory `dist`
-   - Environment variables (Production): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (the **anon** key, never the service key), `VITE_MEDIA_BASE_URL` = `https://media.yourdomain.com`, `NODE_VERSION` = `20`
+   - Environment variables (Production): `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (the **publishable** key `sb_publishable_…`, never a secret key; Settings shows "Wrong key" if it is one), `VITE_MEDIA_BASE_URL` = `https://media.yourdomain.com`, `NODE_VERSION` = `20`
    - (No Git? `cd admin && cp .env.example .env.local`, fill it in, `npm install && npm run build && npx wrangler pages deploy dist --project-name kahani-admin`.)
 2. [ ] Pages project › **Custom domains** › add `admin.yourdomain.com` (must match `ADMIN_ORIGIN`, `ALLOWED_ORIGINS` and `r2-cors.json`).
 3. [ ] Recommended: **Zero Trust › Access** › protect `admin.yourdomain.com` with an e-mail allow-list.
@@ -320,7 +358,7 @@ minutes after its `publish_at`, never before. Runs where nothing changed upload 
 ## 8. Video packaging server (turns admin uploads into encrypted HLS)
 
 Any always-on Linux machine with ffmpeg (a small VPS with 2 vCPUs / 4 GB, about $10–20/month).
-It holds the service role key and the R2 keys, so do **not** run it on the machine where your Hermes
+It holds the Supabase secret key and the R2 keys, so do **not** run it on the machine where your Hermes
 agents run (or at least use a separate OS user whose files the agent cannot read). Agents only need
 their `kh_…` key (step 8b).
 
@@ -328,7 +366,7 @@ their `kh_…` key (step 8b).
 sudo apt update && sudo apt install -y ffmpeg python3 git
 cd /opt && sudo git clone <your repository> kahani
 cd /opt/kahani/backend/media
-cp .env.example .env && nano .env     # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, R2_* , MEDIA_BASE_URL
+cp .env.example .env && nano .env     # SUPABASE_URL, SUPABASE_SECRET_KEY (sb_secret_…), R2_* , MEDIA_BASE_URL
 set -a; . ./.env; set +a
 python3 package_incoming.py --once    # "no queued job" = working
 ```
@@ -367,7 +405,7 @@ waits in **Review queue** for you. Full guide: `backend/hermes/README.md`.
 4. [ ] Put the key in the Hermes computer's private `~/.hermes/.env` as `KAHANI_AGENT_KEY` and add
    the `config.yaml` entry shown under "Connect Hermes with MCP". Check with `hermes mcp test kahani`.
 5. [ ] Give the agent `docs/VIDEO_BOT_BRIEF.md`. The agent computer needs **only** `KAHANI_API_URL` and
-   `KAHANI_AGENT_KEY`. Never put `SUPABASE_SERVICE_ROLE_KEY` or any `R2_*` key there: those bypass agent
+   `KAHANI_AGENT_KEY`. Never put `SUPABASE_SECRET_KEY` (or the legacy `SUPABASE_SERVICE_ROLE_KEY`) or any `R2_*` key there: those bypass agent
    permissions, review and revocation. `backend/hermes/publish_episode.py` needs them, so it is for
    the owner only.
 6. [ ] Optional: `HERMES_MAX_UPLOAD_MB` (Edge Function secret, default 2048) caps one agent video.
@@ -377,7 +415,7 @@ waits in **Review queue** for you. Full guide: `backend/hermes/README.md`.
 
 ## 9. Build the app with real settings
 
-1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `ANDROID_PACKAGE` and `APP_STORE_URL` (step 2b), `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
+1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`), `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `ANDROID_PACKAGE` and `APP_STORE_URL` (step 2b), `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
    ```json
    "GOOGLE_WEB_CLIENT_ID": "1234567890-abc.apps.googleusercontent.com",
    "PHONE_LOGIN": "false",
@@ -418,7 +456,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    ```
    Upload `app/build/app/outputs/bundle/release/app-release.aab`. Keep `build/debug-info` for crash symbols.
 5. [ ] Store listing, screenshots (`screenshots/`), **Data safety** (ads, purchases, device id, optional account sign-in: name + e-mail address from Google), **Ads: yes**, content rating, target audience (not for children), privacy policy URL.
-   **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.app/delete-account`, that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
+   **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.tracksync.tech/delete-account` (already live), that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
    Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
 6. [ ] **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
 7. [ ] Recommended, App Links (share links open the app directly when it is installed, no page in between):
@@ -460,7 +498,8 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 
 - [ ] Supabase is on **Pro**, region Mumbai; Cloudflare **Workers Paid** is on.
 - [ ] `https://media.yourdomain.com/healthz` → `ok`; `/catalog/v1.json` opens and shows your real episodes (no demo rows: `select count(*) from episodes where source = 'demo'` → 0).
-- [ ] The cron ran in the last 2 minutes (step 4.4). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
+- [ ] The cron ran in the last 2 minutes (step 4.4; `0 rows` most minutes is right). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
+- [ ] The `kahani-retention-cleanup` job exists (step 4.5): `select jobname, schedule from cron.job;` lists it with `30 21 * * *`.
 - [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
 - [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
 - [ ] RevenueCat webhook test event → 200; a sandbox purchase does **not** create an `entitlements` row (expected), a real one does.
@@ -468,7 +507,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 - [ ] R2 bucket **public access: OFF**; opening a video URL without `?t=` gives 403.
 - [ ] Share links: `https://<share domain>/<a real code>` shows the poster; on a phone without the app, the button leads to the store and the first open lands on that part (step 2b.5).
 - [ ] Admin panel Dashboard: nothing important in "pending"; Today's pick set for the next days.
-- [ ] Admin panel › **Analytics** shows today's daily active users after you open a release build (the app sends its numbers about once a minute and when it goes to the background).
+- [ ] Admin panel › **Analytics** shows today's daily active users after you open a release build (the app sends its numbers when it goes to the background, and every 5 minutes while open).
 - [ ] Firebase › Crashlytics lists both apps (step 9b).
 - [ ] Release builds only: no Google **test** ad ids, `--obfuscate` used.
 - [ ] On the day, watch: Supabase › Reports (CPU < 70 %, Edge Function errors), Cloudflare › Workers › Metrics (errors, requests), RevenueCat › Overview, AdMob › Reports. If Supabase CPU stays above 80 %, upgrade compute (Database › Compute size) — it takes a minute.

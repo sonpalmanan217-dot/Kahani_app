@@ -199,11 +199,49 @@ Deno.test("publish-catalog: service key uploads to R2 with cache headers and log
   const log = calls.find((c) => c.path === "/rest/v1/catalog_publish_log")!;
   assertEquals((log.body as { ok: boolean; trigger: string }).ok, true);
   assertEquals((log.body as { trigger: string }).trigger, "hermes");
+  // the cron's catalog_publish_due() compares publish_at with the time the content was read
+  assertEquals((log.body as { built_at: string }).built_at, NOW.toISOString());
   const epQuery = calls.find((c) => c.path === "/rest/v1/episodes")!.query;
   assert(
     epQuery.includes("status=eq.published") && epQuery.includes("publish_at=lte.2026-12-05T12:00:00.000Z"),
     epQuery,
   );
+});
+
+Deno.test("publish-catalog: log still written when the database has no built_at column yet", async () => {
+  const r2Calls: Request[] = [];
+  const { rest, calls } = fakeRest((c) => {
+    if (
+      c.path === "/rest/v1/catalog_publish_log" && c.method === "POST" && c.body && "built_at" in (c.body as object)
+    ) {
+      return Response.json({
+        code: "PGRST204",
+        message: "Could not find the 'built_at' column of 'catalog_publish_log' in the schema cache",
+      }, { status: 400 });
+    }
+    const key = c.path.replace("/rest/v1/", "") as keyof typeof DATA;
+    if (c.method === "GET" && key in DATA) return DATA[key];
+    return [];
+  });
+  const fetchFn = (input: RequestInfo | URL, init?: RequestInit) => {
+    r2Calls.push(new Request(input, init));
+    return Promise.resolve(new Response("", { status: 200 }));
+  };
+  const env = envOf({
+    SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+    R2_ACCOUNT_ID: "acc",
+    R2_ACCESS_KEY_ID: "AK",
+    R2_SECRET_ACCESS_KEY: "SK",
+  });
+  const handler = createPublishHandler({ rest, env, fetchFn: fetchFn as typeof fetch, now: () => NOW });
+  assertEquals((await handler(post(`Bearer ${SERVICE_KEY}`, { trigger: "cron" }))).status, 200);
+  const logs = calls.filter((c) => c.path === "/rest/v1/catalog_publish_log").map((c) =>
+    c.body as Record<string, unknown>
+  );
+  assertEquals(logs.length, 2);
+  assertEquals(logs[0].built_at, NOW.toISOString());
+  assertEquals("built_at" in logs[1], false);
+  assertEquals([logs[1].ok, logs[1].trigger], [true, "cron"]);
 });
 
 Deno.test("publish-catalog: admin JWT ok, viewer refused, dry run, R2 failure logged", async () => {

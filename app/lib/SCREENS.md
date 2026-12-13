@@ -274,7 +274,7 @@ Messages: `s.downloadLimit(AppConfig.freeDownloadLimit)`, `s.downloadFailed`, `s
 `signOut()` (back to a fresh anonymous user; also forgets the Google account). Phone OTP is shown only when `AppConfig.phoneLogin` (`--dart-define=PHONE_LOGIN=true`).
 
 ### ShareService
-`ShareService.linkFor(ep) → Uri` (https://kahani.app/k482), `ShareService.displayLink(uri)` ("kahani.app/k482"),
+`ShareService.linkFor(ep) → Uri?` (`<SHARE_BASE_URL>/k482`; no SHARE_BASE_URL → `AppConfig.storeUri`, caption adds the app code; else null), `ShareService.displayLink(uri)` ("kahani-links.x.workers.dev/k482"),
 `ShareService.captionFor(s, ep)` (cliffhanger + "Watch Part 2 free on Kahani: link"),
 `share(target: ShareTarget.whatsappStatus|instagramStory|whatsappChat|copyLink|system, caption:, link:, episode:, media: ShareMedia.clip|poster|none) → ShareOutcome.shared|copied|dismissed|failed`.
 
@@ -286,12 +286,12 @@ main.dart hands the link to `DeepLinkController.handle`; `links.waitFor(...)` ma
 ### Analytics (`lib/services/analytics.dart`) and CrashReporting (`lib/services/crash_reporting.dart`)
 One-liners anywhere: `Analytics.I.episodeStart(ep)`, `.episodeComplete(ep)`, `.adUnlock()`, `.interstitialShown()`, `.paywallView()`,
 `.premiumPurchase('yearly')`, `.share(target.name)`, `.searchCodeUsed()`, `.fromInstaOpen('link'|'code')`. Queued in SharedPreferences,
-sent to the `track` function every 60 s / on pause / at 50 events; off without a backend and in tests (`Analytics.I` is a no-op until main.dart installs it).
+sent to the `track` function on pause / every 5 min (if anything waits) / at 200 events; off without a backend and in tests (`Analytics.I` is a no-op until main.dart installs it).
 `CrashReporting.init()` (after runApp): Crashlytics only when google-services.json / GoogleService-Info.plist are in the build.
 
 ### VideoPool (`lib/services/video_pool.dart`)
 `await pool.episode(ep, startAt: prefs.positionOf(ep.id))` → initialised controller (uses the offline file if downloaded);
-`pool.short(short)` (looping); `pool.prefetchEpisode(next)` / `prefetchShort` (token only, right away);
+`pool.short(short)` (looping); `pool.prefetchEpisode(next)` / `prefetchShort` (token only, right away); `prefetchShorts(upcoming)` (Shorts feed: ~10 tokens per `video-token` call);
 `pool.preloadEpisode(next)` / `preloadShort(s)` (video, only once the current one plays well); `pool.keepOnly({ids...})`
 (keys: episode id, or `VideoPool.shortKey(short.id)`); `pool.peek(key)`, `pool.whenReady(key)`, `pool.pin(key)` (on screen:
 never evicted), `pool.release(key)`, `pool.pauseAll()`. Max 3 alive (LRU), 2 when `pool.lowMemory`. A release before
@@ -302,7 +302,7 @@ Wrap video in `RepaintBoundary`; screen awake only while playing: `PlaybackWakel
 ### Helpers
 `formatDuration(Duration)` → "1:48" (`lib/state/rules.dart`), `s.compactCount(n)` → "2.1L"/"12K", `s.fileSize(bytes)`,
 `s.timeLeft(duration)`, `s.watchedAgo(at, now)`, `normalizeAppCode(text)`, `isShortsAdSlot(index, every)`,
-`shortsClipIndex(index, every)`, `AppConfig.*` (`lib/config.dart`: `shortsNativeAdEvery`, `freeDownloadLimit`, `supportEmail`, `termsUrl`, `privacyUrl`).
+`shortsClipIndex(index, every)`, `AppConfig.*` (`lib/config.dart`: `shortsNativeAdEvery`, `freeDownloadLimit`, `supportAddress`, `supportMailto()`, `termsUri`, `privacyUri` — null when the dart-define is missing or malformed, and the app then hides that link; `missingLegalConfig`).
 `routeObserver` (routes.dart) + `RouteAware` to pause video when covered.
 
 ## 2. AppNav (`lib/app/routes.dart`)
@@ -338,9 +338,11 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 - `lib/screens/onboarding/interests_screen.dart` — `const InterestsScreen({super.key})`. Design `Interests`.
   First setup step: `s.skip`, `s.stepOf(1,2)`, `s.interestsTitle`, `s.interestsSub`, 3-column grid of `catalog.genres` (art via `KImage(g.art)`, English name `g.titleFor('en')` only; fallback names `s.genreName(id)` if catalog empty), selected = saffron outline + scale .95.
   CTA `s.continueSelected(n)` (disabled until enough picks; show `s.pickMore(n)`). Save `prefs.setInterests(ids)` then `AppNav.afterInterests` (→ Login, step 2 of 2). Skip → `AppNav.finishOnboarding` (straight to Home; sign-in stays in Profile).
+  Footer above the CTA: `LegalNotice()` (`onboarding/legal_notice.dart`: `s.consentPrefix` + `s.terms`/`s.and`/`s.privacyPolicy`/`s.termsSuffix`, links → `AppConfig.termsUri/privacyUri`, plain text when not configured) while `!prefs.legalAccepted`; Continue and Skip call `prefs.acceptLegal()`.
+- `lib/screens/onboarding/legal_notice.dart` — `const LegalNotice({acceptOnLeave = false, padding})`: the first-run "By continuing, you confirm you are 18 or older and agree to our Terms and Privacy Policy." on every first screen (Interests; FromInsta and Series with `acceptOnLeave: true`, because a link on first open skips setup). Hidden once `UserPrefs.legalAccepted` (`legal_accepted_v1`, ISO time; Login's `_leave` records it too). `openLegalPage(context, uri)` opens a page in the in-app browser.
 - `lib/screens/onboarding/login_screen.dart` — `const LoginScreen({super.key, this.onboarding = false})`. Design `Login`.
   Default (`AppConfig.phoneLogin` false): back, `s.later`, `s.stepOf(2,2)` (only when onboarding), `s.loginTitle`, `s.socialLoginSub`, three benefit rows (`s.loginBenefitList/Premium/Private`), then `SignInButton` (`design/widgets/sign_in_buttons.dart`): **Apple first, iPhone only** (`s.continueWithApple`; App Store 4.8), then Google (`s.continueWithGoogle`; `LoginScreen.showGoogle(auth)`: hidden in release builds when not set up, shown in debug so the tap explains), same size, labels wrap to 2 lines at large text; busy = the tapped button dims, all disabled; error note under the buttons; demo note `s.demoSignInNote`; terms footer.
-  `PHONE_LOGIN=true`: `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, the same provider buttons, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → url_launcher `AppConfig.termsUrl/privacyUrl`). Tests can force it with `LoginScreen.debugPhoneLogin`.
+  `PHONE_LOGIN=true`: `s.loginSub`, `s.mobileNumber`, `s.countryCode`, hint `s.phoneHint`, `s.otpNote(auth.codeLength)`, `s.sendCode`, `s.or`, the same provider buttons, `s.termsPrefix/terms/and/privacyPolicy/termsSuffix` (links → `AppConfig.termsUri/privacyUri`; a missing one is plain text). Tests can force it with `LoginScreen.debugPhoneLogin`.
   OTP step: `s.enterCode`, `s.codeSentTo(phone)`, `s.verify`, `s.resendCode`/`s.resendIn(sec)`, `s.changeNumber`, errors `s.invalidPhone`, `s.wrongCode`, `s.somethingWrong`; demo hint.
   Success/Later: onboarding ? `AppNav.finishOnboarding(context)` : `Navigator.pop(context, signedIn)`.
 
@@ -356,7 +358,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 - `lib/screens/search/search_screen.dart` — `const SearchScreen({super.key, this.initialQuery, this.genreId})`. Design `Explore`.
   Back, autofocus field `s.searchFieldHint`, debounce 150 ms, `catalog.search(q)`; code match card `s.appCodeMatch` (+ `KButton(label: s.play)` → `AppNav.openPlayer`); `s.codeHelp`; `s.suggestedSearches` with up to four released series from the current genre or catalog; `s.browseGenres` grid (genre art tiles) → filter by genre (`catalog.byGenre`); results: `s.seriesHeader`, `s.episodes`; empty `s.noResults(q)` / `s.codeNotFound(code)`.
 - `lib/screens/insta/from_insta_screen.dart` — `const FromInstaScreen({super.key, required this.episodeId})`. Design `FromInsta` (pure black).
-  Close (→ pop, or `switchTab(home)` if first route), `s.fromInstagram`, `s.watchedPart1`, `s.titleWithPart(ep.titleFor(l), ep.partLabelFor(l))`, `s.dotJoin([genre.titleFor(l), formatDuration, s.appCode(code)])`, `KButton(label: s.playPart(ep.partLabelFor(l)))` → `AppNav.openPlayer(context, ep.id, replace: true)`, `s.skipSetupNote` (only if the viewer has no history), `s.alsoOnlyOnApp` + `s.fullSeries` → `openSeries`, next episodes `s.partTitle(part, title)` (part = `ep.partLabelFor(l)` or `s.partN(n)`).
+  Close (→ pop, or `switchTab(home)` if first route), `s.fromInstagram`, `s.watchedPart1`, `s.titleWithPart(ep.titleFor(l), ep.partLabelFor(l))`, `s.dotJoin([genre.titleFor(l), formatDuration, s.appCode(code)])`, `KButton(label: s.playPart(ep.partLabelFor(l)))` → `AppNav.openPlayer(context, ep.id, replace: true)`, `s.skipSetupNote` (only if the viewer has no history), `LegalNotice(acceptOnLeave: true)` under Play until `prefs.legalAccepted`, `s.alsoOnlyOnApp` + `s.fullSeries` → `openSeries`, next episodes `s.partTitle(part, title)` (part = `ep.partLabelFor(l)` or `s.partN(n)`).
   Unknown id → `s.episodeNotFound`.
 - `lib/screens/insta/reel_code.dart` — `const ReelCodePrompt()` row (`s.cameFromInstagram` / `s.enterReelCode`) on Interests and on Home while `prefs.history` is empty;
   `openReelCode(context)` → sheet (`s.reelCodeSub`, field `s.reelCodeHint`, `KButton(label: s.openStory)`, errors `s.notACode` / `s.codeNotFound(code)`, one catalog refresh before "not found") → `AppNav.openReelCode` (finishes setup if needed, then FromInsta).
@@ -399,7 +401,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 - `lib/screens/profile/profile_screen.dart` — `const ProfileScreen({super.key})` (tab body). Design `Profile`.
   Avatar initial (saffron circle), name `auth.displayName` (?? e-mail name ?? `s.yourAccount` when signed in, `s.guest` when not), `auth.email ?? auth.maskedPhone ?? s.signedInWith(provider)` or `s.signInToSave` + `s.signIn` (→ `AppNav.openLogin`; hidden when `!LoginScreen.offersSignIn(auth)`); Premium card (near-black, gold crown) `s.goPremium`, `s.goPremiumSub`, `s.tryFree` → `openPremium` (or `s.premiumActive` / `s.youArePremium`; hide if `!premium.available`).
   Streak card: `s.streakTitle(streak.current)` (0 → `s.streakStart`), `s.bestStreak(best)`, 7 dots `s.weekdayInitials` (filled = watched, dashed = today not yet).
-  Settings (no language row — English only): `s.dailyReminder`/`s.reminderNote` `KToggle`, `s.autoplayNext`/`s.autoplayNote` `KToggle`, `s.darkMode`/`s.darkModeNote` (toggle dark/light, long-press or sheet for `s.themeSystem/themeLight/themeDark`), `s.inviteFriends`/`s.inviteNote` (system share `s.inviteMessage(AppConfig.shareBaseUrl)`), `s.helpFeedback` (mailto `AppConfig.supportEmail`), `s.privacySettings` (only if `await ads.privacyOptionsRequired()` → `ads.showPrivacyOptions()`), `s.signOut` and `s.deleteAccount` when signed in (confirm sheet `s.deleteAccountTitle` / `s.deleteAccountBody`, then `auth.deleteAccount()`, toast `s.accountDeleted` / `s.deleteAccountFailed`), `s.version('1.0.0')`.
+  Settings (no language row — English only): `s.dailyReminder`/`s.reminderNote` `KToggle`, `s.autoplayNext`/`s.autoplayNote` `KToggle`, `s.darkMode`/`s.darkModeNote` (toggle dark/light, long-press or sheet for `s.themeSystem/themeLight/themeDark`), `s.inviteFriends`/`s.inviteNote` ("Share Kahani with friends": plain sharing, **no reward** — App Store 2.3.1; system share `s.inviteMessage(AppConfig.inviteUrl)`), `s.helpFeedback` (mailto `AppConfig.supportMailto()`, hidden if no SUPPORT_EMAIL), `s.privacySettings` (only if `await ads.privacyOptionsRequired()` → `ads.showPrivacyOptions()`; Google UMP ad consent), `s.shareUsageData`/`s.shareUsageNote` `KToggle` (`prefs.shareUsageData`, on by default; off = `Analytics.allowed` false and Crashlytics collection off, applied at start-up), `s.termsOfUse`/`s.privacyPolicy` (only when `AppConfig.termsUri`/`privacyUri` are set), `s.signOut` and `s.deleteAccount` when signed in (confirm sheet `s.deleteAccountTitle` / `s.deleteAccountBody`, then `auth.deleteAccount()`, toast `s.accountDeleted` / `s.deleteAccountFailed`), `s.version('1.0.0')`.
 
 ## 4. Suggested split for 6 agents
 1. Onboarding (A) · 2. Home + Search + FromInsta (B) · 3. Series + Player + NextUp + AdBreak (C) ·

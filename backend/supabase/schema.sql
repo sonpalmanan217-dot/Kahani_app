@@ -5,7 +5,7 @@
 -- and never deletes your content. It upgrades a v3 database in place.
 --
 -- Who can do what (row level security):
---   * Anyone (anon key)        : read genres, visible series, published episodes/shorts.
+--   * Anyone (publishable key) : read genres, visible series, published episodes/shorts.
 --   * Signed-in users          : their own profile, list, progress, likes, entitlement.
 --                                (The app signs every device in anonymously, so every
 --                                viewer is a "signed-in user" with a user id.)
@@ -269,6 +269,10 @@ create table if not exists public.ad_unlocks (
 );
 
 -- AdMob SSV replay protection (transaction ids already seen).
+-- Kept 30 days (retention_cleanup(), daily cron) and deleted with the account
+-- (on_auth_user_deleted trigger). No foreign key: see on_auth_user_deleted.
+-- admob-ssv ignores callbacks older than ADMOB_SSV_MAX_AGE_SEC (at most 7 days),
+-- so 30 days of transaction ids still block every replay it would accept.
 create table if not exists public.admob_ssv_log (
   transaction_id  text primary key,
   user_id         uuid,
@@ -276,6 +280,8 @@ create table if not exists public.admob_ssv_log (
   ad_unit         text,
   created_at      timestamptz not null default now()
 );
+create index if not exists admob_ssv_log_created_idx on public.admob_ssv_log (created_at);
+create index if not exists admob_ssv_log_user_idx on public.admob_ssv_log (user_id);
 
 -- ---------------------------------------------------------------- rate limits
 -- Fixed-window counters used by RPCs and Edge Functions:
@@ -304,6 +310,25 @@ begin
   if random() < 0.001 then
     delete from public.rate_limits where window_start < now() - interval '2 days';
   end if;
+  return v_hits <= p_max;
+end $$;
+
+-- Same, counting p_hits at once (video-token's Shorts batch: one call, up to 10 tokens,
+-- counts as 10 against SHORT_TOKEN_PER_HOUR).
+create or replace function public.hit_rate_limit_n(p_user uuid, p_bucket text, p_window_seconds int, p_max int,
+                                                   p_hits int)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare
+  v_start timestamptz := to_timestamp(floor(extract(epoch from now()) / p_window_seconds) * p_window_seconds);
+  v_hits  int;
+begin
+  if p_hits is null or p_hits not between 1 and 100 then
+    raise exception 'hits must be 1-100' using errcode = '22023';
+  end if;
+  insert into public.rate_limits (user_id, bucket, window_start, hits)
+  values (p_user, p_bucket, v_start, p_hits)
+  on conflict (user_id, bucket, window_start) do update set hits = public.rate_limits.hits + excluded.hits
+  returning hits into v_hits;
   return v_hits <= p_max;
 end $$;
 
@@ -459,6 +484,10 @@ create table if not exists public.catalog_publish_log (
   error         text
 );
 create index if not exists catalog_publish_log_created_idx on public.catalog_publish_log (created_at desc);
+-- The moment publish-catalog read the content ("released up to" time of that catalog).
+-- Null on rows from before this column / an older function: catalog_publish_due()
+-- then uses created_at minus a minute.
+alter table public.catalog_publish_log add column if not exists built_at timestamptz;
 
 -- "Is the public catalog stale?" for the admin dashboard.
 create or replace view public.catalog_status with (security_invoker = true) as
@@ -468,6 +497,49 @@ select
            (select max(updated_at) from public.series),
            (select max(updated_at) from public.episodes),
            (select max(updated_at) from public.shorts)) as content_changed_at;
+
+-- "Should the every-minute cron call publish-catalog now?" (end of this file; the
+-- cron runs this in SQL, so idle minutes cost no Edge Function call). True when:
+--   * no successful publish yet, or the last one is older than p_refresh (keeps
+--     views/likes fresh, like CATALOG_COUNTS_REFRESH_MIN, and is a safety net);
+--   * a published episode or short with a video, in a visible series, has gone
+--     live since the last catalog was built (publish_at in (built_at, now()]);
+--   * content was edited since then and at least p_grace ago (Hermes approvals and
+--     edits, SQL fixes, an admin tab closed before its 15 s auto-publish; the grace
+--     lets the admin panel's own publish land first, so a save costs one call).
+-- Service role / cron (postgres) only.
+create or replace function public.catalog_publish_due(p_refresh interval default interval '6 hours',
+                                                      p_grace interval default interval '1 minute')
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_now   timestamptz := now();
+  v_grace interval := coalesce(p_grace, interval '1 minute');
+  v_last  timestamptz;
+begin
+  select max(coalesce(l.built_at, l.created_at - interval '1 minute')) into v_last
+    from public.catalog_publish_log l where l.ok;
+  if v_last is null or v_last <= v_now - coalesce(p_refresh, interval '6 hours') then
+    return true;
+  end if;
+
+  if exists (select 1 from public.episodes e join public.series s on s.id = e.series_id
+              where e.status = 'published' and e.publish_at > v_last and e.publish_at <= v_now
+                and s.hidden is not true
+                and (coalesce(e.media_path, '') <> '' or coalesce(e.video_url, '') <> ''))
+     or exists (select 1 from public.shorts h join public.series s on s.id = h.series_id
+              where h.status = 'published' and h.publish_at > v_last and h.publish_at <= v_now
+                and s.hidden is not true
+                and (coalesce(h.media_path, '') <> '' or coalesce(h.video_url, '') <> '')) then
+    return true;
+  end if;
+
+  return exists (select 1 from public.genres   where updated_at > v_last and updated_at <= v_now - v_grace)
+      or exists (select 1 from public.series   where updated_at > v_last and updated_at <= v_now - v_grace)
+      or exists (select 1 from public.episodes where updated_at > v_last and updated_at <= v_now - v_grace)
+      or exists (select 1 from public.shorts   where updated_at > v_last and updated_at <= v_now - v_grace);
+end $$;
+revoke execute on function public.catalog_publish_due(interval, interval) from public, anon, authenticated;
+grant execute on function public.catalog_publish_due(interval, interval) to service_role;
 
 -- ================================================================ admin RPCs
 -- Owner: add an existing user (by e-mail) as admin. They must have signed in once
@@ -532,6 +604,7 @@ end $$;
 -- ================================================================ privileges
 -- Functions are executable by PUBLIC by default: lock the internal ones down.
 revoke execute on function public.hit_rate_limit(uuid, text, int, int) from public, anon, authenticated;
+revoke execute on function public.hit_rate_limit_n(uuid, text, int, int, int) from public, anon, authenticated;
 revoke execute on function public.claim_media_job(text) from public, anon, authenticated;
 revoke execute on function public.bump_view(text, text) from public, anon;
 revoke execute on function public.toggle_like(text, text) from public, anon;
@@ -539,6 +612,7 @@ revoke execute on function public.admin_add(text, text) from public, anon;
 revoke execute on function public.admin_find_users(text) from public, anon;
 revoke execute on function public.admin_set_premium(uuid, timestamptz) from public, anon;
 grant execute on function public.hit_rate_limit(uuid, text, int, int) to service_role;
+grant execute on function public.hit_rate_limit_n(uuid, text, int, int, int) to service_role;
 grant execute on function public.claim_media_job(text) to service_role;
 grant execute on function public.bump_view(text, text), public.toggle_like(text, text),
   public.admin_add(text, text), public.admin_find_users(text),
@@ -1084,6 +1158,104 @@ end $$;
 revoke execute on function public.hermes_add_editor(uuid) from public, anon, authenticated;
 grant execute on function public.hermes_add_editor(uuid) to service_role;
 
+-- ================================================================ data retention
+-- Promised in the privacy policy (docs/legal): rewarded-ad confirmations are kept
+-- 30 days and go with the account; guest (anonymous) accounts unused for 12 months
+-- are deleted with their data. Run daily by the 'kahani-retention-cleanup' cron
+-- (end of this file; docs/LAUNCH_CHECKLIST.md, step 4.5).
+
+-- Rows that store a user id without a foreign key to auth.users go with the user,
+-- whichever way the user is deleted (delete-account, guest cleanup, dashboard).
+create or replace function public.handle_auth_user_deleted() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.admob_ssv_log where user_id = old.id;
+  delete from public.rate_limits where user_id = old.id;
+  return old;
+end $$;
+revoke execute on function public.handle_auth_user_deleted() from public, anon, authenticated;
+
+drop trigger if exists on_auth_user_deleted on auth.users;
+create trigger on_auth_user_deleted after delete on auth.users
+  for each row execute function public.handle_auth_user_deleted();
+
+-- Deletes guest (anonymous) accounts with no sign of use since now() - p_inactive,
+-- oldest first, at most p_limit per call; returns how many. Their app data goes
+-- with them (ON DELETE CASCADE + on_auth_user_deleted). A guest counts as used
+-- when ANY of these is recent: sign-in, account update, a session refresh (the app
+-- refreshes its token while open, with no new sign-in), analytics, My List,
+-- progress, likes, ad unlocks, rate-limit hits. Never deleted: accounts that are
+-- not anonymous or have an e-mail/phone or a linked sign-in identity, admins, and anyone with Premium or a
+-- store subscription still running (or an entitlement changed in the period).
+create or replace function public.purge_inactive_guests(p_inactive interval default interval '12 months',
+                                                        p_limit int default 5000)
+returns int language plpgsql security definer set search_path = '' as $$
+declare
+  v_cutoff timestamptz;
+  n int;
+begin
+  if p_inactive is null or p_inactive < interval '180 days' then
+    raise exception 'inactivity period must be at least 180 days' using errcode = '22023';
+  end if;
+  if p_limit is null or p_limit not between 1 and 50000 then
+    raise exception 'limit must be 1-50000' using errcode = '22023';
+  end if;
+  v_cutoff := now() - p_inactive;
+
+  with doomed as (
+    select u.id from auth.users u
+     where u.is_anonymous is true
+       and nullif(trim(u.email), '') is null
+       and nullif(trim(u.phone::text), '') is null
+       -- A linked Google / Apple / phone identity means a real account, whatever the flag says.
+       and not exists (select 1 from auth.identities i where i.user_id = u.id and i.provider <> 'anonymous')
+       and u.created_at < v_cutoff
+       and coalesce(greatest(u.last_sign_in_at, u.updated_at), u.created_at) < v_cutoff
+       and not exists (select 1 from auth.sessions s where s.user_id = u.id
+                         -- refreshed_at: timestamp without time zone, in UTC; read via jsonb
+                         -- so an older Auth schema without the column still works.
+                         and greatest(s.created_at, s.updated_at,
+                                      (to_jsonb(s) ->> 'refreshed_at')::timestamp at time zone 'UTC') >= v_cutoff)
+       and not exists (select 1 from auth.refresh_tokens r where r.user_id = u.id::text
+                         and greatest(r.created_at, r.updated_at) >= v_cutoff)
+       and not exists (select 1 from public.admins a where a.user_id = u.id)
+       and not exists (select 1 from public.entitlements e where e.user_id = u.id
+                         and (e.premium_until > now() or e.store_until > now() or e.updated_at >= v_cutoff))
+       and not exists (select 1 from public.analytics_users a where a.user_id = u.id
+                         and a.last_day >= (v_cutoff at time zone 'Asia/Kolkata')::date)
+       and not exists (select 1 from public.user_progress p where p.user_id = u.id and p.updated_at >= v_cutoff)
+       and not exists (select 1 from public.user_list l where l.user_id = u.id and l.created_at >= v_cutoff)
+       and not exists (select 1 from public.user_likes k where k.user_id = u.id and k.created_at >= v_cutoff)
+       and not exists (select 1 from public.ad_unlocks d where d.user_id = u.id and d.created_at >= v_cutoff)
+       and not exists (select 1 from public.admob_ssv_log g where g.user_id = u.id and g.created_at >= v_cutoff)
+       and not exists (select 1 from public.rate_limits r where r.user_id = u.id and r.window_start >= v_cutoff)
+     order by u.created_at
+     limit p_limit
+     for update of u skip locked
+  )
+  delete from auth.users u using doomed d
+   where u.id = d.id and u.is_anonymous is true;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke execute on function public.purge_inactive_guests(interval, int) from public, anon, authenticated;
+grant execute on function public.purge_inactive_guests(interval, int) to service_role;
+
+-- The daily job: prune rewarded-ad confirmations older than 30 days, then delete
+-- inactive guests. An error fails the cron run (visible in cron.job_run_details)
+-- and the next day's run does it all again.
+create or replace function public.retention_cleanup()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_ssv int;
+begin
+  delete from public.admob_ssv_log where created_at < now() - interval '30 days';
+  get diagnostics v_ssv = row_count;
+  return jsonb_build_object('ssv_log_deleted', v_ssv,
+                            'guests_deleted', public.purge_inactive_guests(interval '12 months', 5000));
+end $$;
+revoke execute on function public.retention_cleanup() from public, anon, authenticated;
+grant execute on function public.retention_cleanup() to service_role;
+
 
 -- ================================================================ starter genres
 insert into public.genres (id, title, title_en, sort_order) values
@@ -1098,19 +1270,29 @@ insert into public.genres (id, title, title_en, sort_order) values
   ('devotional', 'भक्ति',          'Devotional', 9)
 on conflict (id) do nothing;
 
--- ================================================================ REQUIRED at launch: re-publish the catalog every minute
+-- ================================================================ REQUIRED at launch: catalog refresh check every minute
 -- The public catalog only lists episodes and shorts already released when it was
--- built (no early window). Scheduled content therefore
--- reaches the app only when the catalog is rebuilt. The admin panel re-publishes
--- after every save, and this cron covers everything scheduled ahead of time.
--- Every minute, so a part scheduled for 19:05 is in the app by about 19:07 (cron +
--- 60 s CDN cache). Idle runs are cheap: no upload while nothing changed. Each run
+-- built (no early window). Scheduled content therefore reaches the app only when
+-- the catalog is rebuilt. The admin panel re-publishes after every save; this cron
+-- covers everything scheduled ahead of time. It checks every minute IN SQL
+-- (public.catalog_publish_due(), above) and calls the publish-catalog Edge Function
+-- only when something went live, content changed since the last build, or the last
+-- publish is 6 h old (fresh views/likes). Idle minutes cost no function call
+-- (the old version called it every minute: 43,200 calls a month). A part scheduled
+-- for 19:05 is still in the app by about 19:07 (cron + 60 s CDN cache). Each run
 -- also trims publish-log rows older than 30 days.
 -- Step-by-step (docs/LAUNCH_CHECKLIST.md, step 4):
 --   1. Database > Extensions: enable pg_cron and pg_net.
---   2. Store the service role key in Vault ONCE (SQL editor; replace the value):
---        select vault.create_secret('<SERVICE_ROLE_KEY>', 'kahani_service_role_key');
---   3. Run (replace <PROJECT_REF>):
+--   2. Store a Supabase SECRET key in Vault ONCE (SQL editor; replace the value). Use
+--      Project Settings > API Keys > Secret keys > "default" (sb_secret_...), never the
+--      publishable key and not the legacy service_role key (retired in 2027):
+--        select vault.create_secret('<sb_secret_...>', 'kahani_secret_key');
+--      It goes in the `apikey` header only: sb_secret_ keys are not JWTs, so Supabase
+--      rejects them as `Authorization: Bearer`. (Rotating it later:
+--        select vault.update_secret((select id from vault.secrets where name = 'kahani_secret_key'), '<new key>');)
+--   3. Run (replace <PROJECT_REF>; the same job name replaces an older job. An older job that sent
+--      'Authorization: Bearer' with the Vault secret 'kahani_service_role_key' gets 401 once the
+--      project has a secret key: do step 2 first, then delete that old secret):
 --
 -- select cron.schedule('kahani-publish-catalog', '* * * * *', $cron$
 --   delete from public.catalog_publish_log where created_at < now() - interval '30 days';
@@ -1118,9 +1300,26 @@ on conflict (id) do nothing;
 --     url     := 'https://<PROJECT_REF>.supabase.co/functions/v1/publish-catalog',
 --     headers := jsonb_build_object(
 --                  'Content-Type', 'application/json',
---                  'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
---                                                  where name = 'kahani_service_role_key')),
+--                  'apikey', (select decrypted_secret from vault.decrypted_secrets
+--                             where name = 'kahani_secret_key')),
 --     body    := '{"trigger":"cron"}'::jsonb)
+--   where public.catalog_publish_due();
 -- $cron$);
 --
--- Check it runs: select * from cron.job_run_details order by start_time desc limit 5;
+-- Check it runs: select status, return_message from cron.job_run_details order by start_time desc limit 5;
+-- (return_message "1 row" = publish-catalog was called that minute, "0 rows" = nothing to do.)
+-- Would it publish right now? select public.catalog_publish_due();
+
+-- ================================================================ REQUIRED at launch: daily retention cleanup
+-- Runs public.retention_cleanup() (see "data retention" above) every day at 03:00 IST
+-- (21:30 UTC): rewarded-ad confirmations older than 30 days, and guest accounts
+-- unused for 12 months with their data. Needs pg_cron only (no pg_net, no key).
+-- Step-by-step: docs/LAUNCH_CHECKLIST.md, step 4.5. Run once (the same name replaces it):
+--
+-- select cron.schedule('kahani-retention-cleanup', '30 21 * * *', $cron$
+--   select public.retention_cleanup()
+-- $cron$);
+--
+-- Check it runs (the day after): select status, return_message from cron.job_run_details
+--   where jobid = (select jobid from cron.job where jobname = 'kahani-retention-cleanup')
+--   order by start_time desc limit 3;

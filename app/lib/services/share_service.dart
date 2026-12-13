@@ -30,28 +30,47 @@ class ShareService {
 
   final http.Client _client;
 
-  /// Public link for an episode: `https://kahani.app/k482` (app code) or
-  /// `https://kahani.app/e/<id>`. Opens the app on that exact episode
-  /// (or the store, then the episode after install).
-  static Uri linkFor(Episode e) {
-    final base = AppConfig.shareBaseUrl.replaceAll(RegExp(r'/+$'), '');
-    return Uri.parse(e.hasCode ? '$base/${e.appCode.toLowerCase()}' : '$base/e/${Uri.encodeComponent(e.id)}');
+  /// Public link for an episode: `<SHARE_BASE_URL>/k482` (app code) or
+  /// `<SHARE_BASE_URL>/e/<id>`. Opens the app on that exact episode (or the
+  /// store, then the episode after install). Null when this build has no
+  /// share-link base ([AppConfig.hasShareLinks]).
+  static Uri? episodeLink(Episode e) {
+    final base = AppConfig.shareBaseUri;
+    if (base == null) return null;
+    final b = base.toString();
+    return Uri.parse(e.hasCode ? '$b/${e.appCode.toLowerCase()}' : '$b/e/${Uri.encodeComponent(e.id)}');
   }
 
-  /// Link without the scheme, for display: "kahani.app/k482".
-  static String displayLink(Uri link) => link.toString().replaceFirst(RegExp(r'^https?://'), '');
+  /// The link to share for [e]: its [episodeLink], else this platform's
+  /// store page ([AppConfig.storeUri]; the caption then carries the app
+  /// code), else null (share the caption alone, never a dead link).
+  static Uri? linkFor(Episode e) => episodeLink(e) ?? AppConfig.storeUri;
 
-  /// Ready caption: the episode's cliffhanger (or title) + "Watch Part 2 free on Kahani: <link>".
+  /// Link without the scheme, for display: "kahani-links.x.workers.dev/k482".
+  static String displayLink(Uri? link) => link?.toString().replaceFirst(RegExp(r'^https?://'), '') ?? '';
+
+  /// Ready caption: the episode's cliffhanger (or title) + "Watch Part 2 free
+  /// on Kahani: `<link>`". Without a share link: "`<store link>` · App code K482"
+  /// (the code opens the episode from search / "Came from Instagram?").
   static String captionFor(S s, Episode e, {String? lang}) {
     final l = lang ?? s.lang;
     final hook = e.cliffhangerFor(l).isNotEmpty ? e.cliffhangerFor(l) : e.titleFor(l);
-    return s.shareCaption(hook, displayLink(linkFor(e)), part: e.partLabelFor(l));
+    final part = e.partLabelFor(l);
+    final episode = episodeLink(e);
+    if (episode != null) return s.shareCaption(hook, displayLink(episode), part: part);
+    final tail = [
+      if (AppConfig.storeUri != null) displayLink(AppConfig.storeUri),
+      if (e.hasCode) s.appCode(e.appCode),
+    ].join(' · ');
+    final caption = s.shareCaption(hook, tail, part: part);
+    // Nothing to point at: end the sentence instead of a dangling ":".
+    return tail.isEmpty ? caption.replaceFirst(RegExp(r':\s*$'), '.') : caption;
   }
 
   Future<ShareOutcome> share({
     required ShareTarget target,
     required String caption,
-    required Uri link,
+    required Uri? link,
     required Episode episode,
     ShareMedia media = ShareMedia.poster,
     String? subject,
@@ -60,7 +79,10 @@ class ShareService {
     try {
       switch (target) {
         case ShareTarget.copyLink:
-          await Clipboard.setData(ClipboardData(text: link.toString()));
+          // No share link in this build: copy the caption instead (store
+          // link + app code), so the code is not lost.
+          final copy = link != null && AppConfig.hasShareLinks ? link.toString() : caption;
+          await Clipboard.setData(ClipboardData(text: copy));
           return ShareOutcome.copied;
         case ShareTarget.whatsappChat:
           final text = Uri.encodeComponent(caption);

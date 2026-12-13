@@ -93,6 +93,32 @@ const ROWS: Record<string, MediaRow> = {
     video_url: "",
     series_hidden: true,
   },
+  // Shorts for the batch request.
+  sh2: { id: "sh2", status: "published", publish_at: ago(2), media_path: "s/sh2/v1/master.m3u8", video_url: "" },
+  shLegacy: { id: "shLegacy", status: "published", publish_at: ago(3), media_path: null, video_url: "https://x/s.mp4" },
+  shPending: {
+    id: "shPending",
+    status: "pending_review",
+    publish_at: ago(1),
+    media_path: "s/shPending/v1/master.m3u8",
+    video_url: "",
+  },
+  shSoon: {
+    id: "shSoon",
+    status: "published",
+    publish_at: ago(-1),
+    media_path: "s/shSoon/v1/master.m3u8",
+    video_url: "",
+  },
+  shHidden: {
+    id: "shHidden",
+    status: "published",
+    publish_at: ago(1),
+    media_path: "s/shHidden/v1/master.m3u8",
+    video_url: "",
+    series_hidden: true,
+  },
+  shNoVideo: { id: "shNoVideo", status: "published", publish_at: ago(1), media_path: null, video_url: "" },
   soon: {
     id: "soon",
     status: "published",
@@ -175,13 +201,21 @@ function fakeDb(
 ) {
   const unlocks: string[] = [];
   const hits: Record<string, number> = {};
+  const queries: { single: number; batch: string[][] } = { single: 0, batch: [] };
   const db: VideoTokenDb = {
     getUser: (jwt) =>
       o.authDown
         ? Promise.reject(new AuthUnavailableError(503))
         : Promise.resolve(jwt === "good" ? { id: "u-1", created_at: o.createdAt ?? ago(24) } : null),
     isAdmin: () => Promise.resolve(o.admin ?? false),
-    getRow: (_k, id) => Promise.resolve(ROWS[id] ?? null),
+    getRow: (_k, id) => {
+      queries.single++;
+      return Promise.resolve(ROWS[id] ?? null);
+    },
+    getRows: (_k, ids) => {
+      queries.batch.push(ids);
+      return Promise.resolve(ids.flatMap((id) => ROWS[id] ? [ROWS[id]] : []));
+    },
     premiumUntil: () => Promise.resolve(o.premiumUntil ?? null),
     hasAdUnlock: (_u, e) => Promise.resolve((o.unlocked ?? false) || unlocks.includes(e)),
     addAdUnlocks: (_u, e, _s, count, now) => {
@@ -190,12 +224,12 @@ function fakeDb(
       for (const id of ids) if (!unlocks.includes(id)) unlocks.push(id);
       return Promise.resolve(ids);
     },
-    rateLimit: (_u, bucket, _w, max) => {
-      hits[bucket] = (hits[bucket] ?? 0) + 1;
+    rateLimit: (_u, bucket, _w, max, weight = 1) => {
+      hits[bucket] = (hits[bucket] ?? 0) + weight;
       return Promise.resolve(hits[bucket] <= Math.min(max, o.limit ?? max));
     },
   };
-  return { db, unlocks, hits };
+  return { db, unlocks, hits, queries };
 }
 
 function call(db: VideoTokenDb, body: unknown, auth = "Bearer good", env = ENV) {
@@ -584,4 +618,167 @@ Deno.test("video-token: once limited, repeats cost no database query until the h
   clock = new Date(NOW.getTime() + 3600_000);
   await req();
   assert(calls.slice(n).includes("rateLimit"));
+});
+
+// ---------------------------------------------------------------- Shorts batch
+
+Deno.test("video-token batch: one call signs every playable short, same scope rules as one by one", async () => {
+  const f = fakeDb();
+  const ids = ["sh", "sh2", "shLegacy", "shPending", "shSoon", "shHidden", "shNoVideo", "nope"];
+  const res = await call(f.db, { kind: "short", ids });
+  assertEquals(res.status, 200);
+  const j = await res.json();
+  assertEquals(j.kind, "short");
+  assertEquals(j.items.map((i: { id: string }) => i.id), ["sh", "sh2", "shLegacy"]);
+  assertEquals(j.missing, ["shPending", "shSoon", "shHidden", "shNoVideo", "nope"]);
+  assertEquals(f.queries, { single: 0, batch: [ids] }, "one query for all rows");
+  for (const id of ["sh", "sh2"]) {
+    const item = j.items.find((i: { id: string }) => i.id === id);
+    assertEquals([item.kind, item.protected, item.watermark, item.offline], ["short", true, false, false]);
+    assertEquals(item.expires_in, 4 * 3600);
+    assertEquals(item.expires_at, new Date((NOW_S + 4 * 3600) * 1000).toISOString());
+    const url = new URL(item.url);
+    assertEquals(url.origin + url.pathname, `https://media.kahani.app/s/${id}/v1/master.m3u8`);
+    const p = await verifyToken(SECRET, url.searchParams.get("t")!, `/s/${id}/v1/480p/seg_00001.ts`, NOW_S + 60);
+    assertEquals([p?.u, p?.w, p?.o], ["u-1", 0, undefined]);
+    // a token is good for its own short only
+    const other = id === "sh" ? "sh2" : "sh";
+    assertEquals(await verifyToken(SECRET, url.searchParams.get("t")!, `/s/${other}/v1/master.m3u8`, NOW_S + 60), null);
+  }
+  const legacy = j.items.find((i: { id: string }) => i.id === "shLegacy");
+  assertEquals([legacy.url, legacy.protected, legacy.expires_at], ["https://x/s.mp4", false, null]);
+});
+
+Deno.test("video-token batch: the same answer as the single-id request for each short", async () => {
+  const batch = await (await call(fakeDb().db, { kind: "short", ids: ["sh", "sh2"] })).json();
+  for (const item of batch.items) {
+    const single = await (await call(fakeDb().db, { kind: "short", id: item.id })).json();
+    assertEquals(single, item);
+  }
+  // the single-id request (older apps) still works and is not a batch
+  const f = fakeDb();
+  const one = await call(f.db, { kind: "short", id: "sh" });
+  assertEquals(one.status, 200);
+  assertEquals("items" in await one.json(), false);
+  assertEquals(f.queries.batch.length, 0);
+});
+
+Deno.test("video-token batch: admins get pending / scheduled / hidden shorts too (preview)", async () => {
+  const j = await (await call(fakeDb({ admin: true }).db, {
+    kind: "short",
+    ids: ["shPending", "shSoon", "shHidden", "nope"],
+  })).json();
+  assertEquals(j.items.map((i: { id: string }) => i.id), ["shPending", "shSoon", "shHidden"]);
+  assertEquals(j.missing, ["nope"]);
+});
+
+Deno.test("video-token batch: counts every id against the Shorts hourly limit", async () => {
+  const f = fakeDb();
+  const ten = ["sh", "sh2", "shLegacy", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+  assertEquals((await call(f.db, { kind: "short", ids: ten })).status, 200);
+  assertEquals(f.hits.video_token_short, 10);
+  assertEquals((await call(f.db, { kind: "short", id: "sh" })).status, 200);
+  assertEquals(f.hits.video_token_short, 11, "singles and batches share the bucket");
+  assertEquals(f.hits.video_token ?? 0, 0, "episodes keep their own budget");
+  // duplicates are signed and counted once
+  await call(f.db, { kind: "short", ids: ["sh", "sh", "sh2"] });
+  assertEquals(f.hits.video_token_short, 13);
+
+  const tight = fakeDb({ limit: 15 });
+  const env = envOf({ ...ENV_VARS, SHORT_TOKEN_PER_HOUR: "15" });
+  const h = createVideoTokenHandler({ db: tight.db, env, now: () => NOW });
+  const post = (body: unknown) =>
+    h(
+      new Request("https://fn/video-token", {
+        method: "POST",
+        headers: { authorization: "Bearer good" },
+        body: JSON.stringify(body),
+      }),
+    );
+  assertEquals((await post({ kind: "short", ids: ten })).status, 200);
+  const limited = await post({ kind: "short", ids: ten });
+  assertEquals(limited.status, 429, "10 + 10 > 15");
+  assert(Number(limited.headers.get("retry-after")) > 0);
+  assertEquals(tight.queries.batch.length, 2, "rows were read in parallel, then dropped");
+  // the instance remembers: a repeat costs no database work at all
+  const before = tight.hits.video_token_short;
+  assertEquals((await post({ kind: "short", ids: ["sh"] })).status, 429);
+  assertEquals((await post({ kind: "short", id: "sh" })).status, 429);
+  assertEquals(tight.hits.video_token_short, before);
+});
+
+Deno.test("video-token batch: payload limits and what may not be batched", async () => {
+  const f = fakeDb();
+  const eleven = Array.from({ length: 11 }, (_, i) => `s${i}`);
+  const bad = async (body: unknown, detail: RegExp) => {
+    const res = await call(f.db, body);
+    assertEquals(res.status, 400, JSON.stringify(body).slice(0, 80));
+    assert(detail.test((await res.json()).detail), "detail");
+  };
+  await bad({ kind: "short", ids: eleven }, /1-10/);
+  await bad({ kind: "short", ids: [] }, /1-10/);
+  await bad({ kind: "short", ids: "sh" }, /1-10/);
+  await bad({ kind: "short", ids: ["sh", "../x"] }, /1-10/);
+  await bad({ kind: "short", ids: ["sh", 7] }, /1-10/);
+  await bad({ kind: "short", ids: ["x".repeat(121)] }, /1-10/);
+  await bad({ kind: "episode", ids: ["free"] }, /shorts/);
+  await bad({ ids: ["sh"] }, /shorts/);
+  await bad({ kind: "short", ids: ["sh"], offline: true }, /shorts/);
+  assertEquals(f.queries.batch.length, 0);
+  assertEquals(f.hits.video_token_short ?? 0, 0, "refused requests cost no rate-limit hits");
+
+  // body cap: 413 before parsing
+  const big = await call(f.db, { kind: "short", ids: ["sh"], pad: "x".repeat(9000) });
+  assertEquals(big.status, 413);
+  assertEquals((await call(f.db, null)).status, 400);
+  assertEquals((await call(f.db, [1, 2])).status, 400);
+  // ten ids of the longest allowed length still fit comfortably
+  const longest = Array.from({ length: 10 }, (_, i) => `${i}`.padEnd(120, "x"));
+  assertEquals((await call(f.db, { kind: "short", ids: longest })).status, 200);
+});
+
+Deno.test("video-token batch: unauthorized, auth down, misconfigured", async () => {
+  assertEquals((await call(fakeDb().db, { kind: "short", ids: ["sh"] }, "")).status, 401);
+  assertEquals((await call(fakeDb().db, { kind: "short", ids: ["sh"] }, "Bearer bad")).status, 401);
+  assertEquals((await call(fakeDb({ authDown: true }).db, { kind: "short", ids: ["sh"] })).status, 503);
+  const res = await call(fakeDb().db, { kind: "short", ids: ["sh"] }, "Bearer good", envOf({}));
+  assertEquals(res.status, 500);
+  assertEquals((await res.json()).error, "server_misconfigured");
+  // only legacy rows: no secret needed
+  assertEquals((await call(fakeDb().db, { kind: "short", ids: ["shLegacy"] }, "Bearer good", envOf({}))).status, 200);
+});
+
+Deno.test("video-token batch db: one PostgREST query and a weighted rate limit", async () => {
+  let fnMissing = false;
+  const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/shorts") return [{ ...ROWS.sh, series: { hidden: false } }, { ...ROWS.sh2, series: null }];
+    if (c.path === "/rest/v1/rpc/hit_rate_limit_n" && fnMissing) {
+      return Response.json({ code: "PGRST202", message: "Could not find the function" }, { status: 404 });
+    }
+    if (c.path.startsWith("/rest/v1/rpc/")) return true as unknown as [];
+    return [];
+  });
+  const db = supabaseVideoTokenDb(rest);
+  const rows = await db.getRows("short", ["sh", "sh2"]);
+  assertEquals(rows.map((r) => [r.id, r.series_hidden]), [["sh", false], ["sh2", false]]);
+  const q = calls.find((c) => c.path === "/rest/v1/shorts")!.query;
+  assert(q.includes("id=in.(sh,sh2)") && q.includes("series(hidden)"), q);
+  assertEquals(await db.getRows("short", []), []);
+
+  assertEquals(await db.rateLimit("u-1", "video_token_short", 3600, 1500, 10), true);
+  const n = calls.find((c) => c.path === "/rest/v1/rpc/hit_rate_limit_n")!;
+  assertEquals(n.body, {
+    p_user: "u-1",
+    p_bucket: "video_token_short",
+    p_window_seconds: 3600,
+    p_max: 1500,
+    p_hits: 10,
+  });
+  await db.rateLimit("u-1", "video_token", 3600, 300);
+  assertEquals(calls.at(-1)!.path, "/rest/v1/rpc/hit_rate_limit", "weight 1 uses the old function");
+
+  // schema.sql not re-run yet: the batch still works (counted once) instead of failing
+  fnMissing = true;
+  assertEquals(await db.rateLimit("u-1", "video_token_short", 3600, 1500, 10), true);
+  assertEquals(calls.at(-1)!.path, "/rest/v1/rpc/hit_rate_limit");
 });

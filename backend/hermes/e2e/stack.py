@@ -158,7 +158,12 @@ def main():
             s3 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeS3)
             threading.Thread(target=s3.serve_forever, daemon=True).start()
             cfg = {
-                "SUPABASE_SERVICE_ROLE_KEY": jwt(secret, "service_role"),
+                # New API keys, as on a hosted project: everything must use the sb_secret_ key.
+                "SUPABASE_SECRET_KEYS": json.dumps({"default": "sb_secret_e2e_" + secrets.token_urlsafe(24)}),
+                # Only the gateway stand-in knows this: the service_role JWT it swaps the secret key for.
+                "GATEWAY_SERVICE_JWT": jwt(secret, "service_role"),
+                # A legacy key signed with the WRONG secret: any code still using it fails loudly.
+                "SUPABASE_SERVICE_ROLE_KEY": jwt("not-the-jwt-secret", "service_role"),
                 "SUPABASE_URL": origin(fn_port),
                 "R2_ACCESS_KEY_ID": FAKE_AK,
                 "R2_SECRET_ACCESS_KEY": FAKE_SK,

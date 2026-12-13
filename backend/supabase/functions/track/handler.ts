@@ -6,7 +6,7 @@
 // 200 { ok: true, counted, dropped, duplicate? }   400 bad_request   401 unauthorized
 // 413 too_large   429 rate_limited (600 batches per user per day)   503 auth_unavailable
 //
-// Event names: see events.ts (allow-list). At most 100 events per batch; events
+// Event names: see events.ts (allow-list). At most 200 events (128 KB) per batch; events
 // older than 7 days are dropped. Nothing personal is stored beyond the user id
 // (analytics_users: first/last active day, install source, funnel steps).
 import { bearer } from "../_shared/auth.ts";
@@ -27,7 +27,8 @@ export interface TrackDeps {
   now?: () => Date;
 }
 
-export const MAX_BODY_BYTES = 64 * 1024;
+// 200 of the app's events are ~25 KB; the rest is headroom.
+export const MAX_BODY_BYTES = 128 * 1024;
 const BATCH_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function createTrackHandler(deps: TrackDeps): (req: Request) => Promise<Response> {

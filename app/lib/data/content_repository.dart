@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/models.dart';
+import '../services/supabase_headers.dart';
 
 /// Where stories come from.
 abstract class ContentRepository {
@@ -297,17 +298,14 @@ class DemoContentRepository implements ContentRepository {
 }
 
 /// Reads the `genres`, `series`, `episodes` and `shorts` tables through
-/// Supabase's REST API with the public anon key (read-only thanks to RLS).
+/// Supabase's REST API with the public publishable key (read-only thanks to
+/// RLS). No user token: the key goes in `apikey` only, never as a Bearer.
 class SupabaseContentRepository implements ContentRepository {
   SupabaseContentRepository({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
 
-  Map<String, String> get _headers => {
-    'apikey': AppConfig.supabaseAnonKey,
-    'Authorization': 'Bearer ${AppConfig.supabaseAnonKey}',
-    'Accept': 'application/json',
-  };
+  Map<String, String> get _headers => {...supabaseHeaders(), 'Accept': 'application/json'};
 
   Uri _uri(String table, Map<String, String> query) =>
       Uri.parse('${AppConfig.supabaseUrl}/rest/v1/$table').replace(queryParameters: query);

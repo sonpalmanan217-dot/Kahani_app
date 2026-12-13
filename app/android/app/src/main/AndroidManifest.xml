@@ -1,6 +1,13 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Android v1 ships WITHOUT Premium (no REVENUECAT_ANDROID_KEY), so the
+         store billing permission that purchases_flutter adds is removed: Play
+         would otherwise label the listing "In-app purchases". DELETE this line
+         in the update that brings Premium to Android (app/scripts/build_release.sh
+         refuses a build where the two disagree). -->
+    <uses-permission android:name="com.android.vending.BILLING" tools:node="remove"/>
     <application
         android:label="Kahani"
         android:name="${applicationName}"
@@ -44,8 +51,8 @@
                 <data android:scheme="kahani" android:host="code"/>
                 <data android:scheme="kahani" android:host="series"/>
             </intent-filter>
-            <!-- https App Link (share links like https://kahani.app/k482 and /e/<id>).
-                 Enable once you own the domain set in SHARE_BASE_URL and the
+            <!-- https App Link (share links like <SHARE_BASE_URL>/k482 and /e/<id>; host = the share-link Worker, e.g. kahani-links.<account>.workers.dev).
+                 Enable (with your real Worker host) once SHARE_BASE_URL is final and the
                  share-link Worker (backend/cloudflare-links) serves
                  /.well-known/assetlinks.json with ANDROID_SHA256 filled in
                  (docs/LAUNCH_CHECKLIST.md step 10.7):
@@ -53,7 +60,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="kahani.app"/>
+                <data android:scheme="https" android:host="kahani-links.ACCOUNT.workers.dev"/>
             </intent-filter> -->
         </activity>
 

@@ -1,0 +1,12 @@
+# Kahani admin panel: static site served by a Cloudflare Worker (Pages is now part of Workers).
+# Build first: npx vite build --mode production   (reads .env.production, git-ignored)
+# Deploy:      npx wrangler deploy
+name = "kahani-admin"
+compatibility_date = "2026-08-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "kahani-admin.tracksync.tech", custom_domain = true }]
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"

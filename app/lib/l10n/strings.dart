@@ -151,6 +151,17 @@ class S {
 
   /// Whole sentence (when links are not needed).
   String get termsNotice => '$termsPrefix$terms$and$privacyPolicy$termsSuffix';
+
+  /// First-run notice (Interests, FromInsta, Series on a first-open link):
+  /// [consentPrefix] + [terms] + [and] + [privacyPolicy] + [termsSuffix].
+  /// Kahani is for adults (18+).
+  String get consentPrefix => _t(
+    'By continuing, you confirm you are 18 or older and agree to our ',
+    'आगे बढ़कर आप पुष्टि करते हैं कि आपकी उम्र 18 साल या उससे ज़्यादा है और आप हमारी ',
+  );
+
+  /// Whole first-run notice as one sentence (semantics, tests).
+  String get consentNotice => '$consentPrefix$terms$and$privacyPolicy$termsSuffix';
   String get enterCode => _t('Enter the code', 'कोड डालें');
   String codeSentTo(String phone) => _t('Code sent to $phone', '$phone पर कोड भेजा गया');
   String get verify => _t('Verify', 'पुष्टि करें');
@@ -246,6 +257,16 @@ class S {
   String get downloadLocked => _t(
     'Unlock this episode first (watch an ad or get Premium), then download it.',
     'पहले यह एपिसोड अनलॉक करें (विज्ञापन देखें या Premium लें), फिर डाउनलोड करें।',
+  );
+
+  /// [downloadLimit] / [downloadLocked] for a build without Premium (Android v1).
+  String downloadLimitBasic(int n) => _t(
+    'You can keep $n downloads. Delete one to download another.',
+    'आप $n डाउनलोड रख सकते हैं। नया डाउनलोड करने के लिए एक हटाएँ।',
+  );
+  String get downloadLockedAd => _t(
+    'Unlock this episode first (watch an ad), then download it.',
+    'पहले यह एपिसोड अनलॉक करें (विज्ञापन देखें), फिर डाउनलोड करें।',
   );
   String get downloadFailed => _t('Download failed. Check your internet.', 'डाउनलोड नहीं हुआ। इंटरनेट जाँचें।');
   String get downloadNotSupported => _t("This episode can't be downloaded.", 'यह एपिसोड डाउनलोड नहीं हो सकता।');
@@ -529,6 +550,14 @@ class S {
     'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
         'Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे ${_ios ? 'App Store' : 'Google Play'} की सब्सक्रिप्शन में रद्द करें। यह वापस नहीं हो सकता।',
   );
+
+  /// [deleteAccountBody] for a build without Premium (no subscription to cancel).
+  String get deleteAccountBodyBasic => _t(
+    'This permanently deletes your Kahani account and what is saved with it: My List, likes, watch progress and unlocked episodes. '
+        'This cannot be undone.',
+    'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
+        'यह वापस नहीं हो सकता।',
+  );
   String get accountDeleted => _t('Your account was deleted', 'आपका अकाउंट डिलीट हो गया');
   String get deleteAccountFailed => _t(
     "Couldn't delete your account. Check your internet and try again.",
@@ -565,13 +594,17 @@ class S {
   String get themeLight => _t('Light', 'लाइट');
   String get themeDark => _t('Dark', 'डार्क');
   String get inviteFriends => _t('Invite friends', 'दोस्तों को बुलाएँ');
-  String get inviteNote => _t('Get 7 days Premium for each friend', 'हर दोस्त पर 7 दिन प्रीमियम पाएँ');
+
+  /// Plain sharing: no reward is offered for inviting (App Store 2.3.1).
+  String get inviteNote => _t('Share Kahani with friends', 'दोस्तों के साथ कहानी शेयर करें');
   String inviteMessage(String link) => _t(
     "I'm watching short video stories on Kahani. Try it: $link",
     'मैं कहानी ऐप पर छोटी वीडियो कहानियाँ देख रहा/रही हूँ। आप भी देखें: $link',
   );
   String get helpFeedback => _t('Help & feedback', 'मदद और सुझाव');
   String get privacySettings => _t('Privacy settings', 'प्राइवेसी सेटिंग्स');
+  String get shareUsageData => _t('Share usage data', 'इस्तेमाल का डेटा शेयर करें');
+  String get shareUsageNote => _t('App usage stats and crash reports', 'ऐप इस्तेमाल के आँकड़े और क्रैश रिपोर्ट');
   String get premiumActive => _t('Premium active', 'प्रीमियम चालू है');
   String version(String v) => _t('Version $v', 'वर्ज़न $v');
 

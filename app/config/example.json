@@ -1,7 +1,7 @@
 {
   "APP_NAME": "Kahani",
   "SUPABASE_URL": "",
-  "SUPABASE_ANON_KEY": "",
+  "SUPABASE_PUBLISHABLE_KEY": "",
   "MEDIA_BASE_URL": "",
   "FUNCTIONS_URL": "",
   "GOOGLE_WEB_CLIENT_ID": "",
@@ -25,11 +25,11 @@
   "INTERSTITIAL_GAP_MINUTES": "3",
   "SHORTS_NATIVE_AD_EVERY": "6",
   "FREE_DOWNLOAD_LIMIT": "5",
-  "SHARE_BASE_URL": "https://kahani.app",
+  "SHARE_BASE_URL": "",
   "ANDROID_PACKAGE": "com.kahani.kahani",
   "APP_STORE_URL": "",
   "INSTALL_HANDOFF": "true",
-  "SUPPORT_EMAIL": "help@kahani.app",
-  "TERMS_URL": "https://kahani.app/terms",
-  "PRIVACY_URL": "https://kahani.app/privacy"
+  "SUPPORT_EMAIL": "",
+  "TERMS_URL": "",
+  "PRIVACY_URL": ""
 }

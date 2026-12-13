@@ -16,6 +16,7 @@ import '../../services/video_pool.dart';
 import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
+import '../onboarding/legal_notice.dart';
 import 'episode_row.dart';
 
 /// Height of the fixed top bar below the status bar.
@@ -132,6 +133,10 @@ class _SeriesScreenState extends State<SeriesScreen> {
     final downloads = context.read<DownloadService>();
     final access = context.read<AccessController>();
     final todo = episodes.where((e) => access.canPlay(e) && downloads.canDownload(e)).toList();
+    // No Premium on this platform: no "get Premium" in the messages.
+    final limitMsg = access.premiumAvailable
+        ? s.downloadLimit(AppConfig.freeDownloadLimit)
+        : s.downloadLimitBasic(AppConfig.freeDownloadLimit);
     if (todo.isEmpty) {
       AppNav.toast(context, s.nothingToDownload);
       return;
@@ -142,7 +147,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
       return;
     }
     if (!downloads.canDownloadMore) {
-      AppNav.toast(context, s.downloadLimit(AppConfig.freeDownloadLimit));
+      AppNav.toast(context, limitMsg);
       return;
     }
     _downloadRunning = true;
@@ -152,11 +157,11 @@ class _SeriesScreenState extends State<SeriesScreen> {
         final r = await downloads.download(e);
         if (!mounted) return;
         if (r == DownloadResult.limitReached) {
-          AppNav.toast(context, s.downloadLimit(AppConfig.freeDownloadLimit));
+          AppNav.toast(context, limitMsg);
           return;
         }
         if (r == DownloadResult.locked) {
-          AppNav.toast(context, s.downloadLocked);
+          AppNav.toast(context, access.premiumAvailable ? s.downloadLocked : s.downloadLockedAd);
           return;
         }
         if (r == DownloadResult.failed) {
@@ -317,6 +322,8 @@ class _SeriesScreenState extends State<SeriesScreen> {
                   onMyList: () => _toggleMyList(s),
                   onDownload: () => _download(s, episodes),
                 ),
+                // A series link on first open skips setup and lands here.
+                const LegalNotice(acceptOnLeave: true, padding: EdgeInsets.only(top: KSpace.s2)),
                 const SizedBox(height: 6),
               ],
             ),

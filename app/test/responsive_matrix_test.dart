@@ -32,6 +32,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kahani/app/routes.dart';
 import 'package:kahani/app/shell.dart';
+import 'package:kahani/config.dart';
 import 'package:kahani/design/widgets/widgets.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/insta/from_insta_screen.dart';
@@ -51,6 +52,7 @@ import 'package:kahani/screens/series/series_screen.dart';
 import 'package:kahani/screens/share/share_sheet.dart';
 import 'package:kahani/screens/shorts/shorts_screen.dart';
 import 'package:kahani/state/catalog.dart';
+import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart' hide Thumb;
 import 'package:provider/provider.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -458,7 +460,12 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
       );
     }
 
+    // First-run Terms notice on Series / FromInsta / Interests (accepted on
+    // leave, so shown again for each).
+    Future<void> forgetLegal() => run.ctx.read<UserPrefs>().debugForgetLegal();
+
     await run.visit('series', () async {
+      await forgetLegal();
       if (hindi) {
         await run.push(const SeriesScreen(seriesId: 'mahabharat-untold'));
       } else {
@@ -585,6 +592,7 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     }
 
     await run.visit('from-insta', () async {
+      await forgetLegal();
       await run.push(const FromInstaScreen(episodeId: 'mahabharat-untold-02'));
       await run.scrollAll();
     }, shows: find.byType(FromInstaScreen));
@@ -598,6 +606,7 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     }, shows: find.byType(TextField));
 
     await run.visit('interests', () async {
+      await forgetLegal();
       await run.push(const InterestsScreen());
       await run.scrollAll();
     }, shows: find.byType(InterestsScreen));
@@ -677,6 +686,10 @@ Future<void> _loadRealFonts() async {
 void main() {
   setUpAll(() async {
     await _loadRealFonts();
+    // Legal links configured, so Profile / paywall / first-run notice show them.
+    AppConfig.debugTermsUrl = 'https://example.com/terms';
+    AppConfig.debugPrivacyUrl = 'https://example.com/privacy';
+    AppConfig.debugSupportEmail = 'help@example.com';
     VideoPlayerPlatform.instance = _FakeVideoPlatform();
     // wakelock_plus has no host side in tests; answer its pigeon calls.
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -686,6 +699,11 @@ void main() {
         (_) async => const StandardMessageCodec().encodeMessage(<Object?>[m == 'isEnabled' ? false : null]),
       );
     }
+  });
+  tearDownAll(() {
+    AppConfig.debugTermsUrl = null;
+    AppConfig.debugPrivacyUrl = null;
+    AppConfig.debugSupportEmail = null;
   });
 
   group('English', () {

@@ -1,20 +1,61 @@
-"""Minimal Supabase REST + Edge Function client (stdlib only, service-role key).
+"""Minimal Supabase REST + Edge Function client (stdlib only, server secret key).
 
 Environment:
   SUPABASE_URL               https://<project>.supabase.co
-  SUPABASE_SERVICE_ROLE_KEY  Project Settings > API > service_role (server only!)
+  SUPABASE_SECRET_KEY        sb_secret_... : Project Settings > API Keys > Secret keys (server only!)
+  SUPABASE_SERVICE_ROLE_KEY  legacy fallback (the old service_role JWT), used only when
+                             SUPABASE_SECRET_KEY is empty. Supabase retires it in 2027.
   PUBLISH_CATALOG_URL        optional, default $SUPABASE_URL/functions/v1/publish-catalog
+
+New sb_secret_ keys are not JWTs: they go ONLY in the `apikey` header (Supabase
+rejects them as `Authorization: Bearer`). A legacy service_role JWT is also sent
+as the Bearer, as before.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
+
+SECRET_KEY_ENV = "SUPABASE_SECRET_KEY"
+LEGACY_KEY_ENV = "SUPABASE_SERVICE_ROLE_KEY"
+
+
+def is_jwt(token: str) -> bool:
+    """Three base64url parts: a legacy key or a user access token (never sb_... keys)."""
+    parts = token.split(".")
+    return len(parts) == 3 and all(p and all(c.isalnum() or c in "-_" for c in p) for p in parts[:2])
+
+
+def secret_key_from_env(environ: Optional[Mapping[str, str]] = None) -> str:
+    """SUPABASE_SECRET_KEY (sb_secret_...), else the legacy SUPABASE_SERVICE_ROLE_KEY, else ''."""
+    env = os.environ if environ is None else environ
+    return (env.get(SECRET_KEY_ENV, "").strip() or env.get(LEGACY_KEY_ENV, "").strip())
+
+
+def warn_if_legacy_key(environ: Optional[Mapping[str, str]] = None) -> None:
+    """One stderr line when only the legacy service_role key is set."""
+    env = os.environ if environ is None else environ
+    if not env.get(SECRET_KEY_ENV, "").strip() and env.get(LEGACY_KEY_ENV, "").strip():
+        print(f"warning: using the legacy {LEGACY_KEY_ENV}. publish-catalog refuses it on projects that have "
+              f"new API keys; set {SECRET_KEY_ENV}=sb_secret_... (Supabase > Project Settings > API Keys).",
+              file=sys.stderr)
+
+
+def key_headers(key: str) -> Dict[str, str]:
+    """`apikey` always; `Authorization: Bearer` only for a legacy JWT key."""
+    if key.startswith("sb_publishable_"):
+        raise SystemExit("The publishable key cannot do server work: set SUPABASE_SECRET_KEY to an sb_secret_ key.")
+    h = {"apikey": key}
+    if is_jwt(key):
+        h["Authorization"] = f"Bearer {key}"
+    return h
 
 
 class SupabaseError(RuntimeError):
@@ -32,15 +73,18 @@ class Supabase:
 
     @classmethod
     def from_env(cls) -> "Supabase":
-        missing = [n for n in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY") if not os.environ.get(n, "").strip()]
+        missing = [n for n in ("SUPABASE_URL",) if not os.environ.get(n, "").strip()]
+        if not secret_key_from_env():
+            missing.append(f"{SECRET_KEY_ENV} (or legacy {LEGACY_KEY_ENV})")
         if missing:
             raise SystemExit("Missing environment variable(s): " + ", ".join(missing))
         fn = os.environ.get("FUNCTIONS_URL", "").strip()
-        return cls(os.environ["SUPABASE_URL"].strip(), os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip(), fn)
+        warn_if_legacy_key()
+        return cls(os.environ["SUPABASE_URL"].strip(), secret_key_from_env(), fn)
 
     def _call(self, method: str, url: str, body: Any = None, headers: Optional[Dict[str, str]] = None,
               retries: int = 3) -> Any:
-        h = {"apikey": self.key, "Authorization": f"Bearer {self.key}", "Accept": "application/json"}
+        h = {**key_headers(self.key), "Accept": "application/json"}
         data = None
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")

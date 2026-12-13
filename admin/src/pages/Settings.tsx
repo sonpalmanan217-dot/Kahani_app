@@ -109,6 +109,11 @@ export default function Settings() {
                       <div className="small muted">
                         <code>{c.key}</code> · {c.help}
                       </div>
+                      {c.problem && (
+                        <div className="small" style={{ color: 'var(--danger)', fontWeight: 500 }}>
+                          {c.problem}
+                        </div>
+                      )}
                     </td>
                     <td className="mono small" style={{ wordBreak: 'break-all' }}>
                       {c.value || <span className="muted">not set</span>}
@@ -119,7 +124,9 @@ export default function Settings() {
                           <Icon name="check" /> Set
                         </span>
                       ) : (
-                        <span className={`badge ${c.required ? 'bad' : ''}`}>{c.required ? 'Missing' : 'Default'}</span>
+                        <span className={`badge ${c.required ? 'bad' : ''}`}>
+                          {c.problem ? 'Wrong key' : c.required ? 'Missing' : 'Default'}
+                        </span>
                       )}
                     </td>
                   </tr>

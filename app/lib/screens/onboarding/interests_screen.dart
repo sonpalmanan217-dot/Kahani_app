@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import '../../models/models.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 import '../insta/reel_code.dart';
+import 'legal_notice.dart';
 import 'onboarding_widgets.dart';
 
 /// 03 Interests (Jump Cut, follows the theme: paper by default), step 1 of
@@ -17,7 +19,8 @@ import 'onboarding_widgets.dart';
 /// least [_minPicks] to continue (→ Login), or Skip (finishes setup straight
 /// to Home). "Came from Instagram?" opens the part for a reel code instead:
 /// it sits right under the title so a viewer arriving from a reel sees it in
-/// the first frame on every phone.
+/// the first frame on every phone. Above the CTA, the first-run Terms &
+/// Privacy notice ([LegalNotice]); Continue or Skip records acceptance.
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key});
 
@@ -67,13 +70,16 @@ class _InterestsScreenState extends State<InterestsScreen> {
   void _skip() {
     if (_saving) return;
     _saving = true;
+    unawaited(context.read<UserPrefs>().acceptLegal());
     AppNav.finishOnboarding(context);
   }
 
   Future<void> _continue() async {
     if (_saving || _picked.length < _minPicks) return;
     setState(() => _saving = true);
-    await context.read<UserPrefs>().setInterests(_picked);
+    final prefs = context.read<UserPrefs>();
+    unawaited(prefs.acceptLegal());
+    await prefs.setInterests(_picked);
     if (!mounted) return;
     AppNav.afterInterests(context);
     // Allow continuing again if the viewer comes back to this screen.
@@ -103,10 +109,17 @@ class _InterestsScreenState extends State<InterestsScreen> {
       designBottom: 36,
       gap: 20,
       stickyFooter: true,
-      footer: OnboardingCta(
-        label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
-        busy: _saving,
-        onTap: ready ? _continue : null,
+      footer: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const LegalNotice(padding: EdgeInsets.only(bottom: 10)),
+          OnboardingCta(
+            label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
+            busy: _saving,
+            onTap: ready ? _continue : null,
+          ),
+        ],
       ),
       children: [
         if (canPop)

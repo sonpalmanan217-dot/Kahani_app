@@ -83,6 +83,7 @@ function db(premium = false): VideoTokenDb {
       ),
     isAdmin: () => Promise.resolve(false),
     getRow: (_k, id) => Promise.resolve(ROWS[id] ?? null),
+    getRows: (_k, ids) => Promise.resolve(ids.flatMap((id) => ROWS[id] ? [ROWS[id]] : [])),
     premiumUntil: () => Promise.resolve(premium ? "2027-01-01T00:00:00Z" : null),
     hasAdUnlock: () => Promise.resolve(false),
     addAdUnlocks: () => Promise.resolve([]),

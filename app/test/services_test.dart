@@ -6,9 +6,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kahani/app/deep_links.dart';
 import 'package:kahani/config.dart';
+import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/services/ad_service.dart';
 import 'package:kahani/services/download_service.dart';
+import 'package:kahani/services/share_service.dart';
 import 'package:kahani/state/access.dart';
 import 'package:kahani/state/rules.dart';
 import 'package:kahani/state/user_prefs.dart';
@@ -380,9 +382,53 @@ void main() {
     });
 
     test('share links built from config parse back', () {
-      final t = parseLink(Uri.parse('${AppConfig.shareBaseUrl}/k482'));
-      expect(t?.code, 'K482');
+      AppConfig.debugShareBaseUrl = 'https://kahani-links.example.workers.dev/';
+      addTearDown(() => AppConfig.debugShareBaseUrl = null);
+      expect(AppConfig.hasShareLinks, isTrue);
+      final ep = Episode(
+        id: 'abc-01',
+        seriesId: 's',
+        episodeNumber: 1,
+        title: 'abc',
+        videoUrl: 'https://cdn.example/abc.mp4',
+        durationSec: 100,
+        publishAt: DateTime.utc(2026, 1, 1),
+        appCode: 'K482',
+      );
+      final link = ShareService.linkFor(ep)!;
+      expect(link.toString(), 'https://kahani-links.example.workers.dev/k482');
+      expect(parseLink(link)?.code, 'K482');
+      expect(ShareService.captionFor(S.en, ep), contains('kahani-links.example.workers.dev/k482'));
       expect(parseLink(Uri.parse('${AppConfig.deepLinkScheme}://episode/abc-01'))?.episodeId, 'abc-01');
+    });
+
+    test('no SHARE_BASE_URL (the default): store link + app code, never a dead link', () {
+      AppConfig.debugShareBaseUrl = '';
+      addTearDown(() => AppConfig.debugShareBaseUrl = null);
+      expect(AppConfig.hasShareLinks, isFalse);
+      for (final bad in ['kahani.app', 'ftp://x.workers.dev', '  ']) {
+        AppConfig.debugShareBaseUrl = bad;
+        expect(AppConfig.shareBaseUri, isNull, reason: bad);
+      }
+      AppConfig.debugShareBaseUrl = '';
+      final ep = Episode(
+        id: 'abc-01',
+        seriesId: 's',
+        episodeNumber: 1,
+        title: 'abc',
+        videoUrl: 'https://cdn.example/abc.mp4',
+        durationSec: 100,
+        publishAt: DateTime.utc(2026, 1, 1),
+        appCode: 'K482',
+      );
+      expect(ShareService.episodeLink(ep), isNull);
+      // Tests run as Android: the Play page is always known.
+      expect(ShareService.linkFor(ep).toString(), AppConfig.playStoreUrl);
+      expect(AppConfig.inviteUrl, AppConfig.playStoreUrl);
+      final caption = ShareService.captionFor(S.en, ep);
+      expect(caption, contains('play.google.com/store/apps/details?id=${AppConfig.androidPackage}'));
+      expect(caption, contains('K482'));
+      expect(caption, isNot(contains('kahani.app')));
     });
   });
 }

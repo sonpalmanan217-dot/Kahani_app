@@ -64,7 +64,30 @@ Deno.test("delete-account: deletes the caller (rows cascade); Google has nothing
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { deleted: true, apple: "not_apple" });
   const del = calls.filter((c) => c.method === "DELETE");
-  assertEquals(del.map((c) => c.path), [`/auth/v1/admin/users/${ACCOUNT}`]);
+  // The user first; then the rewarded-ad log, which has no foreign key to cascade.
+  assertEquals(del.map((c) => c.path), [`/auth/v1/admin/users/${ACCOUNT}`, "/rest/v1/admob_ssv_log"]);
+  assertEquals(del[1].query, `?user_id=eq.${ACCOUNT}`);
+});
+
+Deno.test("delete-account: a failed log cleanup never undoes or blocks the deletion", async () => {
+  const { rest, calls } = fakeRest((c) =>
+    c.path === "/rest/v1/admob_ssv_log" ? new Response("relation missing", { status: 500 }) : {}
+  );
+  const handler = createDeleteAccountHandler({ rest, env: envOf({}), now: () => NOW });
+  const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { deleted: true, apple: "not_apple" });
+  assertEquals(calls.filter((c) => c.method === "DELETE").length, 2);
+});
+
+Deno.test("delete-account: when Auth cannot delete the user, the log is kept and the app is told", async () => {
+  const { rest, calls } = fakeRest((c) =>
+    c.path.startsWith("/auth/v1/admin/users/") ? new Response("down", { status: 500 }) : {}
+  );
+  const handler = createDeleteAccountHandler({ rest, env: envOf({}), now: () => NOW });
+  const res = await handler(post("delete-account", {}, "Bearer jwt-account"));
+  assertEquals(res.status, 500);
+  assertEquals(calls.filter((c) => c.path === "/rest/v1/admob_ssv_log").length, 0);
 });
 
 Deno.test("delete-account: Apple code is exchanged and the refresh token revoked before deleting", async () => {
@@ -87,7 +110,7 @@ Deno.test("delete-account: Apple code is exchanged and the refresh token revoked
   };
   let sub = "apple-sub-1";
   const { rest, calls } = fakeRest((c) => {
-    if (c.method === "DELETE") order.push("delete user");
+    if (c.method === "DELETE" && c.path.startsWith("/auth/")) order.push("delete user");
     return {};
   });
   const env = envOf({
@@ -119,7 +142,8 @@ Deno.test("delete-account: Apple code is exchanged and the refresh token revoked
     "not_configured",
   );
   assertEquals((await (await handler(post("delete-account", {}, "Bearer jwt-apple"))).json()).apple, "no_code");
-  assertEquals(calls.filter((c) => c.method === "DELETE").length, 4);
+  assertEquals(calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/auth/")).length, 4);
+  assertEquals(calls.filter((c) => c.path === "/rest/v1/admob_ssv_log").length, 4);
 });
 
 Deno.test("merge-guest: moves the guest's ad unlocks and longer Premium to the account", async () => {

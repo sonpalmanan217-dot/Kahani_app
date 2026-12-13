@@ -16,6 +16,7 @@ import '../../models/models.dart';
 import '../../services/ad_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/video_pool.dart';
+import '../../services/video_token_service.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
@@ -232,10 +233,26 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     return null;
   }
 
+  /// The clips the viewer will most likely see next, in order, the current
+  /// one first (ad pages skipped): their tokens are fetched together.
+  List<Short> _upcomingShorts({int count = 2 * VideoTokenService.shortBatchMax}) {
+    final out = <Short>[];
+    final seen = <String>{};
+    for (var i = _index; i < _feed.length && out.length < count; i++) {
+      if (!_feed[i].isAd && seen.add(_feed[i].clip.id)) out.add(_feed[i].clip);
+    }
+    // Pages not built yet draw from _shorts in order (an ad slot takes no clip).
+    for (var k = 0; out.length < count && k < _shorts.length; k++) {
+      final s = _shorts[(_nextClip + k) % _shorts.length];
+      if (seen.add(s.id)) out.add(s);
+    }
+    return out;
+  }
+
   /// Keeps prev / current / next clip controllers (current / next on
-  /// low-RAM phones), pins the current one and fetches the next one's
-  /// token. The next video itself loads once the current one plays
-  /// ([_preloadNext]).
+  /// low-RAM phones), pins the current one and makes sure the coming clips
+  /// have tokens (~10 per call). The next video itself loads once the
+  /// current one plays ([_preloadNext]).
   void _syncPool() {
     final pool = _pool;
     if (pool == null || _shorts.isEmpty || _feed.isEmpty) return;
@@ -255,12 +272,12 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (_pinned != null && _pinned != current) pool.unpin(_pinned!);
     _pinned = current;
     if (current != null) pool.pin(current);
+    // First, so a clip loaded below picks its token up from this batch.
+    pool.prefetchShorts(_upcomingShorts());
     if (current == null && next != null) {
       // On an ad page: nothing competes, load the next clip now.
       pool.preloadShort(next);
       _warm.add(VideoPool.shortKey(next.id));
-    } else {
-      pool.prefetchShort(next);
     }
   }
 

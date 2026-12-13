@@ -85,7 +85,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       await SharePlus.instance.share(
         ShareParams(
-          text: s.inviteMessage(AppConfig.shareBaseUrl),
+          text: s.inviteMessage(AppConfig.inviteUrl),
           subject: s.appName,
           sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
         ),
@@ -96,10 +96,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _help() {
-    final s = S.of(context);
-    _launch(
-      Uri(scheme: 'mailto', path: AppConfig.supportEmail, query: 'subject=${Uri.encodeComponent(s.feedbackSubject)}'),
-    );
+    final mail = AppConfig.supportMailto(subject: S.of(context).feedbackSubject);
+    if (mail != null) _launch(mail);
   }
 
   Future<void> _pickTheme() async {
@@ -137,6 +135,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_deleting) return;
     final s = S.of(context);
     final auth = context.read<AuthService>();
+    // No Premium on this platform (Android v1): no subscription to mention.
+    final premium = context.read<PremiumService>();
+    final body = premium.available || premium.isPremium ? s.deleteAccountBody : s.deleteAccountBodyBasic;
     final ok = await showKSheet<bool>(
       context,
       builder: (ctx) {
@@ -149,7 +150,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               Text(s.deleteAccountTitle, style: KText.title.copyWith(color: c.ink)),
               const SizedBox(height: KSpace.s1),
-              Text(s.deleteAccountBody, style: KText.body.copyWith(color: c.inkMuted)),
+              Text(body, style: KText.body.copyWith(color: c.inkMuted)),
               const SizedBox(height: KSpace.s5),
               KButton(
                 key: const ValueKey('confirm-delete-account'),
@@ -195,9 +196,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _lastReselect = reselect.$2;
 
     // Narrow rebuilds: UserPrefs ticks during playback.
-    final (reminder, autoplay, themeMode) = context.select<UserPrefs, (bool, bool, ThemeMode)>(
-      (p) => (p.reminder, p.autoplay, p.themeMode),
+    final (reminder, autoplay, themeMode, shareUsage) = context.select<UserPrefs, (bool, bool, ThemeMode, bool)>(
+      (p) => (p.reminder, p.autoplay, p.themeMode, p.shareUsageData),
     );
+    // Legal links only when configured (never a dead page).
+    final termsUri = AppConfig.termsUri;
+    final privacyUri = AppConfig.privacyUri;
+    final hasSupport = AppConfig.supportAddress != null;
     final auth = context.watch<AuthService>();
     final premium = context.watch<PremiumService>();
     final prefs = context.read<UserPrefs>();
@@ -215,7 +220,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const _StreakCard(),
             if (premium.isPremium || premium.available) ...[
               const SizedBox(height: 16),
-              _PremiumCard(isPremium: premium.isPremium),
+              // "Try free" only when the store really offers this viewer a
+              // trial (App Review 3.1.2: never promise a trial they won't get).
+              _PremiumCard(
+                isPremium: premium.isPremium,
+                trial: premium.plans.any((p) => p.trialDays > 0 && (premium.isDemo || p.package != null)),
+              ),
             ],
             const SizedBox(height: 16),
             _Card(
@@ -268,7 +278,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   note: s.inviteNote,
                   onTap: _invite,
                 ),
-                _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
+                if (hasSupport) _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
               ],
             ),
             const SizedBox(height: 16),
@@ -280,16 +290,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     label: s.privacySettings,
                     onTap: () => context.read<AdService>().showPrivacyOptions().then((_) => _checkPrivacy()),
                   ),
+                // Our analytics + Crashlytics (ad consent stays with Google's
+                // form above). Off: nothing is queued, sent or collected.
                 _Row(
-                  icon: Icons.description_outlined,
-                  label: s.termsOfUse,
-                  onTap: () => _launch(Uri.parse(AppConfig.termsUrl)),
+                  icon: Icons.insights_outlined,
+                  label: s.shareUsageData,
+                  note: s.shareUsageNote,
+                  trailing: KToggle(
+                    value: shareUsage,
+                    onChanged: prefs.setShareUsageData,
+                    semanticLabel: s.shareUsageData,
+                  ),
+                  onTap: () => prefs.setShareUsageData(!shareUsage),
                 ),
-                _Row(
-                  icon: Icons.privacy_tip_outlined,
-                  label: s.privacyPolicy,
-                  onTap: () => _launch(Uri.parse(AppConfig.privacyUrl)),
-                ),
+                if (termsUri != null)
+                  _Row(icon: Icons.description_outlined, label: s.termsOfUse, onTap: () => _launch(termsUri)),
+                if (privacyUri != null)
+                  _Row(icon: Icons.privacy_tip_outlined, label: s.privacyPolicy, onTap: () => _launch(privacyUri)),
                 if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
                 if (auth.isSignedIn)
                   _Row(
@@ -417,9 +434,12 @@ class _Header extends StatelessWidget {
 /// Stage-black card with a gold border in both themes: crown tile, "Go
 /// Premium" and a gold "Try free" pill with a few sheens.
 class _PremiumCard extends StatelessWidget {
-  const _PremiumCard({required this.isPremium});
+  const _PremiumCard({required this.isPremium, this.trial = false});
 
   final bool isPremium;
+
+  /// The store offers this viewer a free trial (shows the "Try free" pill).
+  final bool trial;
 
   @override
   Widget build(BuildContext context) {
@@ -474,7 +494,7 @@ class _PremiumCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (!isPremium) ...[
+            if (!isPremium && trial) ...[
               const SizedBox(width: 12),
               Sheen(
                 borderRadius: const BorderRadius.all(Radius.circular(KRadius.full)),

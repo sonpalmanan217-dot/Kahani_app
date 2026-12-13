@@ -34,7 +34,7 @@ What changed in v4:
    `duration_sec` (and a poster if none). Approve, then publish the catalog.
 2. **Hermes agents**: `backend/hermes/kahani.py submit` with a scoped agent key
    (`backend/hermes/README.md`). Drafts wait for review.
-3. **Owner scripts** (`backend/hermes/publish_episode.py`, needs the service role and R2 keys;
+3. **Owner scripts** (`backend/hermes/publish_episode.py`, needs the Supabase secret key and R2 keys;
    never give it to an agent):
    - `python3 publish_episode.py --meta ep.json --video ep.mp4 [--poster poster.jpg] [--clip clip15s.mp4]`
      packages the video to encrypted HLS, uploads it to R2 and writes
@@ -99,7 +99,7 @@ motivation, devotional. Admins can add, rename and reorder genres.
 | `title` / `title_en` | yes / recommended | `कर्ण का अंतिम दान` / `Karna's Last Gift` | |
 | `summary` / `summary_en` | no | | One line under the title in the player. |
 | `cliffhanger` / `cliffhanger_en` | no | | Episode-end screen + share caption hook. |
-| `app_code` | no | `K482` | `K` + 2–5 digits, unique. Typing it in Search, `kahani://code/K482` or `https://kahani.app/k482` jumps here. |
+| `app_code` | no | `K482` | `K` + 2–5 digits, unique. Typing it in Search, `kahani://code/K482` or `https://kahani.tracksync.tech/k482` jumps here. |
 | `part_label` / `part_label_en` | with `app_code` | `भाग 2` / `Part 2` | |
 | `instagram_part2` | no | `true` | v4. Show in Home › "From Instagram · Part 2s". |
 | `featured` | no | `false` | v4. Promote on Home. |
@@ -172,10 +172,21 @@ Supabase REST, then to its bundled copy.
 - `"media": "legacy"` = old public mp4 (downloadable for offline as before);
   `"hls"` = protected stream.
 - Scheduled episodes appear once the catalog is rebuilt after their
-  `publish_at`. The admin panel re-publishes 15 s after every save, and the
-  **required** every-minute cron (schema.sql, end; `docs/LAUNCH_CHECKLIST.md` step 4)
-  rebuilds it for everything scheduled ahead of time (idle runs upload nothing).
-  Post the Instagram reel for a part a few minutes after its `publish_at`.
+  `publish_at`. The admin panel re-publishes 15 s after every save (while its
+  tab is open), and the **required** cron (schema.sql, end;
+  `docs/LAUNCH_CHECKLIST.md` step 4) checks every minute in SQL with
+  `catalog_publish_due()` and calls `publish-catalog` only when needed:
+  - a published episode/short with a video, in a visible series, whose
+    `publish_at` is in `(built_at of the last successful publish, now()]`;
+  - content edited since that build and at least 1 minute ago (Hermes
+    approvals/edits and SQL fixes, which do not publish by themselves; the
+    minute lets the admin panel's own publish land first). Deletions are not
+    seen by this check: the admin panel publishes after a delete, otherwise
+    press "Publish catalog now" (or wait for the 6-hour refresh);
+  - no successful publish yet, the last one failed, or it is 6 h old
+    (fresh views/likes, safety net).
+  Idle minutes cost no Edge Function call. Post the Instagram reel for a part a
+  few minutes after its `publish_at`.
 - The builder pages through every table (PostgREST returns at most 1000 rows
   per request), so large libraries are never cut off.
 - Public REST reads (`/rest/v1/episodes`) never return episodes of hidden
@@ -235,6 +246,15 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   following parts then play without a claim.
 - `admob-ssv` only accepts callbacks for Kahani's own rewarded ad units
   (`ADMOB_AD_UNIT_IDS`) that are at most `ADMOB_SSV_MAX_AGE_SEC` (6 h) old.
+- **Shorts in a batch** (the app, since this version): `POST {"kind": "short", "ids": ["sh-1", …]}`
+  (1–10 ids, body ≤ 8 KB) → `200 {"kind": "short", "items": [<one object per playable id, exactly
+  as the single answer>], "missing": ["<id>", …]}`. `missing` = not found, not published, not out
+  yet or hidden series (admins get those too, as with single requests). Each id counts against
+  `SHORT_TOKEN_PER_HOUR` (a batch of 10 = 10; `hit_rate_limit_n` in schema.sql); over the limit the
+  whole batch gets `429`. Episodes and offline tokens are never batched (`400`). The app asks for
+  the next 10 Shorts once fewer than 3 ahead have a token (`VideoTokenService.prefetchShorts`), so
+  swiping costs about one call per 7–10 Shorts; on `400` (an older function) it goes back to one
+  request per Short. The single-id request above is unchanged (older apps).
 - Offline: `"offline": true` returns a 7-day token (`"o": 1`) for anything the
   viewer may watch (`OFFLINE_REQUIRES_PREMIUM=true` makes it Premium-only; the
   app then shows "unlock this episode first" instead of "download failed").
@@ -252,9 +272,11 @@ payload `{"s":"v/mahabharat-untold-09/a1b2c3/","k":"k/mahabharat-untold-09/a1b2c
 ### `publish-catalog` (admin panel, Hermes, packager, cron)
 
 `POST {}` (optional `{"trigger": "hermes", "dry_run": true}`) with an admin's
-token or the service role key → builds the catalog, PUTs it to R2
+access token (`Authorization: Bearer <JWT>`) or a Supabase secret key in the
+`apikey` header (`sb_secret_…`: cron, packager, Hermes) → builds the catalog, PUTs it to R2
 `catalog/v1.json` (`Cache-Control: public, max-age=60, stale-while-revalidate=600`),
-logs to `catalog_publish_log`.
+logs to `catalog_publish_log` (with `built_at` = the moment the content was
+read; the cron's `catalog_publish_due()` compares `publish_at` with it).
 `200 {"ok", "version", "bytes", "counts": {"genres", "series", "episodes", "shorts"}, "published_at", "key"}`;
 `dry_run` returns the catalog without uploading.
 If nothing but `views`/`likes` changed since the stored copy (R2 metadata
@@ -308,8 +330,12 @@ unlocks; replays are harmless).
 
 `POST {"batch": "<id>", "events": [{"n": "<name>", "t": <epoch ms>, "p": {…}}]}` with
 `Authorization: Bearer <user access token>` (anonymous is fine). The app
-(`app/lib/services/analytics.dart`) queues events and sends them about once a
-minute, when it goes to the background, or at 50 events; max 100 per batch.
+(`app/lib/services/analytics.dart`) queues events on the phone and sends them
+when it goes to the background, every 5 minutes while it is open (only if
+something is waiting), or at 200 events; max 200 events (128 KB) per batch.
+A batch that was sent but not confirmed is resent with the same `batch` id
+(also after a restart); the server ignores a repeat of the user's last batch.
+Nothing is queued or sent while the viewer has turned off "Share usage data".
 
 | Event | `p` |
 |---|---|
@@ -375,7 +401,9 @@ same user. A `profiles` row is created automatically.
 
 ## Keys
 
-- `SUPABASE_SERVICE_ROLE_KEY`: full access. Only on servers (packager, Edge Functions). Never in the app, the admin panel or on a machine where an AI agent runs (agents use a scoped `kh_` key).
-- `SUPABASE_ANON_KEY`: public. In the app (`--dart-define`) and the admin panel; row level security decides what it can do.
+Supabase's new API keys are not JWTs: they go in the `apikey` header only. `Authorization: Bearer` carries a user's access token (a JWT, checked by Supabase Auth, so asymmetric signing keys work) or nothing. Every function has `verify_jwt = false` and checks its caller itself.
+
+- Secret key `sb_secret_…` (Supabase › API Keys › Secret keys): full access. Only on servers: Edge Functions read it from `SUPABASE_SECRET_KEYS` (set by Supabase), the packager / `publish_episode.py` from `SUPABASE_SECRET_KEY`, the cron from Vault (`kahani_secret_key`). Never in the app, the admin panel or on a machine where an AI agent runs (agents use a scoped `kh_` key). The legacy `SUPABASE_SERVICE_ROLE_KEY` is only a fallback where no secret key exists (old projects, local tests); once a secret key exists the functions ignore it.
+- Publishable key `sb_publishable_…`: public. In the app (`SUPABASE_PUBLISHABLE_KEY`) and the admin panel (`VITE_SUPABASE_PUBLISHABLE_KEY`); row level security decides what it can do. The old names `SUPABASE_ANON_KEY` / `VITE_SUPABASE_ANON_KEY` are still read as fallbacks.
 - `MEDIA_TOKEN_SECRET`: same value in the Worker and the Edge Functions. Changing it logs every player out of current streams (they just fetch a new token).
 - R2 access keys: only in Edge Function secrets and on the packager machine.

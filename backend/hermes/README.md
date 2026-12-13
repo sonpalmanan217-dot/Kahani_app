@@ -1,5 +1,16 @@
 # Hermes: let your AI agents run Kahani
 
+## Live addresses (production)
+
+| What | Address |
+|---|---|
+| Hermes agent API (JSON + MCP) | `https://tewhdppsxegceqlamoqt.supabase.co/functions/v1/hermes` |
+| Admin panel (owner: keys, review, publish) | `https://kahani-admin.tracksync.tech` |
+| Media / catalog | `https://kahani-media.tracksync.tech` (catalog: `/catalog/v1.json`) |
+| Share links + legal pages | `https://kahani.tracksync.tech` (e.g. `/k482`, `/privacy`) |
+
+`kahani.app` is **not** ours (parked domain) — never use it.
+
 Hermes agents can work on Kahani for you through one web address (the `hermes`
 Edge Function). Each agent gets its **own key** with only the permissions you choose.
 You can switch a key off at any time.
@@ -76,23 +87,23 @@ short-lived key if you can.
 The endpoint is:
 
 ```
-https://<PROJECT_REF>.supabase.co/functions/v1/hermes
+https://tewhdppsxegceqlamoqt.supabase.co/functions/v1/hermes
 ```
 
-`<PROJECT_REF>` is the id in your Supabase URL (Supabase › Project Settings › API).
+`tewhdppsxegceqlamoqt` is the id in your Supabase URL (Supabase › Project Settings › API).
 It speaks MCP over **streamable HTTP** and also plain JSON (step 3).
 
 1. On the Hermes computer, add the key to `~/.hermes/.env` (a private file):
    ```sh
    KAHANI_AGENT_KEY=kh_paste_your_key_here
-   KAHANI_API_URL=https://<PROJECT_REF>.supabase.co/functions/v1/hermes
+   KAHANI_API_URL=https://tewhdppsxegceqlamoqt.supabase.co/functions/v1/hermes
    ```
 2. Add this to `~/.hermes/config.yaml` (the same text is in Admin › Settings ›
    Hermes agents › "Connect Hermes with MCP"). The key itself stays in `.env`:
    ```yaml
    mcp_servers:
      kahani:
-       url: "https://<PROJECT_REF>.supabase.co/functions/v1/hermes"
+       url: "https://tewhdppsxegceqlamoqt.supabase.co/functions/v1/hermes"
        headers:
          Authorization: "Bearer ${KAHANI_AGENT_KEY}"
    ```
@@ -108,7 +119,7 @@ server, and the header `Authorization: Bearer <key>`. No session or login is nee
 Every tool can also be called with a simple POST: `{"action": "<tool>", "input": {...}}`.
 
 ```sh
-export KAHANI_API_URL=https://<PROJECT_REF>.supabase.co/functions/v1/hermes
+export KAHANI_API_URL=https://tewhdppsxegceqlamoqt.supabase.co/functions/v1/hermes
 export KAHANI_AGENT_KEY=kh_...   # better: load it from the private .env file
 
 # Who am I and what can I do?
@@ -157,7 +168,7 @@ with a short-lived signed link. The agent never needs the database or storage pa
 6. You (or a key with `review.write`) approve it in **Admin › Review queue**. It appears in the
    app after its `publish_at` time and the next catalog refresh (about a minute).
 
-`publish_episode.py` is an **owner-only** script. It needs the Supabase service role key and
+`publish_episode.py` is an **owner-only** script. It needs the Supabase secret key (`SUPABASE_SECRET_KEY`, `sb_secret_…`) and
 R2 keys, which skip every agent permission, the review queue and revocation. Never put those
 keys, or the packaging server (`backend/media`), on the computer where an agent runs. The agent
 needs only `KAHANI_API_URL` and `KAHANI_AGENT_KEY`.

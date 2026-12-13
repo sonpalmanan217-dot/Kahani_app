@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT / "backend/hermes"), str(ROOT / "backend/media"), str(R
 import kahani  # noqa: E402
 import package_incoming  # noqa: E402
 import r2  # noqa: E402
-from supabase_rest import Supabase  # noqa: E402
+from supabase_rest import Supabase, SupabaseError  # noqa: E402
 from test_pipeline import make_sample  # noqa: E402
 from test_r2 import FAKE_AK, FAKE_SK  # noqa: E402
 
@@ -135,7 +135,8 @@ def everything():
     block(w, "finish_upload", 409, job_id=ticket["job_id"], status="queued")  # nothing uploaded
     w.call("finish_upload", job_id=ticket["job_id"], status="cancelled")
     r2client = r2.R2Client(FAKE_AK, FAKE_SK, "kahani-media", endpoint=cfg["R2_ENDPOINT"], retries=0)
-    server = Supabase(cfg["SUPABASE_URL"], cfg["SUPABASE_SERVICE_ROLE_KEY"])
+    secret_key = json.loads(cfg["SUPABASE_SECRET_KEYS"])["default"]
+    server = Supabase(cfg["SUPABASE_URL"], secret_key)  # packager: sb_secret_ key in apikey only
     video, poster = str(RUN / "clip.mp4"), str(RUN / "poster.jpg")
     make_sample(video, 2)
     subprocess.check_call(["ffmpeg", "-v", "error", "-y", "-i", video, "-frames:v", "1", poster])
@@ -162,6 +163,16 @@ def everything():
         assert w.call("preview_catalog")["counts"][kind + "s"] == before[kind + "s"] + 1
     res = a.call("publish_catalog")
     assert w.call("last_publish")["version"] == res["version"]
+    # The packager's publish-catalog call: secret key in apikey, no Bearer.
+    assert server.publish_catalog()["ok"] is True
+    for bad in (Supabase(cfg["SUPABASE_URL"], cfg["SUPABASE_SERVICE_ROLE_KEY"]),  # legacy key: ignored now
+                Supabase(cfg["SUPABASE_URL"], "sb_secret_wrong")):
+        try:
+            bad.publish_catalog()
+            raise AssertionError("publish-catalog accepted a key it must refuse")
+        except SupabaseError as err:
+            assert err.status == 401, err
+    print("New API keys: sb_secret_ in apikey works end to end; legacy / wrong keys refused", flush=True)
     print("Both videos packaged, previewed, reviewed and published; live edits blocked", flush=True)
 
     for kind, target in [("short", h), ("episode", e), ("series", s), ("genre", g)]:

@@ -36,6 +36,7 @@ Future<UserPrefs> bootApp(
   WidgetTester tester, {
   Map<String, Object> storage = const {},
   Future<void> Function(UserPrefs prefs)? seed,
+  ContentRepository? repository,
 }) async {
   tester.view.physicalSize = const Size(390 * 3, 844 * 3);
   tester.view.devicePixelRatio = 3;
@@ -44,7 +45,7 @@ Future<UserPrefs> bootApp(
   SharedPreferences.setMockInitialValues(storage);
   final prefs = UserPrefs(await SharedPreferences.getInstance());
   if (seed != null) await seed(prefs);
-  await tester.pumpWidget(KahaniApp(prefs: prefs, repository: FileRepo(), platformServices: false));
+  await tester.pumpWidget(KahaniApp(prefs: prefs, repository: repository ?? FileRepo(), platformServices: false));
   return prefs;
 }
 

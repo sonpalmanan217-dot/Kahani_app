@@ -16,11 +16,11 @@ and inserts a `media_jobs` row (status 'queued'). This worker:
   6. marks the job 'done' (or 'failed' + error), deletes the raw upload
   7. calls the `publish-catalog` Edge Function
 
-Runs anywhere with Python 3.9+ and ffmpeg. It needs the service role and R2 keys, so keep it
+Runs anywhere with Python 3.9+ and ffmpeg. It needs the Supabase secret key and R2 keys, so keep it
 off any machine where an AI agent runs (agents use backend/hermes/kahani.py and a kh_ key).
 
 Environment:
-  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY     (see supabase_rest.py)
+  SUPABASE_URL, SUPABASE_SECRET_KEY (sb_secret_...; legacy: SUPABASE_SERVICE_ROLE_KEY)  (see supabase_rest.py)
   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET   (see r2.py)
   MEDIA_BASE_URL                              e.g. https://media.example.com (for poster/clip URLs)
   PUBLISH_CATALOG_URL                         optional override

@@ -467,15 +467,6 @@ class _UnlockSheetState extends State<UnlockSheet> with SingleTickerProviderStat
             ),
             const SizedBox(height: 6),
           ],
-          if (!adOption && !premium.available)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                s.premiumUnavailable,
-                textAlign: TextAlign.center,
-                style: KText.caption.copyWith(color: c.inkMuted),
-              ),
-            ),
           Center(
             child: Pressable(
               onTap: _sealing ? null : () => _close(false),

@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "./assert.ts";
 import { istDay, mapEvent, MAX_EVENTS, rollup } from "../track/events.ts";
-import { createTrackHandler, type TrackDb } from "../track/handler.ts";
+import { createTrackHandler, MAX_BODY_BYTES, type TrackDb } from "../track/handler.ts";
 import { supabaseTrackDb } from "../track/db.ts";
 import { purchaseCounts } from "../revenuecat-webhook/analytics.ts";
 import { AuthUnavailableError } from "../_shared/rest.ts";
@@ -96,6 +96,27 @@ Deno.test("track: handler counts a batch for the token's user", async () => {
   assertEquals(db.calls[0].batch, "ab12-3");
 });
 
+Deno.test("track: a full app batch (200 events every 5 min) fits and is counted whole", async () => {
+  assertEquals(MAX_EVENTS, 200, "keep in step with Analytics.defaultMaxBatch in the app");
+  const db = fakeDb();
+  const h = createTrackHandler({ db, env: envOf({}), now: () => NOW });
+  // Largest events the app sends: 64-character series ids, 4-digit parts, epoch-ms times.
+  const series = "s".repeat(64);
+  const events = Array.from({ length: 200 }, (_, i) => ({
+    n: i % 2 ? "episode_complete" : "episode_start",
+    t: T - i * 1000,
+    p: { series, ep: 1000 + i },
+  }));
+  const raw = JSON.stringify({ batch: "x".repeat(64), events });
+  assert(raw.length < MAX_BODY_BYTES / 2, `200 events = ${raw.length} bytes, well under the cap`);
+  const res = await h(post(null, "jwt-viewer", raw));
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { ok: true, counted: 200, dropped: 0 });
+  // A 201st event would be dropped (the app never sends more than 200).
+  const over = await h(post({ batch: "b", events: [...events, { n: "ad_unlock", t: T }] }));
+  assertEquals((await over.json()).dropped, 1);
+});
+
 Deno.test("track: handler errors", async () => {
   const db = fakeDb();
   const h = createTrackHandler({ db, env: envOf({}), now: () => NOW });
@@ -105,7 +126,7 @@ Deno.test("track: handler errors", async () => {
   assertEquals((await h(post(null, "jwt-viewer", "{nope"))).status, 400);
   assertEquals((await h(post({ batch: "bad id!", events: [] }))).status, 400);
   assertEquals((await h(post({ batch: "a", events: {} }))).status, 400);
-  assertEquals((await h(post(null, "jwt-viewer", "x".repeat(70_000)))).status, 413);
+  assertEquals((await h(post(null, "jwt-viewer", "x".repeat(MAX_BODY_BYTES + 1)))).status, 413);
   assertEquals((await h(new Request("https://x/", { method: "GET" }))).status, 405);
   // Nothing countable: no database write.
   assertEquals((await h(post({ batch: "a", events: [{ n: "junk" }] }))).status, 200);

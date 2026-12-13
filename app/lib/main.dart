@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -42,8 +43,15 @@ Future<void> main() async {
       repository: createRepository(prefs: prefs.raw),
     ),
   );
-  // Crashlytics only when the Firebase files are in the build; never blocks start-up.
-  unawaited(CrashReporting.init());
+  // Crashlytics only when the Firebase files are in the build; never blocks
+  // start-up. The viewer's "Share usage data" choice applies before anything
+  // is collected.
+  unawaited(CrashReporting.init(collect: prefs.shareUsageData));
+  // Missing legal pages are hidden in the app; say so loudly in the logs.
+  final missing = AppConfig.missingLegalConfig;
+  if (kReleaseMode && missing.isNotEmpty) {
+    debugPrint('Kahani: ${missing.join(', ')} not set (--dart-define); those links are hidden.');
+  }
 }
 
 /// Root widget: creates every service, provides them, and runs the Navigator.
@@ -76,6 +84,9 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   late final Catalog catalog = Catalog(
     repository: widget.repository,
     cache: CatalogCache(prefs: prefs.raw),
+    // No Premium on this platform (no RevenueCat key, e.g. Android v1):
+    // exclusive series are not shown anywhere, not even by link or code.
+    hideExclusive: !premium.available,
   );
   late final AccessController access = AccessController(
     prefs.raw,
@@ -121,14 +132,17 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       widget.installHandoff ??
       InstallHandoff(
         prefs.raw,
-        shareBaseUrl: AppConfig.shareBaseUrl,
+        shareBaseUrl: AppConfig.shareBaseUri?.toString() ?? '',
         enabled: widget.platformServices && AppConfig.installHandoff,
       );
   late final Analytics analytics = Analytics(
     prefs.raw,
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
     enabled: widget.platformServices ? null : false,
+    // Profile › "Share usage data", read before the first event.
+    allowed: prefs.shareUsageData,
   );
+  bool _lastShareUsage = true;
 
   @override
   void initState() {
@@ -155,6 +169,8 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     _lastAdUnlocked = access.unlockedByAd;
     access.addListener(_onAccess);
     auth.addListener(_onAuth);
+    _lastShareUsage = prefs.shareUsageData;
+    prefs.addListener(_onPrefs);
     if (widget.platformServices) {
       // Every install gets a Supabase user id (anonymous) for tokens, ad
       // unlocks and RevenueCat; phone sign-in later upgrades it.
@@ -212,6 +228,17 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (widget.platformServices) unawaited(premium.identify(uid, syncStore: switched));
   }
 
+  /// Profile › "Share usage data" switched: analytics and crash reports follow.
+  /// (UserPrefs notifies often during playback; this is one bool compare.)
+  void _onPrefs() {
+    final share = prefs.shareUsageData;
+    if (share == _lastShareUsage) return;
+    _lastShareUsage = share;
+    analytics.allowed = share;
+    unawaited(CrashReporting.setCollectionEnabled(share));
+    if (share) CrashReporting.setUser(auth.userId);
+  }
+
   /// A link that arrives while the app is already past the splash opens at once.
   void _onLink() {
     // Before the splash is done, AppNav.afterSplash takes the link.
@@ -251,6 +278,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     links.removeListener(_onLink);
     access.removeListener(_onAccess);
     auth.removeListener(_onAuth);
+    prefs.removeListener(_onPrefs);
     sync.dispose();
     links.dispose();
     videos.dispose();

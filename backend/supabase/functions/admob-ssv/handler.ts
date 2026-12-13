@@ -7,7 +7,8 @@
 // Google signs callbacks for EVERY AdMob publisher with the same keys, so a valid
 // signature alone proves nothing about whose ad was watched. We also require the
 // callback's ad_unit to be one of Kahani's own rewarded ad units (ADMOB_AD_UNIT_IDS)
-// and the callback to be recent (ADMOB_SSV_MAX_AGE_SEC, default 6 h).
+// and the callback to be recent (ADMOB_SSV_MAX_AGE_SEC, default 6 h, at most 7
+// days: admob_ssv_log keeps transaction ids for 30 days, so older ones could replay).
 import { adUnlockCount, recordAdUnlocks } from "../_shared/ad_unlocks.ts";
 import { json } from "../_shared/cors.ts";
 import { type EnvGet, intEnv } from "../_shared/env.ts";
@@ -21,6 +22,9 @@ export interface SsvDeps {
   loadKeys?: (force: boolean) => Promise<Map<string, CryptoKey>>;
   now?: () => Date;
 }
+
+/** Upper bound for ADMOB_SSV_MAX_AGE_SEC; well inside the 30-day admob_ssv_log retention. */
+export const MAX_SSV_AGE_SEC = 7 * 86400;
 
 let cache: { keys: Map<string, CryptoKey>; at: number } | null = null;
 
@@ -75,7 +79,7 @@ export function createSsvHandler(deps: SsvDeps): (req: Request) => Promise<Respo
         return json({ ok: true, ignored: "ad_unit" });
       }
       const ts = Number(p.get("timestamp") ?? "");
-      const maxAgeMs = intEnv(env, "ADMOB_SSV_MAX_AGE_SEC", 6 * 3600) * 1000;
+      const maxAgeMs = Math.min(intEnv(env, "ADMOB_SSV_MAX_AGE_SEC", 6 * 3600), MAX_SSV_AGE_SEC) * 1000;
       const ageMs = now().getTime() - ts;
       if (!Number.isFinite(ts) || ts <= 0 || ageMs > maxAgeMs || ageMs < -10 * 60 * 1000) {
         return json({ ok: true, ignored: "timestamp" });

@@ -42,7 +42,7 @@ export function createUploadHandler(deps: UploadDeps): (req: Request) => Promise
 
   async function handle(req: Request): Promise<Response> {
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-    const caller = await adminOrService(req, rest, env("SUPABASE_SERVICE_ROLE_KEY"));
+    const caller = await adminOrService(req, rest, env);
     if (!caller) return json({ error: "unauthorized" }, 401);
     let body: Record<string, unknown>;
     try {

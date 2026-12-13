@@ -20,8 +20,8 @@ directly, demo OTP `1234`, Google test ads, demo Premium switch (debug builds on
 
 | Key | What it turns on |
 |---|---|
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase: catalog fallback (REST), anonymous sign-in on first launch, phone OTP that upgrades the anonymous user, account sync, view counts |
-| `MEDIA_BASE_URL` | Cloudflare media Worker, e.g. `https://media.kahani.app`: catalog from `catalog/v1.json` (ETag), poster paths `p/...` |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`; old name `SUPABASE_ANON_KEY` still read as a fallback) | Supabase (key in `apikey` only; `Authorization` = the user's access token or nothing, see `lib/services/supabase_headers.dart`): catalog fallback (REST), anonymous sign-in on first launch, phone OTP that upgrades the anonymous user, account sync, view counts |
+| `MEDIA_BASE_URL` | Cloudflare media Worker, e.g. `https://kahani-media.<account>.workers.dev`: catalog from `catalog/v1.json` (ETag), poster paths `p/...` |
 | `FUNCTIONS_URL` | Edge Functions base; default `SUPABASE_URL/functions/v1` (`video-token`) |
 | `OFFLINE_GRACE_DAYS` | days a downloaded non-free episode plays without re-checking the entitlement (default 7) |
 

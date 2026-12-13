@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { env, missingRequired, type AppEnv } from '../lib/env';
+import { userJwtOnlyFetch } from '../lib/supabaseFetch';
 import { parseAnalytics } from '../lib/analytics';
 import { istDate } from '../lib/ist';
 import { fileExt } from '../lib/validation';
@@ -65,8 +66,10 @@ export class SupabaseApi implements Api {
     const missing = missingRequired(this.cfg).filter((k) => k !== 'VITE_MEDIA_BASE_URL');
     if (missing.length)
       throw new ConfigError(`Not configured: ${missing.join(', ')}. Copy admin/.env.example to .env.local (or set them in Cloudflare Pages) and rebuild.`);
-    this.client = createClient(this.cfg.supabaseUrl, this.cfg.supabaseAnonKey, {
+    // Publishable key (sb_publishable_…) in `apikey`; Authorization = the admin's JWT only.
+    this.client = createClient(this.cfg.supabaseUrl, this.cfg.supabasePublishableKey, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+      global: { fetch: userJwtOnlyFetch() },
     });
     return this.client;
   }
@@ -139,8 +142,8 @@ export class SupabaseApi implements Api {
       res = await fetch(`${this.cfg.functionsUrl}/${name}`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: this.cfg.supabaseAnonKey,
+          Authorization: `Bearer ${token}`, // the signed-in admin's JWT
+          apikey: this.cfg.supabasePublishableKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body ?? {}),

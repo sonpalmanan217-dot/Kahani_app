@@ -1,5 +1,6 @@
 // Request authentication helpers.
 import { timingSafeEqual } from "./encoding.ts";
+import { type EnvGet, trustedServiceKeys } from "./env.ts";
 import type { AuthUser, Rest } from "./rest.ts";
 import { pgrstValue } from "./rest.ts";
 
@@ -9,13 +10,17 @@ export function bearer(req: Request): string | null {
   return m ? m[1].trim() : null;
 }
 
-/** True when the caller presents the service role key (Hermes, packager, cron). */
-export function isServiceCaller(req: Request, serviceKey: string | undefined): boolean {
-  if (!serviceKey) return false;
-  const candidates = [bearer(req), req.headers.get("apikey")];
-  // The apikey header alone is not proof for legacy JWT keys (anon key is public too),
-  // but the anon key never equals the service key, so an exact match is safe.
-  return candidates.some((c) => c !== null && c !== "" && timingSafeEqual(c, serviceKey));
+/**
+ * True when the caller presents a server secret key (pg_cron, packager,
+ * Hermes' in-process calls): a new sb_secret_ key in the `apikey` header, or,
+ * only on setups without new keys, the legacy service_role key in `apikey` or
+ * `Authorization: Bearer`. The publishable / anon key never matches.
+ */
+export function isServiceCaller(req: Request, env: EnvGet): boolean {
+  const keys = trustedServiceKeys(env);
+  const matches = (c: string | null, list: string[]) =>
+    c !== null && c !== "" && list.some((k) => k !== "" && timingSafeEqual(c, k));
+  return matches(req.headers.get("apikey"), keys.apikey) || matches(bearer(req), keys.bearer);
 }
 
 export async function userFromRequest(req: Request, rest: Rest): Promise<AuthUser | null> {
@@ -36,9 +41,9 @@ export type Caller =
   | { kind: "service" }
   | { kind: "admin"; user: AuthUser; role: "owner" | "editor" };
 
-/** Service key or signed-in admin; null otherwise. */
-export async function adminOrService(req: Request, rest: Rest, serviceKey: string | undefined): Promise<Caller | null> {
-  if (isServiceCaller(req, serviceKey)) return { kind: "service" };
+/** Service key or signed-in admin (user JWT in Authorization); null otherwise. */
+export async function adminOrService(req: Request, rest: Rest, env: EnvGet): Promise<Caller | null> {
+  if (isServiceCaller(req, env)) return { kind: "service" };
   const user = await userFromRequest(req, rest);
   if (!user) return null;
   const role = await adminRole(rest, user.id);

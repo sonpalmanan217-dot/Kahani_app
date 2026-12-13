@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../config.dart';
 import '../state/user_prefs.dart';
 import 'auth_service.dart';
+import 'supabase_headers.dart';
 
 /// Keeps My List, likes and watch progress in the viewer's account, and
 /// reports views.
@@ -122,9 +123,7 @@ class UserSyncService {
     final uri = Uri.parse('${AppConfig.supabaseUrl}/rest/v1/$path').replace(queryParameters: query);
     final req = http.Request(method, uri)
       ..headers.addAll({
-        'apikey': AppConfig.supabaseAnonKey,
-        'Authorization': 'Bearer $jwt',
-        'Content-Type': 'application/json',
+        ...supabaseHeaders(accessToken: jwt, json: true),
         'Accept': 'application/json',
         'Prefer': ?prefer,
       });

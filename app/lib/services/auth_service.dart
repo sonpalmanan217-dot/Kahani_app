@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import 'platform_extras.dart';
 import 'social_sign_in.dart';
+import 'supabase_headers.dart';
 
 export 'social_sign_in.dart' show SocialProvider;
 
@@ -286,11 +287,10 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Map<String, String> _headers({String? bearer}) => {
-    'apikey': AppConfig.supabaseAnonKey,
-    'Content-Type': 'application/json',
-    'Authorization': 'Bearer ${bearer ?? AppConfig.supabaseAnonKey}',
-  };
+  /// Publishable key in `apikey`; the user's access token (when given) as
+  /// the Bearer. Without one (anonymous sign-up, refresh, OTP, id-token
+  /// sign-in) there is no Authorization header at all.
+  Map<String, String> _headers({String? bearer}) => supabaseHeaders(accessToken: bearer, json: true);
 
   Uri _auth(String path) => Uri.parse('${AppConfig.supabaseUrl}/auth/v1/$path');
 

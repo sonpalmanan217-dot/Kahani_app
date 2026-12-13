@@ -1,10 +1,27 @@
 import java.util.Properties
 
-// Release signing: create android/key.properties (see README).
+// Release signing: android/key.properties (git-ignored), four keys:
+//   storeFile=/Users/<you>/kahani-keys/kahani-upload.jks
+//   storePassword=...
+//   keyAlias=upload
+//   keyPassword=...
+// storeFile is an absolute path (recommended: keep the .jks OUTSIDE the repo),
+// a "~/" path, or a path relative to android/ (the folder holding
+// key.properties), NOT android/app. See docs/SUBMIT_TODAY.md step 10.
+val keyPropsFile: File = rootProject.file("key.properties")
 val keyProps = Properties().apply {
-    val f = rootProject.file("key.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+    if (keyPropsFile.exists()) keyPropsFile.inputStream().use { load(it) }
 }
+val signingKeyNames = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+val missingSigningKeys = signingKeyNames.filter { keyProps.getProperty(it).isNullOrBlank() }
+val releaseStoreFile: File? = keyProps.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+    if (it.startsWith("~/")) File(System.getProperty("user.home"), it.substring(2)) else rootProject.file(it)
+}
+val hasReleaseSigning = keyPropsFile.exists() && missingSigningKeys.isEmpty() && releaseStoreFile?.isFile == true
+
+// AdMob APP id (with "~", not an ad unit id) from android/gradle.properties or -PADMOB_APP_ID.
+val testAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
+val admobAppId: String? = (project.findProperty("ADMOB_APP_ID") as String?)?.trim()?.takeIf { it.isNotEmpty() }
 
 // Store builds must have a real signing key and AdMob app id. For a local
 // test build without them pass -PALLOW_DEBUG_RELEASE=true (or put
@@ -17,13 +34,32 @@ gradle.taskGraph.whenReady {
             (t.name.startsWith("assemble") || t.name.startsWith("bundle"))
     }
     if (releasing && !allowDebugRelease) {
-        val missing = mutableListOf<String>()
-        if (!keyProps.containsKey("storeFile")) missing += "android/key.properties (release signing key)"
-        if (project.findProperty("ADMOB_APP_ID") == null) missing += "ADMOB_APP_ID in android/gradle.properties"
-        if (missing.isNotEmpty()) {
+        val problems = mutableListOf<String>()
+        if (!keyPropsFile.exists()) {
+            problems += "android/key.properties not found (expected at ${keyPropsFile.path}). " +
+                "Create it with storeFile, storePassword, keyAlias and keyPassword."
+        } else {
+            if (missingSigningKeys.isNotEmpty()) {
+                problems += "android/key.properties is missing or has empty: " + missingSigningKeys.joinToString(", ")
+            }
+            if (releaseStoreFile != null && !releaseStoreFile.isFile) {
+                problems += "storeFile does not exist: ${releaseStoreFile.path} " +
+                    "(use an absolute path; a relative path is resolved from android/, not android/app)"
+            }
+        }
+        when {
+            admobAppId == null ->
+                problems += "ADMOB_APP_ID missing: add ADMOB_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY " +
+                    "to android/gradle.properties (AdMob > Apps > Kahani (Android) > App settings > App ID)"
+            admobAppId.startsWith("ca-app-pub-3940256099942544") ->
+                problems += "ADMOB_APP_ID is Google's TEST app id; use Kahani's real Android AdMob app id"
+            !admobAppId.contains("~") ->
+                problems += "ADMOB_APP_ID=$admobAppId looks like an ad UNIT id; the APP id contains \"~\""
+        }
+        if (problems.isNotEmpty()) {
             throw GradleException(
-                "Release build is missing: " + missing.joinToString("; ") +
-                    ". See README section 5, or pass -PALLOW_DEBUG_RELEASE=true for a local test build."
+                "Release build refused:\n  - " + problems.joinToString("\n  - ") +
+                    "\nSee docs/SUBMIT_TODAY.md step 10, or pass -PALLOW_DEBUG_RELEASE=true for a local test build."
             )
         }
     }
@@ -51,6 +87,15 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    // Release builds run "lint vital". AGP 9's lint needs Java 21 (it calls
+    // List.removeLast()); on JDK 17 it crashes inside plugin modules
+    // (e.g. :firebase_core:lintVitalAnalyzeRelease, NoSuchMethodError). So it
+    // runs only on JDK 21+. Install JDK 21 (brew install openjdk@21, then
+    // flutter config --jdk-dir=...) to get the release lint check back.
+    lint {
+        checkReleaseBuilds = JavaVersion.current() >= JavaVersion.VERSION_21
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -69,24 +114,24 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["admobAppId"] =
-            (project.findProperty("ADMOB_APP_ID") as String?) ?: "ca-app-pub-3940256099942544~3347511713"
+        manifestPlaceholders["admobAppId"] = admobAppId ?: testAdmobAppId
     }
 
     signingConfigs {
-        if (keyProps.containsKey("storeFile")) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(keyProps["storeFile"] as String)
-                storePassword = keyProps["storePassword"] as String
-                keyAlias = keyProps["keyAlias"] as String
-                keyPassword = keyProps["keyPassword"] as String
+                storeFile = releaseStoreFile
+                storePassword = keyProps.getProperty("storePassword")
+                keyAlias = keyProps.getProperty("keyAlias")
+                keyPassword = keyProps.getProperty("keyPassword")
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = if (keyProps.containsKey("storeFile")) {
+            // Debug key only for -PALLOW_DEBUG_RELEASE=true test builds (the check above refuses otherwise).
+            signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

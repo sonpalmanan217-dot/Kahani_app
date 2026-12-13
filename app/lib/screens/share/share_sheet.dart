@@ -84,8 +84,11 @@ class _ShareSheetState extends State<ShareSheet> with TickerProviderStateMixin {
   }
 
   /// The caption as typed, with the link added back if the viewer removed it.
-  String _captionText(Uri link) {
+  /// No link in this build (no share-link base, no store page yet): the
+  /// caption as typed, or the generated one if the viewer cleared it.
+  String _captionText(Episode ep, Uri? link) {
     final text = _caption.text.trim();
+    if (link == null) return text.isEmpty ? ShareService.captionFor(S.of(context), ep) : text;
     final shown = ShareService.displayLink(link);
     if (text.contains(shown) || text.contains(link.toString())) return text;
     return text.isEmpty ? link.toString() : '$text\n$link';
@@ -117,7 +120,7 @@ class _ShareSheetState extends State<ShareSheet> with TickerProviderStateMixin {
     final service = context.read<ShareService>();
     final s = S.of(context);
     final link = ShareService.linkFor(ep);
-    final caption = _captionText(link);
+    final caption = _captionText(ep, link);
     final origin = _origin();
     setState(() {
       _busy = target;
@@ -624,23 +627,26 @@ class _PreviewCard extends StatelessWidget {
                           ),
                         ),
                         if (code.isNotEmpty) ...[const SizedBox(height: 6), CodeTicket(code, onDark: true)],
-                        const SizedBox(height: 6),
                         // The full link, never cut: viewers of the Status image type it.
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            link,
-                            maxLines: 1,
-                            style: KText.label.copyWith(
-                              fontSize: 9,
-                              height: 12 / 9,
-                              letterSpacing: 0,
-                              fontWeight: FontWeight.w500,
-                              color: const Color(0xB3FFFFFF),
+                        // No link in this build (no SHARE_BASE_URL / store page): the code alone.
+                        if (link.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              link,
+                              maxLines: 1,
+                              style: KText.label.copyWith(
+                                fontSize: 9,
+                                height: 12 / 9,
+                                letterSpacing: 0,
+                                fontWeight: FontWeight.w500,
+                                color: const Color(0xB3FFFFFF),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),

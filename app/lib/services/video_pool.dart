@@ -22,6 +22,7 @@ class VideoReleased implements Exception {
 /// final pool = context.read<VideoPool>();
 /// final c = await pool.episode(ep, startAt: prefs.positionOf(ep.id));
 /// pool.prefetchEpisode(next);          // token only, no media traffic
+/// pool.prefetchShorts(upcoming);       // Shorts: ~10 tokens per call
 /// pool.preloadEpisode(next);           // once the current one plays well
 /// pool.pin(ep.id);                     // never evicted while on screen
 /// ```
@@ -168,6 +169,15 @@ class VideoPool {
     final t = tokens;
     if (s == null || t == null || !t.enabled || _slots.containsKey(shortKey(s.id))) return;
     unawaited(t.short(s).then<void>((_) {}, onError: (_) {}));
+  }
+
+  /// Tokens for the clips coming up in the Shorts feed ([upcoming], in
+  /// order, current first): about 10 per `video-token` call, fetched only
+  /// when the next few have none (VideoTokenService.prefetchShorts).
+  void prefetchShorts(List<Short> upcoming) {
+    final t = tokens;
+    if (t == null || !t.enabled || upcoming.isEmpty) return;
+    unawaited(t.prefetchShorts(upcoming));
   }
 
   /// Starts loading without waiting. Call once the current video plays

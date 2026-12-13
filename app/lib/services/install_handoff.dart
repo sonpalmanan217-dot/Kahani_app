@@ -116,7 +116,7 @@ Uri? linkFromInstallReferrer(String? referrer) {
 
 /// The clipboard text the share page leaves for a new iPhone install:
 /// `kahani:K482`, `kahani:e/<id>`, or a share link on [shareBaseUrl]'s host
-/// (`https://kahani.app/k482`, `/e/<id>`). Anything else → null.
+/// (`<SHARE_BASE_URL>/k482`, `/e/<id>`). Anything else → null.
 Uri? linkFromClipboard(String? text, {required String shareBaseUrl}) {
   final t = text?.trim() ?? '';
   if (t.isEmpty || t.length > 300) return null;

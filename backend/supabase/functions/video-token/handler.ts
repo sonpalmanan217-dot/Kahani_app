@@ -9,6 +9,14 @@
 // 401 { error: "unauthorized" }        403 { error: "locked", reason: "needs_ad"|"needs_premium"|"offline_needs_premium" }
 // 404 { error: "not_found" }           429 { error: "rate_limited" } (+ Retry-After)
 // 503 { error: "auth_unavailable" } (+ Retry-After): Supabase Auth is struggling; retry, do not lock.
+// 413 { error: "too_large" } (body over 8 KB)
+//
+// Shorts in a batch (the app fetches the next ~10 Shorts' tokens in one call):
+// POST { kind: "short", ids: ["sh-1", "sh-2", ...] }   (1-10 ids, MAX_BATCH_IDS)
+// 200 { kind: "short", items: [{ url, expires_at, expires_in, watermark, protected, kind, id, offline }],
+//       missing: ["<id>", ...] }   (missing = not found / not published / not out yet / hidden series)
+// Same rules per id as one by one; counts as ids.length against SHORT_TOKEN_PER_HOUR. Episodes
+// and offline tokens are never batched (400). The single-id request above is unchanged.
 //
 // Rate limits (per user, fixed hour): episodes VIDEO_TOKEN_PER_HOUR (300), shorts
 // SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds. Once limited,
@@ -45,7 +53,10 @@ export interface VideoTokenDb {
     count: number,
     now: Date,
   ): Promise<string[]>;
-  rateLimit(userId: string, bucket: string, windowSec: number, max: number): Promise<boolean>;
+  /** Counts `weight` hits (default 1) in the window; false once over `max`. */
+  rateLimit(userId: string, bucket: string, windowSec: number, max: number, weight?: number): Promise<boolean>;
+  /** Several rows in one query (batch requests); missing ids are simply absent. */
+  getRows(kind: Kind, ids: string[]): Promise<MediaRow[]>;
 }
 
 export interface VideoTokenDeps {
@@ -55,6 +66,10 @@ export interface VideoTokenDeps {
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
+/** Most Shorts one batch request may ask for. */
+export const MAX_BATCH_IDS = 10;
+/** Request body cap (a full batch is ~1.4 KB). */
+export const MAX_BODY_BYTES = 8 * 1024;
 
 export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) => Promise<Response> {
   const { db, env } = deps;
@@ -82,9 +97,22 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     }
     if (!user) return json({ error: "unauthorized" }, 401);
 
-    let body: { kind?: unknown; id?: unknown; offline?: unknown; ad_completed?: unknown; ad_unlocked?: unknown };
+    let body: {
+      kind?: unknown;
+      id?: unknown;
+      ids?: unknown;
+      offline?: unknown;
+      ad_completed?: unknown;
+      ad_unlocked?: unknown;
+    };
+    if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) {
+      return json({ error: "too_large" }, 413);
+    }
     try {
-      body = await req.json();
+      const text = await req.text();
+      if (text.length > MAX_BODY_BYTES) return json({ error: "too_large" }, 413);
+      body = JSON.parse(text);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
     } catch {
       return json({ error: "bad_request", detail: "JSON body required" }, 400);
     }
@@ -93,6 +121,16 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       : body.kind === "episode" || body.kind === undefined
       ? "episode"
       : null;
+    if (body.ids !== undefined) {
+      const ids = Array.isArray(body.ids) ? [...new Set(body.ids)] : [];
+      if (kind !== "short" || body.offline === true) {
+        return json({ error: "bad_request", detail: "batches are for shorts playback only" }, 400);
+      }
+      if (ids.length === 0 || ids.length > MAX_BATCH_IDS || !ids.every((x) => typeof x === "string" && ID_RE.test(x))) {
+        return json({ error: "bad_request", detail: `ids: 1-${MAX_BATCH_IDS} short ids` }, 400);
+      }
+      return await shortBatch(user, ids as string[]);
+    }
     const id = typeof body.id === "string" ? body.id : "";
     if (!kind || !ID_RE.test(id)) return json({ error: "bad_request", detail: "kind and id required" }, 400);
     const offline = body.offline === true;
@@ -105,12 +143,8 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     // when it says no, the other results are dropped. The ad-unlock lookup runs for
     // every episode (cheap primary-key read) and is used only for 'ad' parts.
     const limitKey = `${user.id}|${limit.bucket}`;
-    const until = limitedUntil.get(limitKey);
-    if (until !== undefined) {
-      const left = Math.ceil((until - now().getTime()) / 1000);
-      if (left > 0) return rateLimited(left);
-      limitedUntil.delete(limitKey);
-    }
+    const early = knownLimited(limitKey);
+    if (early) return early;
     const allowed = db.rateLimit(user.id, limit.bucket, 3600, limit.max);
     const facts = Promise.all([
       db.getRow(kind, id),
@@ -119,12 +153,7 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       kind === "episode" ? db.hasAdUnlock(user.id, id) : Promise.resolve(false),
     ]);
     facts.catch(() => {}); // may be dropped unread (rate limited); errors surface on await below
-    if (!await allowed) {
-      const retry = 3600 - (Math.floor(now().getTime() / 1000) % 3600);
-      if (limitedUntil.size >= 10_000) limitedUntil.clear(); // bounded memory
-      limitedUntil.set(limitKey, now().getTime() + retry * 1000);
-      return rateLimited(retry);
-    }
+    if (!await allowed) return limitReached(limitKey);
 
     const [row, admin, premiumUntil, unlocked] = await facts;
     // Exclusive series are Premium-only: an ad unlock never opens them.
@@ -162,48 +191,117 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
     // Legacy/demo rows: public mp4/HLS URL, no token.
     if (!r.media_path) {
       if (!r.video_url) return json({ error: "not_found", detail: "no video yet" }, 404);
-      return json({
-        kind,
-        id,
-        url: r.video_url,
-        expires_at: null,
-        expires_in: null,
-        watermark: decision.watermark,
-        protected: false,
-      });
+      return json(legacyItem(kind, id, r.video_url, decision.watermark));
     }
 
     if (offline && !decision.premium && !admin && boolEnv(env, "OFFLINE_REQUIRES_PREMIUM", false)) {
       return json({ error: "locked", reason: "offline_needs_premium" }, 403);
     }
+    const minted = await mint(kind, id, r.media_path, user.id, decision.watermark, offline, t);
+    if ("error" in minted) return json({ error: "server_misconfigured", detail: minted.error }, 500);
+    return json(minted);
+  }
+
+  /** Answers 429 at once for a user this instance already limited (no database work). */
+  function knownLimited(limitKey: string): Response | null {
+    const until = limitedUntil.get(limitKey);
+    if (until === undefined) return null;
+    const left = Math.ceil((until - now().getTime()) / 1000);
+    if (left > 0) return rateLimited(left);
+    limitedUntil.delete(limitKey);
+    return null;
+  }
+
+  function limitReached(limitKey: string): Response {
+    const retry = 3600 - (Math.floor(now().getTime() / 1000) % 3600);
+    if (limitedUntil.size >= 10_000) limitedUntil.clear(); // bounded memory
+    limitedUntil.set(limitKey, now().getTime() + retry * 1000);
+    return rateLimited(retry);
+  }
+
+  function legacyItem(kind: Kind, id: string, url: string, watermark: boolean) {
+    return { kind, id, url, expires_at: null, expires_in: null, watermark, protected: false };
+  }
+
+  /** Signed playback URL for one HLS row, or what is misconfigured. */
+  async function mint(
+    kind: Kind,
+    id: string,
+    mediaPath: string,
+    userId: string,
+    watermark: boolean,
+    offline: boolean,
+    t: Date,
+  ) {
     const secret = env("MEDIA_TOKEN_SECRET");
     const base = (env("MEDIA_BASE_URL") ?? "").replace(/\/+$/, "");
-    const scopes = scopesForMediaPath(r.media_path);
-    if (!secret || !base) {
-      return json({ error: "server_misconfigured", detail: "MEDIA_TOKEN_SECRET / MEDIA_BASE_URL" }, 500);
-    }
-    if (!scopes) return json({ error: "server_misconfigured", detail: "bad media_path" }, 500);
-
+    if (!secret || !base) return { error: "MEDIA_TOKEN_SECRET / MEDIA_BASE_URL" } as const;
+    const scopes = scopesForMediaPath(mediaPath);
+    if (!scopes) return { error: "bad media_path" } as const;
     const ttl = offline ? OFFLINE_TTL_SEC : PLAYBACK_TTL_SEC;
     const exp = Math.floor(t.getTime() / 1000) + ttl;
     const token = await signToken(secret, {
       s: scopes.s,
       k: scopes.k,
-      u: user.id,
+      u: userId,
       exp,
-      w: decision.watermark ? 1 : 0,
+      w: watermark ? 1 : 0,
       ...(offline ? { o: 1 as const } : {}),
     });
-    return json({
+    return {
       kind,
       id,
-      url: `${base}/${r.media_path}?t=${token}`,
+      url: `${base}/${mediaPath}?t=${token}`,
       expires_at: new Date(exp * 1000).toISOString(),
       expires_in: ttl,
-      watermark: decision.watermark,
+      watermark,
       protected: true,
       offline,
-    });
+    };
+  }
+
+  /**
+   * Playback URLs for several Shorts in one call. Every id gets the single-id
+   * rules (decideAccess: published, out already, series not hidden; admins see
+   * anything) and counts against the Shorts hourly limit.
+   */
+  async function shortBatch(user: AuthUser, ids: string[]): Promise<Response> {
+    const max = intEnv(env, "SHORT_TOKEN_PER_HOUR", 1500);
+    const limitKey = `${user.id}|video_token_short`;
+    const early = knownLimited(limitKey);
+    if (early) return early;
+    const allowed = db.rateLimit(user.id, "video_token_short", 3600, max, ids.length);
+    const facts = Promise.all([db.getRows("short", ids), db.isAdmin(user.id)]);
+    facts.catch(() => {}); // may be dropped unread (rate limited)
+    if (!await allowed) return limitReached(limitKey);
+    const [rows, admin] = await facts;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const t = now();
+    const items: Record<string, unknown>[] = [];
+    const missing: string[] = [];
+    for (const id of ids) {
+      const row = byId.get(id) ?? null;
+      const decision = decideAccess("short", row, { isAdmin: admin, premiumUntil: null, hasAdUnlock: false }, t);
+      if (!decision.ok || !row || (!row.media_path && !row.video_url)) {
+        missing.push(id);
+        continue;
+      }
+      if (!row.media_path) {
+        items.push(legacyItem("short", id, row.video_url, decision.watermark));
+        continue;
+      }
+      const minted = await mint("short", id, row.media_path, user.id, decision.watermark, false, t);
+      if ("error" in minted) {
+        if (minted.error !== "bad media_path") {
+          return json({ error: "server_misconfigured", detail: minted.error }, 500);
+        }
+        console.error("video-token: bad media_path on short", id);
+        missing.push(id);
+        continue;
+      }
+      items.push(minted);
+    }
+    return json({ kind: "short", items, missing });
   }
 
   return async (req: Request) => {

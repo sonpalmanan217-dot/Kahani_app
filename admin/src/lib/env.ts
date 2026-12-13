@@ -1,6 +1,7 @@
 export interface AppEnv {
   supabaseUrl: string;
-  supabaseAnonKey: string;
+  /** Supabase publishable key (sb_publishable_…). Public: it ships to the browser. */
+  supabasePublishableKey: string;
   mediaBaseUrl: string;
   functionsUrl: string;
   demo: boolean;
@@ -13,6 +14,8 @@ export interface EnvCheck {
   ok: boolean;
   required: boolean;
   help: string;
+  /** Set when the value is present but must not be used (e.g. a secret key). */
+  problem?: string;
 }
 
 const trimSlash = (s: string) => s.trim().replace(/\/+$/, '');
@@ -24,7 +27,8 @@ export function readEnv(raw: Record<string, string | boolean | undefined>): AppE
   const demoRaw = s('VITE_DEMO').trim().toLowerCase();
   return {
     supabaseUrl,
-    supabaseAnonKey: s('VITE_SUPABASE_ANON_KEY').trim(),
+    // VITE_SUPABASE_ANON_KEY = the old name (legacy anon JWT), read when the new one is empty.
+    supabasePublishableKey: (s('VITE_SUPABASE_PUBLISHABLE_KEY').trim() || s('VITE_SUPABASE_ANON_KEY').trim()),
     mediaBaseUrl: trimSlash(s('VITE_MEDIA_BASE_URL')),
     functionsUrl: fn || (supabaseUrl ? `${supabaseUrl}/functions/v1` : ''),
     demo: demoRaw === '1' || demoRaw === 'true' || demoRaw === 'yes',
@@ -32,6 +36,33 @@ export function readEnv(raw: Record<string, string | boolean | undefined>): AppE
 }
 
 const isHttpUrl = (v: string) => /^https?:\/\/[^\s/]+/.test(v);
+
+/** JWT payload of a legacy key, or null. */
+function jwtRole(v: string): string | null {
+  const parts = v.split('.');
+  if (parts.length !== 3 || !v.startsWith('eyJ')) return null;
+  try {
+    const json = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const role = (JSON.parse(json) as { role?: unknown }).role;
+    return typeof role === 'string' ? role : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why this key must not be in the browser, or null when it is a usable public
+ * key: the publishable key (sb_publishable_…) or, until Supabase retires it, the
+ * legacy anon key.
+ */
+export function publicKeyProblem(v: string): string | null {
+  if (!v) return null;
+  if (v.startsWith('sb_secret_'))
+    return 'This is a SECRET key (sb_secret_…): never put it in the admin panel. Rotate it and use the publishable key.';
+  if (jwtRole(v) === 'service_role')
+    return 'This is the service_role key: never put it in the admin panel. Rotate it and use the publishable key.';
+  return null;
+}
 
 /** Short masked preview of a key so the owner can tell which one is configured. */
 export function maskKey(v: string): string {
@@ -51,12 +82,18 @@ export function checkEnv(env: AppEnv): EnvCheck[] {
       help: 'Supabase › Project Settings › API › Project URL',
     },
     {
-      key: 'VITE_SUPABASE_ANON_KEY',
-      label: 'Supabase anon key',
-      value: maskKey(env.supabaseAnonKey),
-      ok: env.supabaseAnonKey.length > 20,
+      key: 'VITE_SUPABASE_PUBLISHABLE_KEY',
+      label: 'Supabase publishable key',
+      value: maskKey(env.supabasePublishableKey),
+      ok: env.supabasePublishableKey.length > 20 && !publicKeyProblem(env.supabasePublishableKey),
       required: true,
-      help: 'Supabase › Project Settings › API › anon public key (never the service_role key)',
+      help:
+        'Supabase › Project Settings › API Keys › Publishable key (sb_publishable_…). Never a secret key. ' +
+        'The old VITE_SUPABASE_ANON_KEY is still read when this is empty.',
+      problem: publicKeyProblem(env.supabasePublishableKey) ??
+        (env.supabasePublishableKey.startsWith('eyJ')
+          ? 'Legacy anon key: it stops working when Supabase retires legacy keys (2027). Switch to the publishable key.'
+          : undefined),
     },
     {
       key: 'VITE_MEDIA_BASE_URL',

@@ -8,28 +8,42 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/models.dart';
+import 'supabase_headers.dart';
 
 /// Our own product analytics (no third-party SDK, no ad identifiers).
 ///
 /// Events are queued in SharedPreferences and sent in batches to the `track`
 /// Edge Function (backend/supabase/functions/track) with the viewer's
-/// Supabase token: every [flushEvery] (60 s), when the app goes to the
-/// background, or when [maxBatch] events are waiting. The server only keeps
+/// Supabase token: every [flushEvery] (5 min, and only when something is
+/// waiting), when the app goes to the background ([onPause]), or when
+/// [maxBatch] (200) events are waiting. A typical session therefore costs one
+/// or two calls of the `track` function (Supabase counts every call). The
+/// server takes at most 200 events per batch (`MAX_EVENTS` in
+/// track/events.ts): keep [maxBatch] at or below it. The server only keeps
 /// daily counts (admin panel › Analytics), never the raw events.
+///
+/// Nothing is lost between flushes: the queue is saved on the phone (a few
+/// seconds after each event and when the app goes to the background), and a
+/// batch that was sent but not confirmed keeps its id, even across a restart,
+/// so the server drops it if it already counted it.
 ///
 /// Off when there is no backend (demo) and in tests. Call sites use the
 /// global [Analytics.I] one-liners; before [Analytics.install] they do nothing.
+///
+/// The viewer can opt out (Profile › "Share usage data", [allowed]): nothing
+/// is queued or sent while that is off, and the waiting queue is deleted.
 class Analytics {
   Analytics(
     this._prefs, {
     required Future<String?> Function({bool forceRefresh}) accessToken,
     bool? enabled,
+    bool allowed = true,
     http.Client? client,
     String? endpoint,
     TargetPlatform? platform,
-    this.flushEvery = const Duration(seconds: 60),
-    this.maxBatch = 50,
-    this.maxQueue = 500,
+    this.flushEvery = defaultFlushEvery,
+    this.maxBatch = defaultMaxBatch,
+    this.maxQueue = 1000,
     DateTime Function()? clock,
   }) : _token = accessToken,
        enabled = enabled ?? (enabledByConfig && AppConfig.hasBackend && AppConfig.functionsUrl.isNotEmpty),
@@ -37,8 +51,14 @@ class Analytics {
        _endpoint = endpoint ?? '${AppConfig.functionsUrl}/track',
        _platform = platform ?? defaultTargetPlatform,
        _clock = clock ?? DateTime.now {
+    _allowed = allowed;
     _load();
   }
+
+  static const defaultFlushEvery = Duration(minutes: 5);
+
+  /// Same as the server's per-batch limit (MAX_EVENTS in track/events.ts).
+  static const defaultMaxBatch = 200;
 
   /// `--dart-define=ANALYTICS=false` turns analytics off.
   static const enabledByConfig = bool.fromEnvironment('ANALYTICS', defaultValue: true);
@@ -65,6 +85,7 @@ class Analytics {
     : _prefs = null,
       _token = _noToken,
       enabled = false,
+      _allowed = false,
       _client = null,
       _endpoint = '',
       _platform = TargetPlatform.android,
@@ -78,6 +99,7 @@ class Analytics {
   final SharedPreferences? _prefs;
   final Future<String?> Function({bool forceRefresh}) _token;
   final bool enabled;
+  late bool _allowed;
   final http.Client? _client;
   final String _endpoint;
   final TargetPlatform _platform;
@@ -113,16 +135,52 @@ class Analytics {
   @visibleForTesting
   List<Map<String, Object?>> get queued => List.unmodifiable(_queue);
 
+  /// The viewer allows usage data (UserPrefs.shareUsageData).
+  bool get allowed => _allowed;
+
+  /// Turning it off drops everything waiting (memory and storage) and stops
+  /// queueing and sending; turning it back on starts fresh.
+  set allowed(bool v) {
+    if (v == _allowed) return;
+    _allowed = v;
+    if (v) return;
+    _queue.clear();
+    _pendingId = null;
+    _pendingCount = 0;
+    _firstOpen = false;
+    _installPending = false;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    final p = _prefs;
+    if (p != null && enabled) {
+      unawaited(p.remove(queueKey));
+      unawaited(p.remove(installPendingKey));
+    }
+  }
+
+  /// Configured on AND allowed by the viewer.
+  bool get _on => enabled && _allowed;
+
   void _load() {
     final p = _prefs;
     if (p == null || !enabled) return;
     try {
-      final raw = p.getString(queueKey);
+      final raw = _allowed ? p.getString(queueKey) : null;
+      // Opted out: a queue left from before is never sent.
+      if (!_allowed) unawaited(p.remove(queueKey));
       if (raw != null) {
         final m = jsonDecode(raw) as Map<String, dynamic>;
         _seq = (m['seq'] as num?)?.toInt() ?? 0;
         for (final e in (m['q'] as List? ?? const [])) {
           if (e is Map) _queue.add(e.cast<String, Object?>());
+        }
+        // A batch sent just before the app was closed: resend it with the
+        // same id, so the server drops it if it already counted it.
+        final pid = m['pid'];
+        final pc = (m['pc'] as num?)?.toInt() ?? 0;
+        if (pid is String && pid.isNotEmpty && pc > 0 && pc <= _queue.length) {
+          _pendingId = pid;
+          _pendingCount = pc;
         }
       }
       _started.addAll(p.getStringList(startedKey) ?? const []);
@@ -155,7 +213,7 @@ class Analytics {
 
   /// Queues one event. [props] values: strings, ints, bools.
   void log(String name, [Map<String, Object?> props = const {}]) {
-    if (!enabled) return;
+    if (!_on) return;
     _queue.add({'n': name, 't': _clock().millisecondsSinceEpoch, if (props.isNotEmpty) 'p': props});
     if (_queue.length > maxQueue) {
       // A sent-but-unconfirmed batch at the front stays intact (it is removed
@@ -170,7 +228,7 @@ class Analytics {
   /// Cold start (and resume after 30+ minutes away). [newViewer]: setup not
   /// done yet, so a first open is a new install, not an app update.
   void appOpen({bool newViewer = false}) {
-    if (!enabled) return;
+    if (!_on) return;
     final p = _prefs!;
     final first = newViewer && !(p.getBool(seenKey) ?? false);
     if (!(p.getBool(seenKey) ?? false)) unawaited(p.setBool(seenKey, true));
@@ -187,7 +245,7 @@ class Analytics {
   /// either, the source stays open until the viewer types an app code
   /// ('code') or leaves the app ('organic').
   void installChecked({Uri? link, bool openedByLink = false}) {
-    if (!enabled || !_firstOpen) return;
+    if (!_on || !_firstOpen) return;
     _firstOpen = false;
     if (link != null) {
       _sendInstallSource(_platform == TargetPlatform.iOS ? 'clipboard' : 'referrer');
@@ -210,14 +268,14 @@ class Analytics {
 
   /// Played ≥5 s. Only the first time per episode on this phone.
   void episodeStart(Episode e) {
-    if (!enabled || !_firstTime('s:${e.id}')) return;
+    if (!_on || !_firstTime('s:${e.id}')) return;
     log('episode_start', {'series': e.seriesId, 'ep': e.episodeNumber});
     if (e.episodeNumber == 2 || e.instagramPart2) log('part2_start', {'series': e.seriesId});
   }
 
   /// Played to the end. Only the first time per episode on this phone.
   void episodeComplete(Episode e) {
-    if (!enabled || !_firstTime('c:${e.id}')) return;
+    if (!_on || !_firstTime('c:${e.id}')) return;
     log('episode_complete', {'series': e.seriesId, 'ep': e.episodeNumber});
   }
 
@@ -235,13 +293,14 @@ class Analytics {
 
   /// An app code (K482) from Search or "Came from Instagram?" found its episode.
   void searchCodeUsed() {
+    if (!_on) return;
     log('search_code_used');
     if (_installPending) _sendInstallSource('code');
   }
 
   /// App went to the background: settle the install source, send the queue.
   Future<void> onPause() async {
-    if (!enabled) return;
+    if (!_on) return;
     if (_installPending) _sendInstallSource('organic');
     _save();
     await flush();
@@ -250,7 +309,7 @@ class Analytics {
   /// App came back: counts as an open after 30+ minutes away (daily users).
   void onResume() {
     final last = _lastOpen;
-    if (!enabled || last == null) return;
+    if (!_on || last == null) return;
     if (_clock().difference(last) >= const Duration(minutes: 30)) appOpen();
   }
 
@@ -273,17 +332,26 @@ class Analytics {
 
   void _save() {
     final p = _prefs;
-    if (p == null || !enabled) return;
+    if (p == null || !_on) return;
     _saveTimer?.cancel();
     _saveTimer = null;
-    unawaited(p.setString(queueKey, jsonEncode({'seq': _seq, 'q': _queue})));
+    unawaited(
+      p.setString(
+        queueKey,
+        jsonEncode({
+          'seq': _seq,
+          'q': _queue,
+          if (_pendingId != null) ...{'pid': _pendingId, 'pc': _pendingCount},
+        }),
+      ),
+    );
   }
 
   // ------------------------------------------------------------ sending
 
   /// Sends queued events (one batch at a time). Never throws.
   Future<void> flush() {
-    if (!enabled || _queue.isEmpty) return Future.value();
+    if (!_on || _queue.isEmpty) return Future.value();
     return _sending ??= _send().whenComplete(() => _sending = null);
   }
 
@@ -292,25 +360,27 @@ class Analytics {
     if (until != null && _clock().isBefore(until)) return;
     try {
       final token = await _token(forceRefresh: _forceRefresh);
-      if (token == null || _queue.isEmpty) return;
+      if (token == null || _queue.isEmpty || !_allowed) return;
       _forceRefresh = false;
       final count = _pendingId != null ? math.min(_pendingCount, _queue.length) : math.min(maxBatch, _queue.length);
       if (_pendingId == null || count != _pendingCount) {
         _pendingId = '$_salt-${_seq++}';
         _pendingCount = count;
+        // Remember it before sending, in case the app is closed mid-request.
+        _save();
       }
       final batch = _queue.sublist(0, count);
+      final sentId = _pendingId;
       final res = await _client!
           .post(
             Uri.parse(_endpoint),
-            headers: {
-              'content-type': 'application/json',
-              'authorization': 'Bearer $token',
-              'apikey': AppConfig.supabaseAnonKey,
-            },
+            headers: supabaseHeaders(accessToken: token, json: true),
             body: jsonEncode({'batch': _pendingId, 'events': batch}),
           )
           .timeout(const Duration(seconds: 15));
+      // Opted out while this batch was on its way: the queue was already
+      // deleted (and may hold new events if switched back on); leave it be.
+      if (!_allowed || _pendingId != sentId) return;
       final code = res.statusCode;
       if (code == 200 || code == 400 || code == 413) {
         // Counted (or never countable): drop it.
@@ -324,9 +394,7 @@ class Analytics {
       }
       if (code == 401) _forceRefresh = true;
       final retry = int.tryParse(res.headers['retry-after'] ?? '');
-      _backoffUntil = _clock().add(
-        code == 429 ? Duration(seconds: retry ?? 900) : Duration(seconds: retry ?? 60),
-      );
+      _backoffUntil = _clock().add(code == 429 ? Duration(seconds: retry ?? 900) : Duration(seconds: retry ?? 60));
     } catch (e) {
       // Offline / slow: the queue stays for the next try.
       _backoffUntil = _clock().add(const Duration(seconds: 30));

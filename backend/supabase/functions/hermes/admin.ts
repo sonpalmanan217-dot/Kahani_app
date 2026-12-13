@@ -1,3 +1,4 @@
+import { serviceKey } from "../_shared/env.ts";
 import { pgrstValue } from "../_shared/rest.ts";
 import { createPublishHandler } from "../publish-catalog/handler.ts";
 import {
@@ -56,7 +57,7 @@ async function publish(ctx: Context, dryRun: boolean) {
   const res = await createPublishHandler({ rest, env, now, fetchFn })(
     new Request("https://internal/publish-catalog", {
       method: "POST",
-      headers: { apikey: env("SUPABASE_SERVICE_ROLE_KEY") ?? "" },
+      headers: { apikey: serviceKey(env) },
       body: JSON.stringify({ trigger: "hermes", dry_run: dryRun }),
     }),
   );

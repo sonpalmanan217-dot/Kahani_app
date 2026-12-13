@@ -26,7 +26,8 @@ export interface Rollup {
   dropped: number;
 }
 
-export const MAX_EVENTS = 100;
+/** Events per batch. The app sends up to 200 (Analytics.defaultMaxBatch) every 5 minutes. */
+export const MAX_EVENTS = 200;
 /** Events older than this are dropped (a phone offline for a week). */
 const MAX_AGE_MS = 7 * 86400_000;
 const IST_MS = 330 * 60_000;

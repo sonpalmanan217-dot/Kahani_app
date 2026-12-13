@@ -8,7 +8,7 @@ import '../state/rules.dart';
 export '../state/rules.dart' show LinkTarget, parseLink;
 
 /// Receives deep links (`kahani://episode/<id>`, `kahani://code/K482`,
-/// `https://kahani.app/k482`) and holds the latest one until the app can
+/// `<SHARE_BASE_URL>/k482`) and holds the latest one until the app can
 /// open it (after the splash screen and the first catalog load).
 ///
 /// Splash consumes the pending link via `AppNav.afterSplash`; links that

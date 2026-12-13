@@ -24,6 +24,7 @@ import '../screens/search/search_screen.dart';
 import '../screens/series/series_screen.dart';
 import '../screens/share/share_sheet.dart' as share;
 import '../services/analytics.dart';
+import '../services/premium_service.dart';
 import '../state/access.dart';
 import '../state/catalog.dart';
 import '../state/user_prefs.dart';
@@ -213,7 +214,13 @@ class AppNav {
       toast(context, S.of(context).episodeNotFound);
       return;
     }
-    if (access.gate(ep) != Gate.open) {
+    final gate = access.gate(ep);
+    if (gate == Gate.hidden) {
+      // Not watchable here at all (e.g. a Premium exclusive without Premium).
+      toast(context, S.of(context).episodeNotFound);
+      return;
+    }
+    if (gate != Gate.open) {
       final ok = await showUnlockSheet(context, episodeId);
       if (!ok) return;
     }
@@ -323,7 +330,10 @@ class AppNav {
   // ------------------------------------------------------------ money
 
   /// Paywall. Completes with true if the viewer is Premium afterwards.
+  /// A no-op when Premium cannot be bought on this platform (Android v1).
   static Future<bool> openPremium(BuildContext context) async {
+    final premium = context.read<PremiumService>();
+    if (!premium.available) return premium.isPremium;
     final r = await _nav(context).pushNamed<bool>(Routes.premium);
     return r ?? false;
   }

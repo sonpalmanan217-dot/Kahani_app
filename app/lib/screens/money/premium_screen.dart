@@ -139,9 +139,7 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
     }
   }
 
-  Future<void> _open(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
+  Future<void> _open(Uri uri) async {
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
@@ -156,6 +154,8 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
     final premium = context.watch<PremiumService>();
     final plans = premium.plans;
     final selected = premium.plan(_selected) ?? (plans.isNotEmpty ? plans.first : null);
+    final termsUri = AppConfig.termsUri;
+    final privacyUri = AppConfig.privacyUri;
     final storeMissing = !premium.isDemo && plans.every((p) => p.package == null);
     final canBuy =
         premium.available && !premium.isPremium && selected != null && (premium.isDemo || selected.package != null);
@@ -407,21 +407,23 @@ class _PremiumScreenState extends State<PremiumScreen> with SingleTickerProvider
                                       ),
                                     ),
                                     const SizedBox(height: 4),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Flexible(
-                                          child: _TextLink(label: s.termsShort, onTap: () => _open(AppConfig.termsUrl)),
-                                        ),
-                                        ExcludeSemantics(child: KStar(size: 8, color: c.inkMuted)),
-                                        Flexible(
-                                          child: _TextLink(
-                                            label: s.privacyShort,
-                                            onTap: () => _open(AppConfig.privacyUrl),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                    // Only configured pages (never a dead link).
+                                    if (termsUri != null || privacyUri != null)
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          if (termsUri != null)
+                                            Flexible(
+                                              child: _TextLink(label: s.termsShort, onTap: () => _open(termsUri)),
+                                            ),
+                                          if (termsUri != null && privacyUri != null)
+                                            ExcludeSemantics(child: KStar(size: 8, color: c.inkMuted)),
+                                          if (privacyUri != null)
+                                            Flexible(
+                                              child: _TextLink(label: s.privacyShort, onTap: () => _open(privacyUri)),
+                                            ),
+                                        ],
+                                      ),
                                   ],
                                 ),
                               ),

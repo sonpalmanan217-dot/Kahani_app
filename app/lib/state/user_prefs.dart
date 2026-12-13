@@ -42,6 +42,14 @@ class UserPrefs extends ChangeNotifier {
   static const _kLastPlayed = 'last_played_v3';
   static const _kDemoPremium = 'demo_premium_v3';
 
+  /// When the viewer first continued past the Terms & Privacy notice
+  /// (ISO-8601, UTC). Bump the version if the Terms change materially so
+  /// everyone sees the notice again.
+  static const kLegalAccepted = 'legal_accepted_v1';
+
+  /// "Share usage data" (Profile): our analytics + Crashlytics. On by default.
+  static const kShareUsage = 'share_usage_v1';
+
   late bool _onboardingDone;
   late List<String> _interests;
   late bool _autoplay;
@@ -54,6 +62,8 @@ class UserPrefs extends ChangeNotifier {
   late Set<String> _completed;
   late Set<String> _days;
   String? _lastPlayed;
+  String? _legalAcceptedAt;
+  late bool _shareUsage;
 
   void _load() {
     _onboardingDone = _p.getBool(_kOnboarded) ?? false;
@@ -68,6 +78,8 @@ class UserPrefs extends ChangeNotifier {
     _completed = (_p.getStringList(_kCompleted) ?? const []).toSet();
     _days = (_p.getStringList(_kDays) ?? const []).toSet();
     _lastPlayed = _p.getString(_kLastPlayed);
+    _legalAcceptedAt = _p.getString(kLegalAccepted);
+    _shareUsage = _p.getBool(kShareUsage) ?? true;
   }
 
   static Map<String, int> _decodeIntMap(String? raw) {
@@ -135,6 +147,41 @@ class UserPrefs extends ChangeNotifier {
     _themeMode = m;
     notifyListeners();
     await _p.setString(_kTheme, m.name);
+  }
+
+  /// The viewer has seen the "By continuing you agree to our Terms and
+  /// Privacy Policy" notice and carried on (Interests, FromInsta, Series on a
+  /// first-open link, or Login). Shown until then.
+  bool get legalAccepted => _legalAcceptedAt != null;
+
+  /// When [legalAccepted] was recorded (null if not yet).
+  DateTime? get legalAcceptedAt => _legalAcceptedAt == null ? null : DateTime.tryParse(_legalAcceptedAt!);
+
+  /// Records acceptance once; later calls keep the first time.
+  Future<void> acceptLegal() async {
+    if (_legalAcceptedAt != null) return;
+    _legalAcceptedAt = _clock().toUtc().toIso8601String();
+    notifyListeners();
+    await _p.setString(kLegalAccepted, _legalAcceptedAt!);
+  }
+
+  /// Tests: show the first-run notice again.
+  @visibleForTesting
+  Future<void> debugForgetLegal() async {
+    _legalAcceptedAt = null;
+    notifyListeners();
+    await _p.remove(kLegalAccepted);
+  }
+
+  /// Usage stats (analytics.dart) and crash reports
+  /// (crash_reporting.dart). Read at start-up before anything is sent.
+  bool get shareUsageData => _shareUsage;
+
+  Future<void> setShareUsageData(bool v) async {
+    if (v == _shareUsage) return;
+    _shareUsage = v;
+    notifyListeners();
+    await _p.setBool(kShareUsage, v);
   }
 
   Future<void> completeOnboarding() async {

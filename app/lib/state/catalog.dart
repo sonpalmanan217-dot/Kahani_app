@@ -24,14 +24,23 @@ class SearchResult {
 ///
 /// Loads the cached copy first (instant, offline), then refreshes.
 /// Episodes not out yet (publish_at in the future) are never exposed.
+/// With [hideExclusive], Premium-only (exclusive) series, their episodes and
+/// shorts are not exposed either (a build where Premium cannot be bought).
 class Catalog extends ChangeNotifier {
-  Catalog({required this.repository, this.cache, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  Catalog({required this.repository, this.cache, DateTime Function()? clock, this.hideExclusive = false})
+    : _clock = clock ?? DateTime.now;
 
   final ContentRepository repository;
   final CatalogCache? cache;
+
+  /// Drop exclusive series everywhere: lists, search, codes, links, shorts.
+  /// Set when Premium is unavailable on this platform (e.g. Android v1), so
+  /// there is no Premium-only story the viewer could never watch.
+  final bool hideExclusive;
   final DateTime Function() _clock;
 
   CatalogData _data = CatalogData.empty;
+  List<Short> _shorts = const [];
   bool _loading = false;
   bool _offline = false;
   String? _error;
@@ -155,9 +164,13 @@ class Catalog extends ChangeNotifier {
     _loadedOnce = true;
     if (!_firstLoad.isCompleted) _firstLoad.complete();
     final at = now;
+    final drop = hideExclusive ? {for (final s in data.series) if (s.exclusive) s.id} : const <String>{};
+    final allSeries = drop.isEmpty ? data.series : data.series.where((s) => !drop.contains(s.id)).toList();
+    _shorts = List.unmodifiable(drop.isEmpty ? data.shorts : data.shorts.where((x) => !drop.contains(x.seriesId)));
     final visible = <Episode>[];
     DateTime? nextReveal;
     for (final e in data.episodes) {
+      if (drop.contains(e.seriesId)) continue;
       if (!isScheduled(e, at)) {
         visible.add(e);
       } else if (nextReveal == null || e.publishAt.isBefore(nextReveal)) {
@@ -166,8 +179,8 @@ class Catalog extends ChangeNotifier {
     }
     _nextReveal = nextReveal;
     _genres = List.unmodifiable(List.of(data.genres)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
-    _series = List.unmodifiable(List.of(data.series)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
-    _seriesById = {for (final s in data.series) s.id: s};
+    _series = List.unmodifiable(List.of(allSeries)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
+    _seriesById = {for (final s in allSeries) s.id: s};
     _episodeById = {for (final e in visible) e.id: e};
     _episodeByCode = {for (final e in visible.where((e) => e.hasCode)) e.appCode: e};
     _genreById = {for (final g in data.genres) g.id: g};
@@ -200,7 +213,7 @@ class Catalog extends ChangeNotifier {
 
   /// All visible episodes (already out). Read-only.
   List<Episode> get episodes => _episodes;
-  List<Short> get shorts => List.unmodifiable(_data.shorts);
+  List<Short> get shorts => _shorts;
 
   // ---- Lookups ----
 
@@ -307,7 +320,7 @@ class Catalog extends ChangeNotifier {
   }
 
   Short? shortById(String id) {
-    for (final s in _data.shorts) {
+    for (final s in _shorts) {
       if (s.id == id) return s;
     }
     return null;

@@ -40,15 +40,24 @@ def make_sample(path: str, seconds: int = 6, audio: bool = True) -> None:
     subprocess.run(cmd + [path], check=True)
 
 
+SECRET_KEY = "sb_secret_test-packager-key"
+
+
 class FakeSupabase(http.server.BaseHTTPRequestHandler):
+    """Like the Supabase gateway with new API keys: the sb_secret_ key is accepted
+    in `apikey` only; any Authorization header with it is an error."""
     tables: dict = {}
     calls: list = []
+    authorization_headers: list = []
 
     def log_message(self, *a):
         pass
 
     def _auth_ok(self):
-        return self.headers.get("apikey") == "service-key" and self.headers.get("Authorization") == "Bearer service-key"
+        auth = self.headers.get("Authorization")
+        if auth is not None:
+            self.authorization_headers.append(auth)
+        return self.headers.get("apikey") == SECRET_KEY and auth is None
 
     def _send(self, code, obj=None):
         body = b"" if obj is None else json.dumps(obj).encode()
@@ -259,6 +268,73 @@ class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 64  # upload() opens 8 connections at once; the default 5 resets some
 
 
+class SupabaseKeys(unittest.TestCase):
+    """New API keys: sb_secret_ in `apikey` only; legacy service_role JWT as a fallback."""
+
+    LEGACY = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.c2ln"
+
+    def test_secret_key_wins_over_legacy(self):
+        from supabase_rest import secret_key_from_env
+        self.assertEqual(secret_key_from_env({"SUPABASE_SECRET_KEY": " sb_secret_a ",
+                                              "SUPABASE_SERVICE_ROLE_KEY": self.LEGACY}), "sb_secret_a")
+        self.assertEqual(secret_key_from_env({"SUPABASE_SECRET_KEY": "", "SUPABASE_SERVICE_ROLE_KEY": self.LEGACY}),
+                         self.LEGACY)
+        self.assertEqual(secret_key_from_env({}), "")
+
+    def test_headers_never_carry_a_non_jwt_bearer(self):
+        from supabase_rest import key_headers
+        self.assertEqual(key_headers("sb_secret_a"), {"apikey": "sb_secret_a"})
+        self.assertEqual(key_headers(self.LEGACY), {"apikey": self.LEGACY, "Authorization": f"Bearer {self.LEGACY}"})
+        with self.assertRaises(SystemExit):
+            key_headers("sb_publishable_x")  # a public key cannot do server work
+
+    def test_from_env_and_calls_use_the_secret_key(self):
+        sent = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"[]"
+
+        def fake_urlopen(req, timeout=0):
+            sent.append({k.lower(): v for k, v in req.header_items()})
+            return Resp()
+
+        env = {"SUPABASE_URL": "https://p.supabase.co", "SUPABASE_SECRET_KEY": "sb_secret_a",
+               "SUPABASE_SERVICE_ROLE_KEY": self.LEGACY}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch("urllib.request.urlopen", fake_urlopen):
+            sb = Supabase.from_env()
+            sb.select("episodes", "select=id")
+            sb.publish_catalog()
+        self.assertEqual(len(sent), 2)
+        for h in sent:
+            self.assertEqual(h["apikey"], "sb_secret_a")
+            self.assertNotIn("authorization", h)
+
+    def test_legacy_fallback_warns(self):
+        import io
+        from contextlib import redirect_stderr
+        from supabase_rest import warn_if_legacy_key
+        for env, warned in (({"SUPABASE_SERVICE_ROLE_KEY": self.LEGACY}, True),
+                            ({"SUPABASE_SECRET_KEY": "sb_secret_a", "SUPABASE_SERVICE_ROLE_KEY": self.LEGACY}, False)):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                warn_if_legacy_key(env)
+            self.assertEqual("SUPABASE_SECRET_KEY=sb_secret_" in err.getvalue(), warned, env)
+
+    def test_from_env_needs_a_key(self):
+        env = {"SUPABASE_URL": "https://p.supabase.co", "SUPABASE_SECRET_KEY": "", "SUPABASE_SERVICE_ROLE_KEY": ""}
+        with mock.patch.dict(os.environ, env, clear=False), self.assertRaises(SystemExit) as e:
+            Supabase.from_env()
+        self.assertIn("SUPABASE_SECRET_KEY", str(e.exception))
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
 class IncomingWorker(unittest.TestCase):
     @classmethod
@@ -269,7 +345,7 @@ class IncomingWorker(unittest.TestCase):
             threading.Thread(target=s.serve_forever, daemon=True).start()
         cls.r2 = r2.R2Client(FAKE_AK, FAKE_SK, "kahani-media",
                              endpoint=f"http://127.0.0.1:{cls.s3.server_address[1]}", retries=0)
-        cls.supa = Supabase(f"http://127.0.0.1:{cls.sb.server_address[1]}", "service-key")
+        cls.supa = Supabase(f"http://127.0.0.1:{cls.sb.server_address[1]}", SECRET_KEY)
 
     @classmethod
     def tearDownClass(cls):
@@ -281,6 +357,11 @@ class IncomingWorker(unittest.TestCase):
         FakeS3.store.clear()
         FakeSupabase.calls.clear()
         FakeSupabase.tables.clear()
+        FakeSupabase.authorization_headers.clear()
+
+    def tearDown(self):
+        # New sb_secret_ keys never travel as a Bearer (Supabase rejects them there).
+        self.assertEqual(FakeSupabase.authorization_headers, [])
 
     def test_job_success(self):
         with tempfile.TemporaryDirectory() as d:
@@ -412,7 +493,7 @@ class HermesPublish(IncomingWorker):
 
     def run_cli(self, *args):
         env = dict(os.environ,
-                   SUPABASE_URL=self.supa.url, SUPABASE_SERVICE_ROLE_KEY="service-key",
+                   SUPABASE_URL=self.supa.url, SUPABASE_SECRET_KEY=SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY="",
                    R2_ENDPOINT=self.r2.endpoint, R2_ACCESS_KEY_ID=FAKE_AK, R2_SECRET_ACCESS_KEY=FAKE_SK,
                    MEDIA_BASE_URL="https://media.example.com")
         script = os.path.join(HERE, "..", "..", "hermes", "publish_episode.py")

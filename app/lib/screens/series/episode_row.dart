@@ -72,7 +72,9 @@ class EpisodeRowInfo {
     final dur = formatDuration(e.duration);
     final gate = access.gate(e);
     final locked = gate != Gate.open;
-    final premiumLock = gate == Gate.premiumOnly || gate == Gate.hidden;
+    // Gold "Premium" look only when Premium can be bought (Gate.premiumOnly
+    // never happens without it); hidden parts are plain locked.
+    final premiumLock = gate == Gate.premiumOnly;
     if (prefs.isCompleted(e.id)) {
       return EpisodeRowInfo(
         mark: EpisodeMark.watched,
@@ -106,9 +108,12 @@ class EpisodeRowInfo {
     }
     final String state = switch (gate) {
       Gate.open => e.access == EpisodeAccess.free && !access.isExclusive(e) ? s.free : '',
-      Gate.adOrPremium => adBatchSize != null && adBatchSize > 1 ? s.oneAdUnlocks(adBatchSize) : s.premiumOrAd,
+      Gate.adOrPremium =>
+        adBatchSize != null && adBatchSize > 1
+            ? s.oneAdUnlocks(adBatchSize)
+            : (access.premiumAvailable ? s.premiumOrAd : s.watchOneAd),
       Gate.premiumOnly => s.premiumOnlyLabel,
-      Gate.hidden => s.premiumOnlyLabel,
+      Gate.hidden => s.lockedLabel,
     };
     return EpisodeRowInfo(
       mark: locked ? EpisodeMark.locked : EpisodeMark.play,

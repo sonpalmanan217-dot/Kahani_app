@@ -1,5 +1,7 @@
-// Tiny Supabase REST client (PostgREST + Auth) using the service role key.
+// Tiny Supabase REST client (PostgREST + Auth) using the server's secret key
+// (sb_secret_…, or the legacy service_role JWT as a fallback: env.ts serviceKey()).
 // No dependencies, so functions deploy fast and tests can pass a fake fetch.
+import { looksLikeJwt } from "./env.ts";
 
 export interface AuthUser {
   id: string;
@@ -35,8 +37,10 @@ export class Rest {
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const h: Record<string, string> = { apikey: this.serviceKey, "content-type": "application/json", ...extra };
-    // Legacy keys are JWTs and go in Authorization too; new sb_secret_ keys only in apikey.
-    if (this.serviceKey.startsWith("eyJ")) h.authorization = `Bearer ${this.serviceKey}`;
+    // New sb_secret_ keys are not JWTs: apikey only (the gateway turns them into
+    // a short-lived service_role JWT). A legacy service_role key IS a JWT and is
+    // also sent as the Bearer, as before.
+    if (looksLikeJwt(this.serviceKey)) h.authorization = `Bearer ${this.serviceKey}`;
     return h;
   }
 
@@ -130,11 +134,16 @@ export class Rest {
   }
 
   /**
-   * Validates a user's access token with Supabase Auth. null = invalid/expired
-   * (401/403/400). Throws AuthUnavailableError when Auth itself is failing, so
-   * callers answer 503 (retry) instead of "unauthorized".
+   * Validates a user's access token with Supabase Auth (GET /auth/v1/user), so
+   * it works with any JWT signing key (asymmetric ES256/RS256 keys or the legacy
+   * shared secret) and honours sign-out / deleted users. null = invalid/expired
+   * (401/403/400), or an API key (sb_publishable_… / sb_secret_…) presented as
+   * if it were a user token: a key is never a user. Throws AuthUnavailableError
+   * when Auth itself is failing, so callers answer 503 (retry) instead of
+   * "unauthorized".
    */
   async getUser(jwt: string): Promise<AuthUser | null> {
+    if (!jwt || jwt.startsWith("sb_") || /\s/.test(jwt)) return null;
     let res: Response;
     try {
       res = await this.fetchFn(`${this.baseUrl}/auth/v1/user`, {

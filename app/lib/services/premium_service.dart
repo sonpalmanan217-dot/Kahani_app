@@ -67,13 +67,22 @@ class PremiumService extends ChangeNotifier {
   /// A purchase or restore is running.
   bool get busy => _busy;
 
+  /// Tests only: forces [available] (and [isDemo]) on or off, e.g. `false`
+  /// to see a release build without this platform's RevenueCat key (Android
+  /// v1). Debug builds are otherwise always "available" (demo mode).
+  /// Set it before the app is built; reset it to null in tearDown.
+  @visibleForTesting
+  static bool? debugAvailableOverride;
+
   /// Whether Premium can be offered at all in this build.
   bool get available =>
-      AppConfig.premiumEnabled && (AppConfig.revenueCatKey.isNotEmpty || AppConfig.premiumDemoMode || kIsWeb);
+      debugAvailableOverride ??
+      (AppConfig.premiumEnabled && (AppConfig.revenueCatKey.isNotEmpty || AppConfig.premiumDemoMode || kIsWeb));
 
   /// Local demo switch instead of the store (never in release builds).
   /// The web build (design QA only) has no store plugin, so it is always demo.
-  bool get isDemo => AppConfig.premiumEnabled && (AppConfig.premiumDemoMode || kIsWeb);
+  bool get isDemo =>
+      debugAvailableOverride ?? (AppConfig.premiumEnabled && (AppConfig.premiumDemoMode || kIsWeb));
 
   /// Yearly first, then monthly. Prices may be null (placeholders).
   List<PremiumPlan> get plans => _plans;

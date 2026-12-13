@@ -13,7 +13,38 @@ create table if not exists auth.users (
   phone         text,
   is_anonymous  boolean not null default false,
   email_confirmed_at timestamptz,
-  created_at    timestamptz not null default now()
+  last_sign_in_at timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz default now()
+);
+-- Sessions and rotating refresh tokens (column types as in Supabase Auth): a guest's
+-- session refreshes while the app is used, without a new sign-in.
+create table if not exists auth.sessions (
+  id            uuid primary key default gen_random_uuid(),
+  user_id       uuid not null references auth.users(id) on delete cascade,
+  created_at    timestamptz default now(),
+  updated_at    timestamptz default now(),
+  refreshed_at  timestamp without time zone,
+  not_after     timestamptz
+);
+create table if not exists auth.refresh_tokens (
+  id          bigserial primary key,
+  token       varchar(255),
+  user_id     varchar(255),
+  revoked     boolean,
+  created_at  timestamptz default now(),
+  updated_at  timestamptz default now(),
+  session_id  uuid references auth.sessions(id) on delete cascade
+);
+
+-- Linked sign-in providers (Google, Apple, phone); anonymous users have none.
+create table if not exists auth.identities (
+  id            uuid primary key default gen_random_uuid(),
+  provider_id   text not null,
+  user_id       uuid not null references auth.users(id) on delete cascade,
+  provider      text not null,
+  created_at    timestamptz default now(),
+  updated_at    timestamptz default now()
 );
 
 -- Same lookup order as Supabase's auth.uid().
@@ -26,7 +57,7 @@ $$;
 
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on function auth.uid() to anon, authenticated, service_role;
-grant all on auth.users to service_role;
+grant all on auth.users, auth.sessions, auth.refresh_tokens, auth.identities to service_role;
 
 create schema if not exists storage;
 create table if not exists storage.buckets (id text primary key, name text, public boolean default false);

@@ -82,8 +82,9 @@ class _StoryReelState extends State<StoryReel> {
     final poster = _poster(catalog, ep);
     final hasStrip = frames.length > 1;
     final gate = context.select<AccessController, Gate>((a) => a.gate(ep));
+    final premiumOn = context.select<AccessController, bool>((a) => a.premiumAvailable);
     final gateLabel = switch (gate) {
-      Gate.adOrPremium => s.premiumOrAd,
+      Gate.adOrPremium => premiumOn ? s.premiumOrAd : s.watchOneAd,
       Gate.premiumOnly => s.premiumOnlyLabel,
       _ => '',
     };

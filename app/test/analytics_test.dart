@@ -49,14 +49,17 @@ void main() {
     SharedPreferences p, {
     bool enabled = true,
     TargetPlatform platform = TargetPlatform.android,
-    int maxBatch = 50,
-    int maxQueue = 500,
+    int maxBatch = Analytics.defaultMaxBatch,
+    int maxQueue = 1000,
     String? token = 'jwt',
+    bool allowed = true,
+    http.Client? client,
   }) => Analytics(
     p,
     accessToken: ({bool forceRefresh = false}) async => token,
     enabled: enabled,
-    client: server.client,
+    allowed: allowed,
+    client: client ?? server.client,
     endpoint: 'https://x.supabase.co/functions/v1/track',
     platform: platform,
     maxBatch: maxBatch,
@@ -286,5 +289,130 @@ void main() {
     now = now.add(const Duration(minutes: 31));
     a.onResume();
     expect(a.queued.where((e) => e['n'] == 'app_open'), hasLength(2));
+  });
+
+  group('fewer track calls (Supabase counts every function call)', () {
+    test('defaults: every 5 minutes, up to 200 events a call (the server limit)', () async {
+      expect(Analytics.defaultFlushEvery, const Duration(minutes: 5));
+      expect(Analytics.defaultMaxBatch, 200);
+      final a = Analytics(
+        await _prefs(),
+        accessToken: ({bool forceRefresh = false}) async => 'jwt',
+        enabled: true,
+        client: server.client,
+        endpoint: 'https://x.supabase.co/functions/v1/track',
+      );
+      expect(a.flushEvery, const Duration(minutes: 5));
+      expect(a.maxBatch, 200);
+      expect(a.maxQueue, greaterThanOrEqualTo(a.maxBatch));
+    });
+
+    testWidgets('the timer sends after 5 minutes, and never with nothing waiting', (tester) async {
+      final a = make(await _prefs())..start();
+      await tester.pump(const Duration(minutes: 5, seconds: 1));
+      expect(server.bodies, isEmpty, reason: 'empty queue: no call');
+
+      a
+        ..adUnlock()
+        ..share('copyLink');
+      await tester.pump(const Duration(minutes: 4));
+      expect(server.bodies, isEmpty, reason: 'not before 5 minutes');
+      await tester.pump(const Duration(minutes: 1, seconds: 1));
+      expect(server.bodies, hasLength(1));
+      expect(server.names(), ['ad_unlock', 'share']);
+      expect(a.queued, isEmpty);
+
+      await tester.pump(const Duration(minutes: 5, seconds: 1));
+      expect(server.bodies, hasLength(1), reason: 'sent already: the next tick is free');
+      a.dispose();
+    });
+
+    test('going to the background sends at once, whatever the count', () async {
+      final a = make(await _prefs())
+        ..appOpen()
+        ..paywallView();
+      expect(server.bodies, isEmpty);
+      await a.onPause();
+      expect(server.bodies, hasLength(1));
+      expect(server.names(), ['app_open', 'paywall_view']);
+      expect(a.queued, isEmpty);
+      await a.onPause();
+      expect(server.bodies, hasLength(1), reason: 'nothing waiting: no call');
+    });
+
+    test('199 events wait; the 200th sends all 200 in one call', () async {
+      final a = make(await _prefs());
+      for (var i = 0; i < 199; i++) {
+        a.paywallView();
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(server.bodies, isEmpty);
+      a.paywallView();
+      await a.flush();
+      expect(server.bodies, hasLength(1));
+      expect(server.bodies.single['events'] as List, hasLength(200));
+      expect(a.queued, isEmpty);
+    });
+
+    test('a longer backlog goes out 200 at a time, nothing lost', () async {
+      final p = await _prefs();
+      final a = make(p, token: null); // no session yet: everything waits
+      for (var i = 0; i < 450; i++) {
+        a.share(i.isEven ? 'copyLink' : 'system');
+      }
+      a.dispose();
+      final b = make(p);
+      expect(b.queued, hasLength(450));
+      await b.onPause();
+      for (var i = 0; i < 5 && b.queued.isNotEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+        await b.flush();
+      }
+      expect(server.bodies.map((x) => (x['events'] as List).length), [200, 200, 50]);
+      expect(server.bodies.map((x) => x['batch']).toSet(), hasLength(3));
+      expect(b.queued, isEmpty);
+    });
+
+    test('opted out ("Share usage data" off): going to the background sends nothing', () async {
+      final a = make(await _prefs(), allowed: false)
+        ..appOpen()
+        ..adUnlock();
+      await a.onPause();
+      expect(a.queued, isEmpty);
+      expect(server.bodies, isEmpty);
+
+      final b = make(await _prefs())..adUnlock();
+      b.allowed = false;
+      await b.onPause();
+      expect(server.bodies, isEmpty, reason: 'the waiting queue is deleted, never sent');
+    });
+
+    test('a batch in flight when the app is closed is resent with the same id', () async {
+      final p = await _prefs();
+      final never = Completer<http.Response>();
+      final ids = <String>[];
+      final a = make(
+        p,
+        client: MockClient((req) {
+          ids.add((jsonDecode(req.body) as Map)['batch'] as String);
+          return never.future; // the OS closes the app before the answer
+        }),
+      )..adUnlock();
+      unawaited(a.onPause());
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(ids, hasLength(1));
+
+      // Next start: same events, same batch id (the server drops a batch it already counted).
+      final b = make(p)..interstitialShown();
+      expect(b.queued.map((e) => e['n']), ['ad_unlock', 'interstitial_shown']);
+      await b.flush();
+      expect(server.bodies.first['batch'], ids.single);
+      expect(server.names(0), ['ad_unlock']);
+      await b.flush();
+      expect(server.names(), ['interstitial_shown']);
+      expect(server.bodies.last['batch'], isNot(ids.single));
+      expect(b.queued, isEmpty);
+    });
   });
 }

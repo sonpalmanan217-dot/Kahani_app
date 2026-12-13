@@ -30,13 +30,14 @@ cp .env.example .env.local      # then open .env.local and fill in the values
 npm run dev                     # opens http://localhost:5173
 ```
 
-`.env.local` values (all are **public** browser values — never put the
-service-role key, R2 keys or `MEDIA_TOKEN_SECRET` here):
+`.env.local` values (all are **public** browser values — never put a Supabase
+secret key (`sb_secret_…`), the legacy service_role key, R2 keys or
+`MEDIA_TOKEN_SECRET` here):
 
 | Variable | Where to find it |
 |---|---|
 | `VITE_SUPABASE_URL` | Supabase › Project Settings › API › Project URL |
-| `VITE_SUPABASE_ANON_KEY` | Supabase › Project Settings › API › `anon` `public` key |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase › Project Settings › API Keys › **Publishable key** (`sb_publishable_…`). The old `VITE_SUPABASE_ANON_KEY` is still read when this is empty, but the legacy anon key stops working when Supabase retires legacy keys (2027). Settings flags a secret / service_role key as "Wrong key". |
 | `VITE_MEDIA_BASE_URL` | Your Worker's custom domain, e.g. `https://media.yourdomain.com` (no trailing slash) |
 | `VITE_FUNCTIONS_URL` | Optional. Leave empty to use `<Supabase URL>/functions/v1` |
 
@@ -108,7 +109,7 @@ then paste their UID in the panel under **Settings › Admins** (owner only).
    - Build command: `npm run build`
    - Build output directory: `dist`
 3. Settings › Environment variables (Production): add `VITE_SUPABASE_URL`,
-   `VITE_SUPABASE_ANON_KEY`, `VITE_MEDIA_BASE_URL` (and `VITE_FUNCTIONS_URL` if you
+   `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_MEDIA_BASE_URL` (and `VITE_FUNCTIONS_URL` if you
    use a custom one). Also `NODE_VERSION` = `20`.
 4. Save and deploy. Every push redeploys automatically.
 5. Custom domain: the Pages project › Custom domains › add `admin.yourdomain.com`.

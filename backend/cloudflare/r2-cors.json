@@ -2,7 +2,7 @@
   "rules": [
     {
       "allowed": {
-        "origins": ["https://admin.example.com", "http://localhost:5173"],
+        "origins": ["https://kahani-admin.tracksync.tech", "http://localhost:5173"],
         "methods": ["PUT", "GET", "HEAD"],
         "headers": ["content-type"]
       },

@@ -14,12 +14,15 @@ export interface Call {
   query: string;
   body: unknown;
   prefer: string | null;
+  /** The `apikey` / `authorization` headers the Rest client sent. */
+  apikey: string | null;
+  authorization: string | null;
 }
 
 export type Route = (c: Call) => unknown | Response | undefined;
 
 /** A Rest client whose fetch is served by `route`; every call is recorded. */
-export function fakeRest(route: Route): { rest: Rest; calls: Call[] } {
+export function fakeRest(route: Route, key = SERVICE_KEY): { rest: Rest; calls: Call[] } {
   const calls: Call[] = [];
   const f = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -31,6 +34,8 @@ export function fakeRest(route: Route): { rest: Rest; calls: Call[] } {
       query: decodeURIComponent(url.search),
       body,
       prefer: headers.get("prefer"),
+      apikey: headers.get("apikey"),
+      authorization: headers.get("authorization"),
     };
     calls.push(call);
     if (url.pathname === "/auth/v1/user") {
@@ -46,7 +51,7 @@ export function fakeRest(route: Route): { rest: Rest; calls: Call[] } {
     if (out instanceof Response) return out;
     return Response.json(out ?? []);
   };
-  return { rest: new Rest("https://proj.supabase.co", SERVICE_KEY, f as typeof fetch), calls };
+  return { rest: new Rest("https://proj.supabase.co", key, f as typeof fetch), calls };
 }
 
 export function envOf(vars: Record<string, string>): (k: string) => string | undefined {

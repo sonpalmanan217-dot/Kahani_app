@@ -1,4 +1,11 @@
+// App Tracking Transparency is compiled in only with the KAHANI_ATT flag
+// (Runner › Build Settings › Active Compilation Conditions). Kahani never asks
+// (AppConfig.askIosTracking = false), and without the flag the binary does not
+// reference ATTrackingManager, so App Store Connect does not ask for the
+// NSUserTrackingUsageDescription text (ITMS-90683).
+#if KAHANI_ATT
 import AppTrackingTransparency
+#endif
 import Flutter
 import UIKit
 
@@ -58,6 +65,7 @@ import UIKit
   private static func handlePlatformCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "requestTracking":
+      #if KAHANI_ATT
       // App Tracking Transparency prompt (text: NSUserTrackingUsageDescription).
       if #available(iOS 14, *) {
         let current = ATTrackingManager.trackingAuthorizationStatus
@@ -71,6 +79,9 @@ import UIKit
       } else {
         result(3)  // authorized (pre-iOS 14 has no prompt)
       }
+      #else
+      result(0)  // notDetermined: ATT is not compiled into this build
+      #endif
     case "excludeFromBackup":
       guard let path = call.arguments as? String else {
         result(false)

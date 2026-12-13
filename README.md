@@ -160,7 +160,7 @@ Premium. Fill in what you have and run or build with `--dart-define-from-file=co
 |---|---|---|
 | `APP_NAME` | `Kahani` | name inside the app |
 | `APP_VERSION` | `1.0.0` | version shown in Profile (keep in step with `pubspec.yaml`) |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | empty = demo stories | content backend, anonymous + phone sign-in, video tokens |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | empty = demo stories | content backend, anonymous + phone sign-in, video tokens. The **publishable** key (`sb_publishable_…`), sent in the `apikey` header only (never as a Bearer). The old name `SUPABASE_ANON_KEY` is still read when it is empty (legacy anon key: retired by Supabase in 2027) |
 | `MEDIA_BASE_URL` | empty | media Worker domain, e.g. `https://media.yourdomain.com` (catalog, posters, video) |
 | `FUNCTIONS_URL` | `<SUPABASE_URL>/functions/v1` | Edge Functions base |
 | `OTP_LENGTH` | `6` | digits in the SMS code (demo always uses 4: `1234`) |
@@ -177,9 +177,9 @@ Premium. Fill in what you have and run or build with `--dart-define-from-file=co
 | `REVENUECAT_ANDROID_KEY`, `REVENUECAT_IOS_KEY` | empty | real subscriptions; empty = demo switch in debug, Premium hidden in release |
 | `PREMIUM_ENTITLEMENT` | `premium` | RevenueCat entitlement id |
 | `FREE_DOWNLOAD_LIMIT` | `5` | offline episodes a free viewer keeps at once |
-| `SHARE_BASE_URL` | `https://kahani.app` | your link domain; shares look like `<base>/k482` |
-| `SUPPORT_EMAIL` | `help@kahani.app` | Help & feedback address |
-| `TERMS_URL`, `PRIVACY_URL` | `https://kahani.app/terms`, `/privacy` | legal pages (both stores require a privacy policy) |
+| `SHARE_BASE_URL` | empty | share-link Worker, e.g. `https://kahani-links.<account>.workers.dev`; shares look like `<base>/k482` (empty = app code + store link) |
+| `SUPPORT_EMAIL` | empty | Help & feedback address; empty or malformed = the row is hidden |
+| `TERMS_URL`, `PRIVACY_URL` | empty | legal pages (both stores require a privacy policy; set them for every store build). Empty or malformed = those links are hidden (Profile, paywall, first-run notice show plain text) and release builds log a warning |
 
 The AdMob **App IDs** (with a `~`) are not in this file; they go into the platform projects (`docs/LAUNCH_CHECKLIST.md` step 6).
 

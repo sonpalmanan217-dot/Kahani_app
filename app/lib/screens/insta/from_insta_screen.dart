@@ -14,6 +14,7 @@ import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
+import '../onboarding/legal_notice.dart';
 
 /// Screen 16 · Arrived from an Instagram reel / share link: THE JUMP.
 ///
@@ -22,6 +23,10 @@ import '../../state/user_prefs.dart';
 /// Instagram) → Part 2 (now) → Part 3; the giant part numeral rolls 1 → 2;
 /// Part 2 starts loading at once and the gradient Play button pops the
 /// moment it is ready. Below: the next parts already here.
+///
+/// A share link on first open skips setup and lands here, so this is where a
+/// new viewer meets the Terms & Privacy notice ([LegalNotice], under Play);
+/// leaving the page (Play, a part, Close) records acceptance.
 class FromInstaScreen extends StatelessWidget {
   const FromInstaScreen({super.key, required this.episodeId});
 
@@ -287,6 +292,7 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
                     style: KText.captionSoft.copyWith(color: c.inkMuted),
                   ),
                 ],
+                const LegalNotice(acceptOnLeave: true, padding: EdgeInsets.only(top: 12)),
                 if (series != null && nextParts.isNotEmpty) ...[
                   const SizedBox(height: 28),
                   _MoreHeader(

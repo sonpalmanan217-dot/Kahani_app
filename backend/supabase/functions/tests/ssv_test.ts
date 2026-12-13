@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "./assert.ts";
 import { derToRaw, importGoogleKeys, parseCustomData, splitSignedQuery, verifySsv } from "../admob-ssv/ssv.ts";
-import { createSsvHandler } from "../admob-ssv/handler.ts";
+import { createSsvHandler, MAX_SSV_AGE_SEC } from "../admob-ssv/handler.ts";
 import { b64urlEncode } from "../_shared/encoding.ts";
 import { type Call, envOf, fakeRest } from "./fakes.ts";
 
@@ -173,6 +173,16 @@ Deno.test("ssv handler: stale callbacks are ignored", async () => {
   const res = await h(new Request(`https://fn/admob-ssv?${msg}&signature=${await sign(msg)}&key_id=3335741209`));
   assertEquals((await res.json()).ignored, "timestamp");
   assertEquals(calls.length, 0);
+
+  // A huge ADMOB_SSV_MAX_AGE_SEC is capped at 7 days: admob_ssv_log only keeps
+  // transaction ids for 30 days, so an older callback could otherwise replay.
+  const env = { ...SSV_ENV, ADMOB_SSV_MAX_AGE_SEC: String(365 * 86400) };
+  const at = (days: number) => () => new Date(1765000000000 + days * 86400 * 1000);
+  const old = createSsvHandler({ rest, env: envOf(env), loadKeys: () => Promise.resolve(keys), now: at(31) });
+  const r2 = await old(new Request(`https://fn/admob-ssv?${msg}&signature=${await sign(msg)}&key_id=3335741209`));
+  assertEquals((await r2.json()).ignored, "timestamp");
+  assertEquals(calls.length, 0, "older than the log's retention: never recorded");
+  assertEquals(MAX_SSV_AGE_SEC, 7 * 86400);
 });
 
 Deno.test("ssv handler: a failed unlock is retried by AdMob and then recorded", async () => {

@@ -8,11 +8,18 @@ preview_urls = false
 
 # Your share domain (the same as SHARE_BASE_URL in the app). Uncomment after
 # adding the domain to Cloudflare:
-# routes = [{ pattern = "kahani.app", custom_domain = true }]
+routes = [{ pattern = "kahani.tracksync.tech", custom_domain = true }]
+
+# Legal pages (built from docs/legal by `npm run build:legal`): /privacy, /terms,
+# /delete-account, /support. Matching static files are served before the script runs.
+[assets]
+directory = "./public"
+html_handling = "drop-trailing-slash"
+not_found_handling = "none"
 
 [vars]
 # Public catalog on the media Worker (titles + posters on the page).
-CATALOG_URL = "https://media.example.com/catalog/v1.json"
+CATALOG_URL = "https://kahani-media.tracksync.tech/catalog/v1.json"
 # Android applicationId (app/android/app/build.gradle.kts).
 ANDROID_PACKAGE = "com.kahani.kahani"
 # Play Console > Test and release > App integrity > App signing key certificate > SHA-256.

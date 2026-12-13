@@ -1,7 +1,7 @@
 // Supabase-backed implementation of VideoTokenDb.
 import type { Kind } from "../_shared/access.ts";
 import { recordAdUnlocks } from "../_shared/ad_unlocks.ts";
-import { pgrstValue, type Rest } from "../_shared/rest.ts";
+import { pgrstValue, type Rest, RestError } from "../_shared/rest.ts";
 import type { MediaRow, VideoTokenDb } from "./handler.ts";
 
 export function supabaseVideoTokenDb(rest: Rest): VideoTokenDb {
@@ -50,13 +50,36 @@ export function supabaseVideoTokenDb(rest: Rest): VideoTokenDb {
     async addAdUnlocks(userId, episodeId, source, count, now) {
       return await recordAdUnlocks(rest, userId, episodeId, source, count, now) ?? [];
     },
-    async rateLimit(userId, bucket, windowSec, max) {
-      return await rest.rpc<boolean>("hit_rate_limit", {
-        p_user: userId,
-        p_bucket: bucket,
-        p_window_seconds: windowSec,
-        p_max: max,
-      });
+    async getRows(kind: Kind, ids: string[]) {
+      if (ids.length === 0) return [];
+      const list = `in.(${ids.map(pgrstValue).join(",")})`;
+      const q = kind === "episode"
+        ? `select=id,status,publish_at,access,media_path,video_url,series(app_only,hidden,exclusive)&id=${list}`
+        : `select=id,status,publish_at,media_path,video_url,series(hidden)&id=${list}`;
+      const rows = await rest.select<
+        MediaRow & { series?: { app_only?: boolean; hidden?: boolean; exclusive?: boolean } | null }
+      >(kind === "episode" ? "episodes" : "shorts", q);
+      return rows.map(({ series, ...row }) => ({
+        ...row,
+        app_only: series?.app_only ?? false,
+        series_hidden: series?.hidden ?? false,
+        exclusive: series?.exclusive ?? false,
+      }));
+    },
+    async rateLimit(userId, bucket, windowSec, max, weight = 1) {
+      const args = { p_user: userId, p_bucket: bucket, p_window_seconds: windowSec, p_max: max };
+      if (weight === 1) return await rest.rpc<boolean>("hit_rate_limit", args);
+      try {
+        return await rest.rpc<boolean>("hit_rate_limit_n", { ...args, p_hits: weight });
+      } catch (e) {
+        // schema.sql not re-run yet (no hit_rate_limit_n): count the batch once
+        // rather than failing every Shorts batch.
+        if (e instanceof RestError && e.status === 404) {
+          console.warn("video-token: hit_rate_limit_n missing, re-run schema.sql");
+          return await rest.rpc<boolean>("hit_rate_limit", args);
+        }
+        throw e;
+      }
     },
   };
 }

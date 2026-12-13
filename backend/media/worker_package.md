@@ -7,8 +7,8 @@ Everything here is Python 3.9+ standard library plus the `ffmpeg` / `ffprobe` to
 | `package_hls.py` | one video → 480p/720p/360p/240p HLS (capped CRF), AES-128 segments (episodes 2 s, 2 s, then 4 s; Shorts 2 s), fresh key per version, poster, 15 s watermarked share clip, duration; optional upload to R2 |
 | `package_incoming.py` | queue worker: takes `media_jobs` rows created by the admin panel, packages `incoming/<uuid>.mp4`, updates the episode/short, calls `publish-catalog` |
 | `r2.py` | tiny S3/R2 client (SigV4 signing, put/get/list/delete/presign) |
-| `supabase_rest.py` | tiny Supabase REST + Edge Function client (service-role key) |
-| `../hermes/publish_episode.py` | Owner-only (needs the service role and R2 keys): `--video ep.mp4` packages + uploads + updates the row + publishes the catalog. Agents use `kahani.py` |
+| `supabase_rest.py` | tiny Supabase REST + Edge Function client (Supabase secret key `sb_secret_…` in the `apikey` header; legacy service_role key as a fallback) |
+| `../hermes/publish_episode.py` | Owner-only (needs the Supabase secret key and R2 keys): `--video ep.mp4` packages + uploads + updates the row + publishes the catalog. Agents use `kahani.py` |
 
 ## How an admin upload becomes playable
 
@@ -30,7 +30,7 @@ treating it as active after an hour.
 
 ## Install on the packaging server (Ubuntu/Debian)
 
-This machine holds the service role and R2 keys. Do not run AI agents on it: they get a `kh_` key
+This machine holds the Supabase secret key and R2 keys. Do not run AI agents on it: they get a `kh_` key
 and `backend/hermes/kahani.py` instead (`backend/hermes/README.md`).
 
 ```sh

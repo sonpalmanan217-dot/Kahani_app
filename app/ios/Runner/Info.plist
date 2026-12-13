@@ -6,6 +6,9 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<!-- Export compliance: only standard encryption (HTTPS/TLS, HLS AES-128 by the system player): exempt. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>CFBundleDisplayName</key>
 	<string>Kahani</string>
 	<key>CFBundleExecutable</key>
@@ -92,8 +95,8 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Universal Links (https://kahani.app/k482): add the Associated Domains capability
-	     with applinks:kahani.app in Xcode and host apple-app-site-association on the domain. -->
+	<!-- Universal Links (<SHARE_BASE_URL>/k482): add the Associated Domains capability
+	     with applinks:<share-link Worker host> in Xcode and serve apple-app-site-association there. -->
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>whatsapp</string>

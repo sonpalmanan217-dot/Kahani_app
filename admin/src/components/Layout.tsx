@@ -64,7 +64,8 @@ export function Layout() {
   );
 
   // Every save / approve / delete re-publishes the catalog automatically, 15 s after the last change
-  // (so a burst of edits costs one publish). The hourly cron covers scheduled episodes.
+  // (so a burst of edits costs one publish). The database cron (catalog_publish_due) covers scheduled
+  // episodes and edits that were not published.
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const onChange = () => {

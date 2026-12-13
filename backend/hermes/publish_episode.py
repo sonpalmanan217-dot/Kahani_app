@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OWNER-ONLY: publish one Kahani episode (or Shorts clip) with full server credentials.
 
-Do NOT install this or its keys where an AI agent runs. It uses the service role key and
+Do NOT install this or its keys where an AI agent runs. It uses the Supabase secret key and
 R2 keys, so it bypasses agent permissions, review, rate limits and revocation. Agents use
 kahani.py with a scoped kh_ key instead (see README.md and docs/VIDEO_BOT_BRIEF.md).
 
@@ -17,7 +17,8 @@ Python 3.9+, standard library only (+ ffmpeg for --video).
 
 Environment (owner's own machine or the packaging server only; never in the app or on an agent's machine):
   SUPABASE_URL               e.g. https://abcd.supabase.co
-  SUPABASE_SERVICE_ROLE_KEY  Supabase > Project Settings > API > service_role
+  SUPABASE_SECRET_KEY        sb_secret_... : Supabase > Project Settings > API Keys > Secret keys
+                             (legacy fallback: SUPABASE_SERVICE_ROLE_KEY, the old service_role JWT)
   For --video (R2):
   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET (default kahani-media)
   MEDIA_BASE_URL             e.g. https://media.example.com (the Worker's domain)
@@ -83,8 +84,19 @@ def env(name: str) -> str:
     return v
 
 
+def secret_key() -> str:
+    """SUPABASE_SECRET_KEY (sb_secret_...), else the legacy SUPABASE_SERVICE_ROLE_KEY."""
+    from supabase_rest import secret_key_from_env, warn_if_legacy_key  # noqa: E402
+    v = secret_key_from_env()
+    warn_if_legacy_key()
+    if not v:
+        sys.exit("Missing environment variable SUPABASE_SECRET_KEY (sb_secret_...; legacy: SUPABASE_SERVICE_ROLE_KEY)")
+    return v
+
+
 def request(method: str, url: str, key: str, body=None, headers: dict | None = None):
-    h = {"apikey": key, "Authorization": f"Bearer {key}"}
+    from supabase_rest import key_headers  # noqa: E402
+    h = key_headers(key)  # apikey only for sb_secret_ keys (+ Bearer for a legacy JWT key)
     h.update(headers or {})
     req = urllib.request.Request(url, data=body, method=method, headers=h)
     try:
@@ -254,7 +266,7 @@ def require_series(base: str, key: str, series_id: str) -> None:
 
 def publish(args) -> None:
     base = env("SUPABASE_URL").rstrip("/")
-    key = env("SUPABASE_SERVICE_ROLE_KEY")
+    key = secret_key()
     table = "shorts" if args.short else "episodes"
     with open(args.meta, encoding="utf-8") as f:
         meta = json.load(f)
@@ -313,7 +325,7 @@ def publish(args) -> None:
 
 def approve(row_id: str, short: bool, catalog: bool = True) -> None:
     base = env("SUPABASE_URL").rstrip("/")
-    key = env("SUPABASE_SERVICE_ROLE_KEY")
+    key = secret_key()
     table = "shorts" if short else "episodes"
     if existing_row(base, key, table, row_id) is None:
         sys.exit(f"No {table} row with id '{row_id}'")

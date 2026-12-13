@@ -1,3 +1,4 @@
+import { serviceKey } from "../_shared/env.ts";
 import { r2ConfigFromEnv, r2Delete, r2Head } from "../_shared/sigv4.ts";
 import { scopesForMediaPath, signToken } from "../_shared/token.ts";
 import { createUploadHandler, VIDEO_URL_TTL } from "../r2-upload-url/handler.ts";
@@ -80,7 +81,7 @@ async function ticket(ctx: Context, a: Row) {
   })(
     new Request("https://internal/r2-upload-url", {
       method: "POST",
-      headers: { apikey: env("SUPABASE_SERVICE_ROLE_KEY") ?? "" },
+      headers: { apikey: serviceKey(env) },
       body: JSON.stringify(args),
     }),
   );

@@ -1,7 +1,9 @@
 // publish-catalog: builds catalog/v1.json from Supabase and uploads it to R2.
 //
 // POST {} or { "trigger": "hermes" | "packager" | "cron", "dry_run": true, "force": true }
-// Authorization: Bearer <admin user token>  or  Bearer <service role key>
+// Admin panel: Authorization: Bearer <admin user access token>
+// pg_cron / packager / Hermes: apikey: <secret key sb_secret_…> (no Authorization;
+//   legacy setups without new keys may still send the service_role key)
 // 200 { ok, version, bytes, counts, published_at, key }   (dry_run adds { catalog })
 //
 // Unchanged content (only views/likes moved) is NOT re-uploaded, unless the stored copy
@@ -12,7 +14,7 @@ import { adminOrService } from "../_shared/auth.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import { utf8 } from "../_shared/encoding.ts";
 import { type EnvGet, intEnv } from "../_shared/env.ts";
-import type { Rest } from "../_shared/rest.ts";
+import { type Rest, RestError } from "../_shared/rest.ts";
 import { type R2Config, r2ConfigFromEnv, r2Head, r2Put } from "../_shared/sigv4.ts";
 import { buildCatalog, type CatalogInput, contentHash } from "./catalog.ts";
 
@@ -50,7 +52,7 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
 
   async function handle(req: Request): Promise<Response> {
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-    const caller = await adminOrService(req, rest, env("SUPABASE_SERVICE_ROLE_KEY"));
+    const caller = await adminOrService(req, rest, env);
     if (!caller) return json({ error: "unauthorized" }, 401);
     let body: { trigger?: unknown; dry_run?: unknown; force?: unknown } = {};
     try {
@@ -77,8 +79,11 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
       return json({ ok: true, dry_run: true, version: catalog.version, bytes: bytes.length, counts, catalog });
     }
 
-    const log = (ok: boolean, error: string | null, version = catalog.version) =>
-      rest.insert("catalog_publish_log", {
+    // built_at = the clock the content was read with: the cron's catalog_publish_due()
+    // looks for parts released after it. A database without that column yet (schema.sql
+    // not re-run) still gets its log row, without built_at.
+    const log = (ok: boolean, error: string | null, version = catalog.version) => {
+      const row = {
         published_by: caller.kind === "admin" ? caller.user.id : null,
         trigger,
         ok,
@@ -86,7 +91,16 @@ export function createPublishHandler(deps: PublishDeps): (req: Request) => Promi
         bytes: bytes.length,
         counts,
         error,
-      }, { returning: false }).catch((e) => console.error("publish log failed", e));
+      };
+      return rest.insert("catalog_publish_log", { ...row, built_at: t.toISOString() }, { returning: false })
+        .catch((e) => {
+          if (e instanceof RestError && e.status === 400 && e.body.includes("built_at")) {
+            return rest.insert("catalog_publish_log", row, { returning: false });
+          }
+          throw e;
+        })
+        .catch((e) => console.error("publish log failed", e));
+    };
 
     const cfg: R2Config | null = r2ConfigFromEnv(env);
     if (!cfg) {

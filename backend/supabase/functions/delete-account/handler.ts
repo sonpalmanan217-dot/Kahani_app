@@ -5,7 +5,10 @@
 //
 // Deletes the Auth user with the service role. Every row of that user
 // (profiles, user_list, user_likes, user_progress, ad_unlocks, entitlements,
-// rate_limits...) goes with it (ON DELETE CASCADE in schema.sql).
+// analytics_users...) goes with it (ON DELETE CASCADE in schema.sql); the
+// tables without a foreign key (admob_ssv_log, rate_limits) are cleared by the
+// on_auth_user_deleted trigger, and admob_ssv_log once more here, after the
+// user is gone, in case that trigger is missing (a failure is only logged).
 // Sign in with Apple users: the app sends a fresh one-time code from Apple's
 // sheet and its refresh token is revoked at appleid.apple.com first (App
 // Store guideline 5.1.1(v)); needs APPLE_TEAM_ID, APPLE_KEY_ID,
@@ -16,7 +19,7 @@ import { appleConfigFromEnv, revokeAppleAuthorization } from "../_shared/apple.t
 import { bearer } from "../_shared/auth.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import type { EnvGet } from "../_shared/env.ts";
-import { AuthUnavailableError, type AuthUser, type Rest } from "../_shared/rest.ts";
+import { AuthUnavailableError, type AuthUser, pgrstValue, type Rest } from "../_shared/rest.ts";
 
 export interface DeleteAccountDeps {
   rest: Rest;
@@ -70,6 +73,9 @@ export function createDeleteAccountHandler(deps: DeleteAccountDeps): (req: Reque
     }
 
     await rest.deleteUser(user.id);
+    await rest.remove("admob_ssv_log", `user_id=eq.${pgrstValue(user.id)}`).catch((e) => {
+      console.warn("delete-account: admob_ssv_log not cleared", e instanceof Error ? e.message : e);
+    });
     return json({ deleted: true, apple });
   }
 

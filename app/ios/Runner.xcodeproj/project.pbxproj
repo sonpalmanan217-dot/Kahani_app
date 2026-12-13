@@ -297,10 +297,11 @@
 			);
 			name = "Firebase Config (optional)";
 			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Crashlytics (lib/services/crash_reporting.dart): only when ios/Runner/GoogleService-Info.plist exists.\n# Copies it into the app; without it the app never starts Firebase.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncp \"$SRC\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist\"\n";
+			shellScript = "# Crashlytics (lib/services/crash_reporting.dart): only when ios/Runner/GoogleService-Info.plist exists.\n# Copies it into the app (before code signing); without it the app never starts Firebase.\n# No input path on purpose: the file is optional and Xcode fails a build on a missing\n# declared input. Reading it undeclared needs ENABLE_USER_SCRIPT_SANDBOXING = NO (set).\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\nDST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist\"\nif [ ! -f \"$SRC\" ]; then rm -f \"$DST\"; exit 0; fi\ncp \"$SRC\" \"$DST\"\n";
 			showEnvVarsInLog = 0;
 		};
 		A1F00D5E0C0FFEE000000002 /* Crashlytics dSYM Upload (optional) */ = {
@@ -310,13 +311,15 @@
 			files = (
 			);
 			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${TARGET_NAME}",
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
 			);
 			name = "Crashlytics dSYM Upload (optional)";
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Uploads debug symbols so iPhone crash reports are readable. Skipped without\n# ios/Runner/GoogleService-Info.plist and in Debug builds.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncase \"$CONFIGURATION\" in Debug*) exit 0 ;; esac\nRUN=\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nif [ ! -x \"$RUN\" ]; then\n  echo \"warning: Crashlytics run script not found; dSYMs not uploaded.\"\n  exit 0\nfi\n\"$RUN\" -gsp \"$SRC\"\n";
+			shellScript = "# Uploads debug symbols so iPhone crash reports are readable. Skipped without\n# ios/Runner/GoogleService-Info.plist and in Debug builds.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncase \"$CONFIGURATION\" in Debug*) exit 0 ;; esac\n# CocoaPods, then SwiftPM in Xcode's DerivedData, then SwiftPM as cloned by\n# flutter build ios/ipa (-clonedSourcePackagesDirPath build/ios/SourcePackages).\nRUN=\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${SRCROOT}/../build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nif [ ! -x \"$RUN\" ]; then\n  echo \"warning: Crashlytics run script not found; dSYMs not uploaded.\"\n  exit 0\nfi\n\"$RUN\" -gsp \"$SRC\"\n";
 			showEnvVarsInLog = 0;
 		};
 		3B06AD1E1E4923F5004D2608 /* Thin Binary */ = {

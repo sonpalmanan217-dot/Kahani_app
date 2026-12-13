@@ -6,15 +6,16 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/routes.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../services/auth_service.dart';
+import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
+import 'legal_notice.dart';
 import 'onboarding_widgets.dart';
 
 /// 04 Login (Jump Cut, follows the theme: paper by default): optional
@@ -74,8 +75,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   /// Bumped on every error: [ShakeX] shakes the field / code row.
   int _shakeTick = 0;
-  late final TapGestureRecognizer _termsTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.termsUrl);
-  late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.privacyUrl);
+  late final TapGestureRecognizer _termsTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.termsUri);
+  late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.privacyUri);
 
   _Step _step = _Step.phone;
   bool _busy = false;
@@ -119,19 +120,16 @@ class _LoginScreenState extends State<LoginScreen> {
 
   // ---------------------------------------------------------------- actions
 
-  Future<void> _open(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
-    try {
-      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
-    } catch (_) {
-      if (mounted) AppNav.toast(context, S.of(context).somethingWrong);
-    }
+  /// Terms / Privacy; not configured (null) = the words are plain text.
+  void _open(Uri? uri) {
+    if (uri != null) unawaited(openLegalPage(context, uri));
   }
 
   void _leave(bool signedIn) {
     if (_done) return;
     _done = true;
+    // Signed in or carried on past "By continuing you agree…".
+    unawaited(context.read<UserPrefs>().acceptLegal());
     FocusManager.instance.primaryFocus?.unfocus();
     if (widget.onboarding) {
       AppNav.finishOnboarding(context);
@@ -369,10 +367,18 @@ class _LoginScreenState extends State<LoginScreen> {
         TextSpan(
           children: [
             TextSpan(text: s.termsPrefix),
-            TextSpan(text: s.terms, style: linkStyle, recognizer: _termsTap),
+            TextSpan(
+              text: s.terms,
+              style: AppConfig.termsUri == null ? null : linkStyle,
+              recognizer: AppConfig.termsUri == null ? null : _termsTap,
+            ),
             TextSpan(text: s.and),
             // Non-breaking space keeps the link on one line.
-            TextSpan(text: s.privacyPolicy.replaceAll(' ', ' '), style: linkStyle, recognizer: _privacyTap),
+            TextSpan(
+              text: s.privacyPolicy.replaceAll(' ', '\u00A0'),
+              style: AppConfig.privacyUri == null ? null : linkStyle,
+              recognizer: AppConfig.privacyUri == null ? null : _privacyTap,
+            ),
             TextSpan(text: s.termsSuffix),
           ],
         ),
@@ -686,7 +692,15 @@ class _PhoneStep extends StatelessWidget {
         StaggerIn(
           index: 0,
           onceKey: 'login-head',
-          child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.loginSub),
+          child: StepHeader(
+            step: onboarding ? 2 : null,
+            total: 2,
+            title: s.loginTitle,
+            // loginSub promises Premium on any phone; not without Premium.
+            subtitle: context.select<PremiumService, bool>((p) => p.available || p.isPremium)
+                ? s.loginSub
+                : s.socialLoginSub,
+          ),
         ),
         const SizedBox(height: 22),
         Text(
@@ -792,6 +806,8 @@ class _SocialStep extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     const step = Duration(milliseconds: 50);
+    // No Premium on this platform (Android v1): no Premium benefit.
+    final premiumOn = context.select<PremiumService, bool>((p) => p.available || p.isPremium);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -807,12 +823,13 @@ class _SocialStep extends StatelessWidget {
           onceKey: 'login-benefits',
           child: _Benefit(icon: Icons.bookmark_rounded, text: s.loginBenefitList),
         ),
-        StaggerIn(
-          index: 2,
-          step: step,
-          onceKey: 'login-benefits',
-          child: _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
-        ),
+        if (premiumOn)
+          StaggerIn(
+            index: 2,
+            step: step,
+            onceKey: 'login-benefits',
+            child: _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
+          ),
         StaggerIn(
           index: 3,
           step: step,
