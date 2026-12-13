@@ -12,6 +12,7 @@ from elsewhere):
 | `/.well-known/assetlinks.json` | Android App Links, from `ANDROID_PACKAGE` + `ANDROID_SHA256` (404 until set) |
 | `/.well-known/apple-app-site-association`, `/apple-app-site-association` | iOS Universal Links, from `IOS_APP_ID` (404 until set) |
 | `/healthz` | `ok` |
+| `/app-ads.txt` | the `APP_ADS_TXT` line for AdMob (404 when empty). List this Worker's address as the developer website in both stores. |
 | anything else | 404 page, or a redirect to `WEBSITE_URL` when set (must be another host; the same host is ignored) |
 
 The button:

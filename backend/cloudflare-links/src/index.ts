@@ -7,6 +7,7 @@
 //   GET /.well-known/assetlinks.json        Android App Links (from env)
 //   GET /.well-known/apple-app-site-association, /apple-app-site-association
 //                                           iOS Universal Links (from env)
+//   GET /app-ads.txt                        AdMob seller line (from env APP_ADS_TXT)
 //   GET /healthz                            "ok"
 //
 // No cookies, no analytics, no third-party requests.
@@ -28,6 +29,8 @@ export interface Env {
   IOS_APP_ID?: string;
   /** Optional: unknown paths (e.g. /terms) redirect here instead of a 404 page. */
   WEBSITE_URL?: string;
+  /** app-ads.txt body, e.g. "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0". Empty = 404. */
+  APP_ADS_TXT?: string;
 }
 
 const DEFAULT_PACKAGE = "com.kahani.kahani";
@@ -77,6 +80,14 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
   if (path === "/.well-known/assetlinks.json") return json(assetLinks(pkg, env.ANDROID_SHA256 ?? ""));
   if (path === "/.well-known/apple-app-site-association" || path === "/apple-app-site-association") {
     return json(appleAppSiteAssociation(env.IOS_APP_ID ?? ""));
+  }
+  if (path === "/app-ads.txt") {
+    // AdMob reads this from the developer website listed in the stores.
+    const body = (env.APP_ADS_TXT ?? "").trim().replace(/\\n/g, "\n");
+    return new Response(body ? `${body}\n` : "not configured\n", {
+      status: body ? 200 : 404,
+      headers: headers("text/plain; charset=utf-8", "public, max-age=3600"),
+    });
   }
   if (path === "/favicon.ico" || path === "/robots.txt") {
     const body = path === "/robots.txt" ? "User-agent: *\nDisallow: /\n" : null;

@@ -237,6 +237,15 @@ describe("worker", () => {
     expect(bad.status).toBe(404);
   });
 
+  it("serves app-ads.txt from env", async () => {
+    expect((await get("/app-ads.txt")).status).toBe(404);
+    const line = "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0";
+    const r = await handle(new Request("https://links.example/app-ads.txt"), { APP_ADS_TXT: line });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Content-Type")).toContain("text/plain");
+    expect(await r.text()).toBe(`${line}\n`);
+  });
+
   it("serves assetlinks.json and AASA from env", async () => {
     expect((await get("/.well-known/assetlinks.json")).status).toBe(404);
     const print = Array.from({ length: 32 }, () => "AB").join(":");
