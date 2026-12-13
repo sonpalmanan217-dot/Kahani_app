@@ -84,6 +84,26 @@ export class Rest {
     }).then((r) => (r ?? []) as T[]);
   }
 
+  /** Conditional writes with a returned row count, including zero on a lost race. */
+  mutate<T>(table: string, filter: string, values: Record<string, unknown> | null): Promise<T[]> {
+    if (!filter.includes("=")) throw new Error("mutation without a filter");
+    return this.call(`/rest/v1/${table}?${filter}`, {
+      method: values == null ? "DELETE" : "PATCH",
+      headers: this.headers({ prefer: "return=representation" }),
+      body: values == null ? undefined : JSON.stringify(values),
+    }) as Promise<T[]>;
+  }
+
+  async count(table: string, filter = ""): Promise<number> {
+    const response = await this.fetchFn(`${this.baseUrl}/rest/v1/${table}?select=id&${filter}`, {
+      method: "HEAD",
+      headers: this.headers({ prefer: "count=exact" }),
+    });
+    const count = response.headers.get("content-range")?.split("/")[1];
+    if (!response.ok || !count || !/^\d+$/.test(count)) throw new RestError(response.status, "Count unavailable");
+    return Number(count);
+  }
+
   /** DELETE /rest/v1/<table>?<query> (the query must filter). */
   async remove(table: string, query: string): Promise<void> {
     if (!query.includes("=")) throw new Error("remove without a filter");

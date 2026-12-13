@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, explainError, type Role } from '../api';
 import { useAuth } from '../auth/authState';
+import { AgentKeys } from '../components/AgentKeys';
 import { Icon } from '../components/Icon';
 import { useToast } from '../components/toastContext';
 import { Alert, Field, PageHead, SkeletonRows, Spinner } from '../components/ui';
@@ -150,6 +151,7 @@ export default function Settings() {
           </div>
         </div>
 
+        {isOwner && <AgentKeys />}
         <div className="card">
           <div className="card-head">
             <h2>Admins</h2>

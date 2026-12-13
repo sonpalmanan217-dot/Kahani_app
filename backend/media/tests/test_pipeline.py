@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -313,6 +314,29 @@ class IncomingWorker(unittest.TestCase):
         # nothing left to do
         self.assertIsNone(package_incoming.process_once(self.supa, self.r2, "https://media.example.com"))
 
+    def test_draft_only_upload_cannot_replace_a_newly_approved_video(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "raw.mp4")
+            make_sample(src, 2)
+            self.r2.put("incoming/new.mp4", src, "video/mp4")
+        row = {"id": "sh-one", "status": "pending_review", "media_path": "s/sh-one/live/master.m3u8"}
+        FakeSupabase.tables.update({
+            "media_jobs": [{"id": "job", "kind": "short", "target_id": "sh-one", "draft_only": True,
+                            "incoming_key": "incoming/new.mp4", "status": "queued"}],
+            "shorts": [row],
+        })
+
+        def approval_during_encode(*args, **kwargs):
+            pkg = package_hls.package(*args, **kwargs)
+            row["status"] = "published"
+            return pkg
+
+        res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com",
+                                            packager=approval_during_encode)
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("Draft status changed", res["error"])
+        self.assertEqual(row["media_path"], "s/sh-one/live/master.m3u8")
+
     def test_job_failure_is_recorded(self):
         FakeSupabase.tables.update({
             "media_jobs": [{"id": "j2", "kind": "short", "target_id": "sh-x", "incoming_key": "incoming/missing.mp4",
@@ -339,6 +363,35 @@ class IncomingWorker(unittest.TestCase):
         self.assertEqual(package_incoming.requeue_stale(self.supa, now=now), 2)
         st = {j["id"]: j["status"] for j in FakeSupabase.tables["media_jobs"]}
         self.assertEqual(st, {"old1": "queued", "old3": "failed", "live": "processing"})
+
+    def _queue_sample(self, seconds: int = 2) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "raw.mp4")
+            make_sample(src, seconds)
+            self.r2.put("incoming/big.mp4", src, "video/mp4")
+        FakeSupabase.tables.update({
+            "media_jobs": [{"id": "jb", "kind": "short", "target_id": "sh-big", "incoming_key": "incoming/big.mp4",
+                            "status": "queued", "error": None, "created_at": "2026-12-01T00:00:00Z"}],
+            "shorts": [{"id": "sh-big", "poster_url": ""}],
+        })
+
+    def test_oversized_upload_is_rejected_and_deleted(self):
+        self._queue_sample()
+        with mock.patch.dict(os.environ, {"PACKAGER_MAX_INPUT_MB": "0.001"}):
+            res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com", publish=False)
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("the limit is 0 MB", res["error"])
+        self.assertNotIn("incoming/big.mp4", FakeS3.store)
+        self.assertNotIn("media_path", FakeSupabase.tables["shorts"][0])
+
+    def test_overlong_video_is_rejected_and_deleted(self):
+        self._queue_sample(3)
+        with mock.patch.dict(os.environ, {"PACKAGER_MAX_INPUT_SEC": "1"}):
+            res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com", publish=False)
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("the limit is 1 s", res["error"])
+        self.assertNotIn("incoming/big.mp4", FakeS3.store)
+        self.assertNotIn("media_path", FakeSupabase.tables["shorts"][0])
 
     def test_rejects_bad_incoming_key(self):
         FakeSupabase.tables.update({

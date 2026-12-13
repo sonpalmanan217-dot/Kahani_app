@@ -5,7 +5,7 @@ import { istDate } from '../lib/ist';
 import { fileExt } from '../lib/validation';
 import { isKCodeTaken, normalizeKCode } from '../lib/kcode';
 import { normalizeIndianPhone, isUuid } from '../lib/validation';
-import { renumberPlan } from '../lib/reorder';
+import type { Agent, AgentScope } from '../lib/agents';
 import { episodeSaveRow, seriesSaveRow, shortSaveRow } from '../lib/saveRows';
 import { explainError } from './errors';
 import {
@@ -177,8 +177,7 @@ export class SupabaseApi implements Api {
     must(await this.sb.from('genres').delete().eq('id', id));
   }
   async reorderGenres(ids: string[]): Promise<void> {
-    const results = await Promise.all(ids.map((id, i) => this.sb.from('genres').update({ sort_order: i + 1 }).eq('id', id)));
-    results.forEach(must);
+    must(await this.sb.rpc('admin_reorder', { p_ids: ids, p_series_id: null }));
   }
 
   // ---------------------------------------------------------------- series
@@ -221,19 +220,10 @@ export class SupabaseApi implements Api {
   }
   async setEpisodeStatus(ids: string[], status: Status): Promise<void> {
     if (!ids.length) return;
-    must(await this.sb.from('episodes').update({ status }).in('id', ids));
+    must(await this.sb.rpc('admin_review', { p_kind: 'episode', p_ids: ids, p_status: status }));
   }
   async renumberEpisodes(seriesId: string, ids: string[]): Promise<void> {
-    const rows = (must(
-      await this.sb.from('episodes').select('id, episode_number').eq('series_id', seriesId),
-    ) ?? []) as { id: string; episode_number: number }[];
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    const ordered = ids.map((id) => byId.get(id)).filter((r): r is { id: string; episode_number: number } => !!r);
-    const plan = renumberPlan(ordered);
-    if (!plan.length) return;
-    // Pass 1: temporary negative numbers so the unique (series_id, episode_number) never clashes.
-    (await Promise.all(plan.map((p, i) => this.sb.from('episodes').update({ episode_number: -(i + 1) }).eq('id', p.id)))).forEach(must);
-    (await Promise.all(plan.map((p) => this.sb.from('episodes').update({ episode_number: p.to }).eq('id', p.id)))).forEach(must);
+    must(await this.sb.rpc('admin_reorder', { p_ids: ids, p_series_id: seriesId }));
   }
   async listAppCodes(): Promise<{ id: string; app_code: string | null }[]> {
     return must(await this.sb.from('episodes').select('id, app_code').not('app_code', 'is', null)) as {
@@ -267,7 +257,7 @@ export class SupabaseApi implements Api {
   }
   async setShortStatus(ids: string[], status: Status): Promise<void> {
     if (!ids.length) return;
-    must(await this.sb.from('shorts').update({ status }).in('id', ids));
+    must(await this.sb.rpc('admin_review', { p_kind: 'short', p_ids: ids, p_status: status }));
   }
 
   // ----------------------------------------------------------------- media
@@ -343,8 +333,8 @@ export class SupabaseApi implements Api {
   }
 
   async lastPublish(): Promise<PublishInfo | null> {
-    let r = await this.sb.from('catalog_publish_log').select('*').order('created_at', { ascending: false }).limit(1);
-    if (r.error) r = await this.sb.from('catalog_publish_log').select('*').order('published_at', { ascending: false }).limit(1);
+    let r = await this.sb.from('catalog_publish_log').select('*').eq('ok', true).order('created_at', { ascending: false }).limit(1);
+    if (r.error) r = await this.sb.from('catalog_publish_log').select('*').eq('ok', true).order('published_at', { ascending: false }).limit(1);
     if (r.error) return null;
     const row = (r.data?.[0] ?? null) as Record<string, unknown> | null;
     if (!row) return null;
@@ -436,6 +426,16 @@ export class SupabaseApi implements Api {
   }
 
   // ---------------------------------------------------------------- admins
+  async listAgents(): Promise<Agent[]> {
+    return must(await this.sb.rpc('admin_list_agents'));
+  }
+  async createAgent(name: string, scopes: AgentScope[], days: number): Promise<{ id: string; key: string }> {
+    return must(await this.sb.rpc('admin_create_agent', { p_name: name, p_scopes: scopes, p_days: days }));
+  }
+  async revokeAgent(id: string): Promise<void> {
+    must(await this.sb.rpc('admin_revoke_agent', { p_id: id }));
+  }
+
   async listAdmins(): Promise<AdminRow[]> {
     return must(await this.sb.from('admins').select('*').order('created_at')) as AdminRow[];
   }

@@ -242,6 +242,11 @@ create table if not exists public.entitlements (
   last_event_at  timestamptz,                          -- ignore out-of-order webhook events
   updated_at     timestamptz not null default now()
 );
+-- The paid store expiry, written by revenuecat-webhook on every event, also while a
+-- longer admin gift keeps source = 'admin'. Gift changes never end Premium before it.
+alter table public.entitlements add column if not exists store_until timestamptz;
+update public.entitlements set store_until = premium_until
+  where source = 'revenuecat' and store_until is null and premium_until is not null;
 
 create or replace function public.is_premium(p_user uuid default auth.uid()) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -505,15 +510,21 @@ begin
 end $$;
 
 -- Admin: grant complimentary Premium until a time, or revoke (p_until = null).
+-- A live store subscription (store_until) is never cut short: a shorter gift or a
+-- revoke falls back to the paid expiry and hands the row back to the webhook.
 create or replace function public.admin_set_premium(p_user uuid, p_until timestamptz)
 returns public.entitlements language plpgsql security definer set search_path = public as $$
-declare v_row public.entitlements;
+declare
+  v_row public.entitlements;
+  v_until timestamptz := coalesce(p_until, now());
 begin
   if not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
-  insert into public.entitlements (user_id, premium_until, source, updated_at)
-  values (p_user, coalesce(p_until, now()), 'admin', now())
+  insert into public.entitlements as e (user_id, premium_until, source, updated_at)
+  values (p_user, v_until, 'admin', now())
   on conflict (user_id) do update
-    set premium_until = coalesce(p_until, now()), source = 'admin', updated_at = now()
+    set premium_until = greatest(v_until, e.store_until),
+        source = case when e.store_until > now() and e.store_until >= v_until then 'revenuecat' else 'admin' end,
+        updated_at = now()
   returning * into v_row;
   return v_row;
 end $$;
@@ -802,7 +813,7 @@ declare
   v_from  date;
   v_out   jsonb;
 begin
-  if not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
+  if current_setting('role', true) is distinct from 'service_role' and not public.is_admin() then raise exception 'admins only' using errcode = '42501'; end if;
   v_from := v_today - (least(greatest(coalesce(p_days, 30), 1), 120) - 1);
   with d as (
     select day, metric, dim, count from public.analytics_daily where day between v_from and v_today
@@ -877,6 +888,202 @@ do $$ begin
     on conflict (id) do nothing;
   end if;
 end $$;
+
+-- ================================================================ Hermes agents
+-- Only a current owner can issue or revoke an agent key. Return the random
+-- secret once and retain only its hash. Keys stop working if their owner
+-- loses the owner role. No browser role can read even the hashed tokens.
+create table if not exists public.hermes_agents (
+  id           uuid primary key default gen_random_uuid(),
+  name         text not null check (length(trim(name)) between 1 and 80),
+  key_hash     text not null unique,
+  scopes       text[] not null,
+  created_by   uuid not null references public.admins(user_id) on delete cascade,
+  created_at   timestamptz not null default now(),
+  expires_at   timestamptz not null,
+  revoked_at   timestamptz,
+  last_used_at timestamptz,
+  last_action  text
+);
+alter table public.hermes_agents enable row level security;
+revoke all on public.hermes_agents from public, anon, authenticated;
+grant all on public.hermes_agents to service_role;
+
+alter table public.media_jobs add column if not exists agent_id uuid;
+alter table public.media_jobs add column if not exists draft_only boolean not null default false;
+
+create or replace function public.admin_create_agent(p_name text, p_scopes text[], p_days int default 90)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_id uuid;
+  v_key text := 'kh_' || replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+begin
+  if not public.is_owner() then raise exception 'owners only' using errcode = '42501'; end if;
+  if p_days is null or p_days not between 1 and 365 or coalesce(length(trim(p_name)), 0) not between 1 and 80
+      or coalesce(cardinality(p_scopes), 0) = 0 or not p_scopes <@ array[
+        'catalog.read', 'drafts.write', 'media.upload', 'media.preview', 'catalog.edit', 'review.write',
+        'catalog.publish', 'content.delete', 'analytics.read', 'users.read', 'premium.write', 'team.manage'
+      ]::text[] then
+    raise exception 'invalid name, permissions or expiry' using errcode = '22023';
+  end if;
+  insert into public.hermes_agents(name, key_hash, scopes, created_by, expires_at)
+    values (trim(p_name), encode(sha256(convert_to(v_key, 'UTF8')), 'hex'),
+            array(select distinct unnest(p_scopes)), auth.uid(), now() + make_interval(days => p_days))
+    returning id into v_id;
+  return jsonb_build_object('id', v_id, 'key', v_key);
+end $$;
+
+create or replace function public.admin_list_agents()
+returns table(id uuid, name text, scopes text[], created_at timestamptz, expires_at timestamptz,
+              revoked_at timestamptz, last_used_at timestamptz, last_action text)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_owner() then raise exception 'owners only' using errcode = '42501'; end if;
+  return query select a.id, a.name, a.scopes, a.created_at, a.expires_at, a.revoked_at, a.last_used_at, a.last_action
+    from public.hermes_agents a order by a.created_at desc;
+end $$;
+
+create or replace function public.admin_revoke_agent(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_owner() then raise exception 'owners only' using errcode = '42501'; end if;
+  update public.hermes_agents set revoked_at = now() where id = p_id and revoked_at is null;
+end $$;
+
+-- The Edge Function hashes the bearer before crossing the PostgREST boundary.
+-- Return current permissions on every call, including tools/list.
+create or replace function public.hermes_authorize(p_hash text, p_action text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare a public.hermes_agents;
+begin
+  select h.* into a from public.hermes_agents h join public.admins u on u.user_id = h.created_by
+    where h.key_hash = p_hash and h.revoked_at is null and h.expires_at > now() and u.role = 'owner';
+  if not found then return null; end if;
+  if not public.hit_rate_limit(a.id, 'hermes', 60, 120) then
+    return jsonb_build_object('rate_limited', true);
+  end if;
+  update public.hermes_agents set last_used_at = now(), last_action = left(p_action, 64)
+    where id = a.id and revoked_at is null;
+  if not found then return null; end if;
+  return jsonb_build_object('id', a.id, 'name', a.name, 'scopes', a.scopes, 'expires_at', a.expires_at);
+end $$;
+
+revoke execute on function public.admin_create_agent(text,text[],int), public.admin_list_agents(),
+  public.admin_revoke_agent(uuid) from public, anon;
+grant execute on function public.admin_create_agent(text,text[],int), public.admin_list_agents(),
+  public.admin_revoke_agent(uuid) to authenticated;
+revoke execute on function public.hermes_authorize(text,text) from public, anon, authenticated;
+grant execute on function public.hermes_authorize(text,text) to service_role;
+
+-- Both interfaces reorder in one transaction so a conflict or dropped connection
+-- cannot leave partially changed numbers. Reject stale/incomplete lists.
+create or replace function public.admin_reorder(p_ids text[], p_series_id text default null)
+returns int language plpgsql security definer set search_path = '' as $$
+declare v_ids text[];
+begin
+  if current_setting('role', true) is distinct from 'service_role' and not public.is_admin() then
+    raise exception 'admins only' using errcode = '42501';
+  end if;
+  if p_series_id is null then
+    lock table public.genres in share row exclusive mode;
+    select array_agg(id order by id) into v_ids from public.genres;
+  else
+    perform 1 from public.series where id = p_series_id for update;
+    perform 1 from public.episodes where series_id = p_series_id order by id for update;
+    select array_agg(id order by id) into v_ids from public.episodes where series_id = p_series_id;
+  end if;
+  if v_ids is null or v_ids is distinct from array(select unnest(p_ids) order by 1) then
+    raise exception 'list changed, refresh and retry' using errcode = '22023';
+  end if;
+  if p_series_id is null then
+    update public.genres g set sort_order = x.pos
+      from unnest(p_ids) with ordinality x(id,pos) where g.id = x.id;
+  else
+    update public.episodes e set episode_number = -x.pos
+      from unnest(p_ids) with ordinality x(id,pos) where e.id = x.id and e.episode_number <> x.pos;
+    update public.episodes set episode_number = -episode_number
+      where series_id = p_series_id and episode_number < 0;
+  end if;
+  return cardinality(p_ids);
+end $$;
+revoke execute on function public.admin_reorder(text[],text) from public, anon;
+grant execute on function public.admin_reorder(text[],text) to authenticated, service_role;
+
+-- Approve an entire selection or none of it. Pending uploads are never
+-- mistaken for playable episodes in the review queue.
+create or replace function public.admin_review(p_kind text, p_ids text[], p_status text)
+returns int language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  if current_setting('role', true) is distinct from 'service_role' and not public.is_admin() then
+    raise exception 'admins only' using errcode='42501';
+  end if;
+  if p_status is null or p_status not in ('published','pending_review','rejected')
+     or coalesce(cardinality(p_ids),0) = 0 then raise exception 'invalid review' using errcode='22023'; end if;
+  if p_kind = 'episode' then
+    update public.episodes set status = p_status where id = any(p_ids)
+      and (p_status <> 'published' or media_path is not null or trim(video_url) <> '');
+  elsif p_kind = 'short' then
+    update public.shorts set status = p_status where id = any(p_ids)
+      and (p_status <> 'published' or media_path is not null or trim(video_url) <> '');
+  else
+    raise exception 'invalid kind' using errcode='22023';
+  end if;
+  get diagnostics n = row_count;
+  if n <> cardinality(p_ids) then
+    raise exception 'Check the selection for missing, duplicate or unplayable items' using errcode='22023';
+  end if;
+  return n;
+end $$;
+revoke execute on function public.admin_review(text,text[],text) from public, anon;
+grant execute on function public.admin_review(text,text[],text) to authenticated, service_role;
+
+-- Agents can issue or withdraw complimentary access, never change a live
+-- store subscription. The conflict check and write must be atomic.
+create or replace function public.hermes_set_premium(p_user uuid, p_until timestamptz)
+returns public.entitlements language plpgsql security definer set search_path = '' as $$
+declare v_row public.entitlements;
+begin
+  if p_until is null then
+    -- Ending a gift keeps a paid subscription that is still running.
+    update public.entitlements
+       set premium_until = greatest(now(), store_until),
+           source = case when store_until > now() then 'revenuecat' else 'admin' end,
+           updated_at = now()
+     where user_id = p_user and source = 'admin' returning * into v_row;
+  else
+    if p_until <= now() then raise exception 'expiry must be in the future' using errcode = '22023'; end if;
+    insert into public.entitlements as e(user_id, premium_until, source, updated_at)
+      values (p_user, p_until, 'admin', now())
+      on conflict (user_id) do update set premium_until = p_until, source = 'admin', updated_at = now()
+      where (e.source = 'admin' or coalesce(e.premium_until <= now(), true))
+        and not coalesce(e.store_until > now() and e.store_until >= p_until, false)
+      returning * into v_row;
+  end if;
+  if not found then raise exception 'no editable gift or active store subscription' using errcode = '22023'; end if;
+  return v_row;
+end $$;
+revoke execute on function public.hermes_set_premium(uuid,timestamptz) from public, anon, authenticated;
+grant execute on function public.hermes_set_premium(uuid,timestamptz) to service_role;
+
+-- Agents add editors only for real staff accounts: never an anonymous app install
+-- or an account without a confirmed e-mail (the admin panel signs in by e-mail).
+create or replace function public.hermes_add_editor(p_user uuid)
+returns public.admins language plpgsql security definer set search_path = '' as $$
+declare v_row public.admins;
+begin
+  if not exists (select 1 from auth.users u where u.id = p_user and not coalesce(u.is_anonymous, false)
+                   and nullif(trim(u.email), '') is not null and u.email_confirmed_at is not null) then
+    raise exception 'editors need an account with a confirmed e-mail address' using errcode = '22023';
+  end if;
+  insert into public.admins (user_id, role) values (p_user, 'editor')
+    on conflict (user_id) do nothing returning * into v_row;
+  if not found then raise exception 'already an admin' using errcode = '23505'; end if;
+  return v_row;
+end $$;
+revoke execute on function public.hermes_add_editor(uuid) from public, anon, authenticated;
+grant execute on function public.hermes_add_editor(uuid) to service_role;
+
 
 -- ================================================================ starter genres
 insert into public.genres (id, title, title_en, sort_order) values

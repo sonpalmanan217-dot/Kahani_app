@@ -4,7 +4,7 @@
 AWS Signature Version 4 (header and presigned-query flavours), path-style
 URLs: https://<ACCOUNT_ID>.r2.cloudflarestorage.com/<bucket>/<key>
 
-Environment (keep on the Hermes / packaging server only, never in the app):
+Environment (keep on the packaging server only, never in the app or on an AI agent's machine):
   R2_ACCOUNT_ID         Cloudflare dashboard > R2 > Account ID
   R2_ACCESS_KEY_ID      R2 > Manage API tokens > Create (Object Read & Write, bucket kahani-media)
   R2_SECRET_ACCESS_KEY  shown once when the token is created
@@ -239,15 +239,19 @@ class R2Client:
     def get(self, key: str) -> bytes:
         return self._send("GET", self.object_url(key))[2]
 
-    def download(self, key: str, dest: str) -> None:
-        """Streams an object to a local file (large raw uploads)."""
+    def download(self, key: str, dest: str, max_bytes: Optional[int] = None) -> None:
+        """Streams an object to a local file (large raw uploads). Stops past max_bytes."""
         url = self.object_url(key)
         signed = sign_headers("GET", url, {}, EMPTY_SHA256, self.access_key, self.secret_key, self.region, "s3")
         signed.pop("Host", None)
         req = urllib.request.Request(url, method="GET", headers=signed)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r, open(dest, "wb") as f:
+                done = 0
                 for chunk in iter(lambda: r.read(1 << 20), b""):
+                    done += len(chunk)
+                    if max_bytes is not None and done > max_bytes:
+                        raise ValueError(f"object is larger than {max_bytes} bytes")
                     f.write(chunk)
         except urllib.error.HTTPError as e:
             raise R2Error(e.code, e.read().decode("utf-8", "replace")) from None

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Publish one Kahani episode (or Shorts clip) from the Hermes agent to the app.
+"""OWNER-ONLY: publish one Kahani episode (or Shorts clip) with full server credentials.
+
+Do NOT install this or its keys where an AI agent runs. It uses the service role key and
+R2 keys, so it bypasses agent permissions, review, rate limits and revocation. Agents use
+kahani.py with a scoped kh_ key instead (see README.md and docs/VIDEO_BOT_BRIEF.md).
 
 --video file.mp4 (recommended): packages the video into ENCRYPTED HLS
 (480p/720p/360p/240p, AES-128, 2 s then 4 s segments) with ../media/package_hls.py, uploads it
@@ -11,7 +15,7 @@ watermarked share clip are generated automatically unless you pass your own.
 
 Python 3.9+, standard library only (+ ffmpeg for --video).
 
-Environment (keep these on the Hermes server only, never in the app):
+Environment (owner's own machine or the packaging server only; never in the app or on an agent's machine):
   SUPABASE_URL               e.g. https://abcd.supabase.co
   SUPABASE_SERVICE_ROLE_KEY  Supabase > Project Settings > API > service_role
   For --video (R2):

@@ -16,7 +16,7 @@ select t.ok((select count(*) = 1 from public.profiles where id = '00000000-0000-
 select t.ok((select count(*) from public.genres) = 9, '9 genres');
 select t.ok((select count(*) from public.genres where art like 'asset:%') = 9, 'genre art filled by seed');
 select t.ok((select count(*) from public.series where id <> 'legacy-series') = 10, '10 demo series');
-select t.ok((select count(*) from public.episodes where source = 'demo') = 37, '37 demo episodes');
+select t.ok((select count(*) from public.episodes where source = 'demo') = 48, '48 demo episodes');
 select t.ok((select count(*) from public.shorts where source = 'demo') = 9, '9 demo shorts');
 select t.ok((select count(*) from public.episodes where source = 'demo' and app_code is not null) = 4,
             'app codes kept, empty code -> null');
@@ -37,7 +37,7 @@ select t.fails($$insert into public.media_jobs (kind, target_id, incoming_key, s
                  values ('episode', 'legacy-ep-01', 'incoming/a.mp4', 'weird')$$, 'media_jobs status checked');
 
 -- re-running seed is harmless (rows exist -> left alone)
-select t.ok((select count(*) from public.episodes) = 39, 'episode count before re-seed');
+select t.ok((select count(*) from public.episodes) = 50, '48 demo and two legacy episodes after re-seeding');
 
 -- counter-only updates keep updated_at; content edits bump it
 set local session_replication_role = replica;            -- bypass triggers to plant an old timestamp

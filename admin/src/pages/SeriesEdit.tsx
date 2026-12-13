@@ -160,6 +160,12 @@ export default function SeriesEdit() {
             <Check checked={s.app_only} onChange={(v) => set({ app_only: v })} title="App only" desc="“APP ONLY” badge — not posted in full on Instagram." />
             <Check checked={s.new_ep_daily} onChange={(v) => set({ new_ep_daily: v })} title="New episode daily" desc="“NEW EP DAILY” badge." />
             <Check
+              checked={!!s.hidden}
+              onChange={(v) => set({ hidden: v })}
+              title="Hide series"
+              desc="Keep this series and its episodes out of the public catalog."
+            />
+            <Check
               checked={!!s.exclusive}
               onChange={(v) => set({ exclusive: v })}
               title="Premium exclusive"

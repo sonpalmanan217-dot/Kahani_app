@@ -30,9 +30,10 @@ interface Entitlement {
   product_id: string | null;
   store: string | null;
   last_event_at: string | null;
+  store_until?: string | null;
 }
 
-const ENT_COLS = "premium_until,source,product_id,store,last_event_at";
+const ENT_COLS = "premium_until,source,product_id,store,last_event_at,store_until";
 
 export function createMergeGuestHandler(deps: MergeGuestDeps): (req: Request) => Promise<Response> {
   const { rest, env } = deps;

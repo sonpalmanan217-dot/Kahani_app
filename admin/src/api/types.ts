@@ -1,3 +1,5 @@
+import type { Agent, AgentScope } from '../lib/agents';
+
 // Row shapes follow backend/supabase/schema.sql (v3 + v4 additions from the
 // phase-2 contract). v4 columns are optional so the panel keeps working
 // against a database that has not been migrated yet.
@@ -32,6 +34,7 @@ export interface Series {
   created_at?: string;
   // v4: Premium-only series (every episode needs Premium, ads never unlock it)
   exclusive?: boolean;
+  hidden?: boolean;
 }
 
 export interface Episode {
@@ -281,6 +284,11 @@ export interface Api {
   getEntitlement(userId: string): Promise<Entitlement | null>;
   grantPremium(userId: string, untilIso: string): Promise<Entitlement>;
   revokePremium(userId: string): Promise<Entitlement>;
+
+  // Owner-managed Hermes integrations
+  listAgents(): Promise<Agent[]>;
+  createAgent(name: string, scopes: AgentScope[], days: number): Promise<{ id: string; key: string }>;
+  revokeAgent(id: string): Promise<void>;
 
   // admins
   listAdmins(): Promise<AdminRow[]>;

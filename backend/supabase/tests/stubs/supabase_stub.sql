@@ -12,6 +12,7 @@ create table if not exists auth.users (
   email         varchar(255),
   phone         text,
   is_anonymous  boolean not null default false,
+  email_confirmed_at timestamptz,
   created_at    timestamptz not null default now()
 );
 

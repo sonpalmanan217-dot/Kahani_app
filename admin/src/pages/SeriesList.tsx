@@ -97,6 +97,7 @@ export default function SeriesList() {
                       </td>
                       <td>
                         <div className="row tight">
+                          {s.hidden && <span className="badge warn">HIDDEN</span>}
                           {s.exclusive && <span className="badge gold">PREMIUM</span>}
                           {s.app_only && <span className="badge ink">APP ONLY</span>}
                           {s.new_ep_daily && <span className="badge">NEW EP DAILY</span>}

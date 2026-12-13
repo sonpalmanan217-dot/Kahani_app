@@ -22,6 +22,8 @@ export interface UploadDeps {
   env: EnvGet;
   now?: () => Date;
   uuid?: () => string;
+  /** Only supplied by the in-process, authenticated Hermes handler. */
+  agent?: { id: string; draftOnly: boolean; videoTtl?: number };
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
@@ -64,10 +66,11 @@ export function createUploadHandler(deps: UploadDeps): (req: Request) => Promise
       const exists = await rest.select(TABLE[kind], `select=id&id=eq.${pgrstValue(targetId)}`);
       if (exists.length === 0) return json({ error: "not_found", detail: `${kind} must be saved first` }, 404);
       const key = `incoming/${uuid()}.${ext}`;
+      const ttl = deps.agent?.videoTtl ?? VIDEO_URL_TTL;
       const upload_url = await presignUrl(creds, {
         method: "PUT",
         url: r2ObjectUrl(cfg, key),
-        expiresIn: VIDEO_URL_TTL,
+        expiresIn: ttl,
         date: now(),
       });
       const [job] = await rest.insert<{ id: string }>("media_jobs", {
@@ -76,8 +79,9 @@ export function createUploadHandler(deps: UploadDeps): (req: Request) => Promise
         incoming_key: key,
         status: "uploading",
         created_by: caller.kind === "admin" ? caller.user.id : null,
+        ...(deps.agent ? { agent_id: deps.agent.id, draft_only: deps.agent.draftOnly } : {}),
       });
-      return json({ upload_url, method: "PUT", key, expires_in: VIDEO_URL_TTL, job_id: job?.id ?? null });
+      return json({ upload_url, method: "PUT", key, expires_in: ttl, job_id: job?.id ?? null });
     }
 
     if (purpose === "poster") {

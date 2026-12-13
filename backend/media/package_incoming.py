@@ -16,13 +16,16 @@ and inserts a `media_jobs` row (status 'queued'). This worker:
   6. marks the job 'done' (or 'failed' + error), deletes the raw upload
   7. calls the `publish-catalog` Edge Function
 
-Runs anywhere with Python 3.9+ and ffmpeg (the Hermes server is fine).
+Runs anywhere with Python 3.9+ and ffmpeg. It needs the service role and R2 keys, so keep it
+off any machine where an AI agent runs (agents use backend/hermes/kahani.py and a kh_ key).
 
 Environment:
   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY     (see supabase_rest.py)
   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET   (see r2.py)
   MEDIA_BASE_URL                              e.g. https://media.example.com (for poster/clip URLs)
   PUBLISH_CATALOG_URL                         optional override
+  PACKAGER_MAX_INPUT_MB                       largest raw upload accepted (default 4096)
+  PACKAGER_MAX_INPUT_SEC                      longest raw video accepted (default 900 = 15 min)
 
 Usage:
   python3 package_incoming.py              # loop forever (poll every 15 s)
@@ -54,6 +57,8 @@ from supabase_rest import Supabase, eq  # noqa: E402
 TABLE = {"episode": "episodes", "short": "shorts"}
 STALE_AFTER_SEC = 3600
 MAX_ATTEMPTS = 3
+MAX_INPUT_MB = 4096
+MAX_INPUT_SEC = 900
 _stop = False
 
 
@@ -73,6 +78,23 @@ def _parse_ts(v: Any) -> Optional[_dt.datetime]:
     except ValueError:
         return None
     return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)
+
+
+def _limit(name: str, default: float) -> float:
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+    return v if v > 0 else default
+
+
+def _reject(r2: R2Client, incoming: str, reason: str) -> None:
+    """An oversized or overlong upload is deleted, never retried or encoded."""
+    try:
+        r2.delete(incoming)
+    except Exception as e:  # noqa: BLE001 — the incoming/ lifecycle rule removes it later
+        log("could not delete rejected upload", key=incoming, error=str(e))
+    raise ValueError(reason)
 
 
 def worker_name() -> str:
@@ -137,11 +159,27 @@ def process_job(job: Dict[str, Any], sb: Supabase, r2: R2Client, media_base: str
     if not rows:
         raise ValueError(f"{table} row '{target}' not found")
     row = rows[0]
+    if job.get("draft_only") and row.get("status") != "pending_review":
+        raise ValueError("Agent upload requires a pending draft")
+
+    # Bound what any upload (an agent's included) can cost in disk and encoding time.
+    max_bytes = int(_limit("PACKAGER_MAX_INPUT_MB", MAX_INPUT_MB) * 1024 * 1024)
+    max_sec = _limit("PACKAGER_MAX_INPUT_SEC", MAX_INPUT_SEC)
+    head = r2.head(incoming)
+    size = int((head or {}).get("content-length") or 0)
+    if size > max_bytes:
+        _reject(r2, incoming, f"Upload is {size // 1048576} MB; the limit is {max_bytes // 1048576} MB")
 
     work = tempfile.mkdtemp(prefix="kahani-job-")
     try:
         src = os.path.join(work, "source" + (os.path.splitext(incoming)[1] or ".mp4"))
-        r2.download(incoming, src)
+        try:
+            r2.download(incoming, src, max_bytes=max_bytes)
+        except ValueError:
+            _reject(r2, incoming, f"Upload is larger than {max_bytes // 1048576} MB")
+        duration = float(package_hls.probe(src)["duration"])
+        if duration > max_sec:
+            _reject(r2, incoming, f"Video is {duration:.0f} s; the limit is {max_sec:.0f} s")
         code = row.get("app_code") or ""
         wm = "Kahani app" + (f"\nCode {code}" if code else "")
         pkg = packager(src, target, kind, out_dir=os.path.join(work, "pkg"), watermark=wm,
@@ -155,7 +193,13 @@ def process_job(job: Dict[str, Any], sb: Supabase, r2: R2Client, media_base: str
             update["poster_url"] = f"{base}/{pkg.poster_key}"
         if kind == "episode" and pkg.clip_key and "clip_url" in row and not (row.get("clip_url") or "").strip():
             update["clip_url"] = f"{base}/{pkg.clip_key}"
-        sb.patch(table, f"id={eq(target)}", update)
+        # Review may have finished while encoding. A draft-only job must
+        # never swap out the video on a published or rejected row.
+        if job.get("draft_only"):
+            if not sb.patch(table, f"id={eq(target)}&status=eq.pending_review", update, returning=True):
+                raise ValueError("Draft status changed during packaging")
+        else:
+            sb.patch(table, f"id={eq(target)}", update)
         if not keep_incoming:
             r2.delete(incoming)
         return {"media_path": pkg.media_path, "media_ver": pkg.ver, "duration_sec": pkg.duration_sec}

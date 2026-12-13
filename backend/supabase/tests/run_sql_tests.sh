@@ -58,7 +58,7 @@ for f in "$HERE/stubs/supabase_stub.sql" "$SUPA/schema.sql" "$SUPA/seed.sql"; do
   PGOPTIONS="-c client_min_messages=warning" "${FRESH[@]}" -f "$f" >/dev/null
 done
 counts="$("${FRESH[@]}" -tA -c "select (select count(*) from genres)||'/'||(select count(*) from series)||'/'||(select count(*) from episodes)||'/'||(select count(*) from shorts)")"
-if [ "$counts" = "9/10/37/9" ]; then echo "   fresh install ok ($counts)"; else echo "   fresh install wrong counts: $counts"; fail=1; fi
+if [ "$counts" = "9/10/48/9" ]; then echo "   fresh install ok ($counts)"; else echo "   fresh install wrong counts: $counts"; fail=1; fi
 
 if [ "$fail" -ne 0 ]; then echo "SQL TESTS FAILED"; exit 1; fi
 echo "ALL SQL TESTS PASSED"

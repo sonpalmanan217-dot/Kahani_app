@@ -22,12 +22,16 @@ export interface ExistingEntitlement {
   premium_until: string | null;
   source: string;
   last_event_at: string | null;
+  store_until?: string | null;
 }
 
+/** store_until is always the paid expiry. premium_until and source are left out
+ * when a longer admin gift stays in place (the upsert merges only given columns). */
 export interface EntitlementRow {
   user_id: string;
-  premium_until: string;
-  source: "revenuecat";
+  premium_until?: string;
+  source?: "revenuecat";
+  store_until: string;
   product_id: string | null;
   store: string | null;
   last_event_at: string;
@@ -110,20 +114,18 @@ export function planFromEvent(
     return { action: "ignore", reason: `unhandled type ${ev.type}` };
   }
 
-  // A longer complimentary grant from an admin wins.
-  if (existing?.source === "admin" && existing.premium_until && Date.parse(existing.premium_until) > until.getTime()) {
-    return { action: "ignore", reason: "admin grant is longer" };
-  }
-  return {
-    action: "upsert",
-    row: {
-      user_id: userId,
-      premium_until: until.toISOString(),
-      source: "revenuecat",
-      product_id: ev.product_id ?? null,
-      store: ev.store ?? null,
-      last_event_at: eventAt.toISOString(),
-      updated_at: now.toISOString(),
-    },
+  const store = {
+    user_id: userId,
+    store_until: until.toISOString(),
+    product_id: ev.product_id ?? null,
+    store: ev.store ?? null,
+    last_event_at: eventAt.toISOString(),
+    updated_at: now.toISOString(),
   };
+  // A longer complimentary grant from an admin wins. The paid expiry is still
+  // recorded so ending or shortening the gift later cannot cut off a subscriber.
+  if (existing?.source === "admin" && existing.premium_until && Date.parse(existing.premium_until) > until.getTime()) {
+    return { action: "upsert", row: store };
+  }
+  return { action: "upsert", row: { ...store, premium_until: until.toISOString(), source: "revenuecat" } };
 }

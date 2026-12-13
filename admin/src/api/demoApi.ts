@@ -1,3 +1,4 @@
+import type { Agent, AgentScope } from '../lib/agents';
 import { demoAnalytics } from '../lib/analytics';
 import { istDate } from '../lib/ist';
 import { isKCodeTaken, normalizeKCode } from '../lib/kcode';
@@ -377,6 +378,24 @@ export class DemoApi implements Api {
   async revokePremium(userId: string) {
     await wait(250);
     return this.putEnt(userId, new Date().toISOString());
+  }
+
+  private agents: Agent[] = [];
+  async listAgents() {
+    return clone(this.agents);
+  }
+  async createAgent(name: string, scopes: AgentScope[], days: number) {
+    const id = crypto.randomUUID();
+    this.agents.unshift({
+      id, name, scopes: [...scopes], created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + days * 86400000).toISOString(),
+      revoked_at: null, last_action: null, last_used_at: null,
+    });
+    return { id, key: 'demo-only-' + id };
+  }
+  async revokeAgent(id: string) {
+    const agent = this.agents.find((a) => a.id === id);
+    if (agent) agent.revoked_at = new Date().toISOString();
   }
 
   // admins

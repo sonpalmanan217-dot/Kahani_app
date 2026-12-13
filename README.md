@@ -53,12 +53,13 @@ backend/
   supabase/schema.sql         database v4: tables, row level security, RPCs (re-runnable)
   supabase/seed.sql           demo content + the "make me admin" SQL
   supabase/functions/         Edge Functions: video-token, publish-catalog, r2-upload-url,
-                              revenuecat-webhook, admob-ssv (+ .env.example for their secrets)
+                              revenuecat-webhook, admob-ssv, delete-account, merge-guest, track,
+                              hermes (AI agent API: JSON + MCP) (+ .env.example for their secrets)
   supabase/tests/             SQL + RLS tests on a throwaway local Postgres
   cloudflare/                 media Worker (tokens, playlist rewrite, edge cache) + load test
   cloudflare-links/           share-link Worker: landing page for /k482 and /e/<id>, App/Universal Links files
   media/                      packaging: package_hls.py, package_incoming.py (job worker), r2.py
-  hermes/publish_episode.py   Hermes upload script
+  hermes/                     Hermes agents: README (keys, MCP setup), kahani.py upload client, e2e test
 docs/
   LAUNCH_CHECKLIST.md         every owner step, in order, copy-paste
   CONTENT_CONTRACT.md         catalog format, episode fields, every API
@@ -78,6 +79,7 @@ screenshots/                  app screenshots (demo data)
 | [`backend/cloudflare/README.md`](backend/cloudflare/README.md) | the media Worker, R2, load test |
 | [`backend/cloudflare-links/README.md`](backend/cloudflare-links/README.md) | the share-link page (Instagram → install → that part) |
 | [`backend/media/worker_package.md`](backend/media/worker_package.md) | the video packaging server |
+| [`backend/hermes/README.md`](backend/hermes/README.md) | giving Hermes AI agents a key, MCP setup, uploading videos from an agent |
 | [`app/lib/SCREENS.md`](app/lib/SCREENS.md) | the app's screens and code map |
 
 ## Checks (all must stay green)

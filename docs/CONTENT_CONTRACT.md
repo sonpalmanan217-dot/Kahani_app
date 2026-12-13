@@ -32,7 +32,10 @@ What changed in v4:
    `media_jobs` row tracks packaging, and the packager
    (`backend/media/package_incoming.py`) fills in `media_path`, `media_ver`,
    `duration_sec` (and a poster if none). Approve, then publish the catalog.
-2. **Hermes** (automation):
+2. **Hermes agents**: `backend/hermes/kahani.py submit` with a scoped agent key
+   (`backend/hermes/README.md`). Drafts wait for review.
+3. **Owner scripts** (`backend/hermes/publish_episode.py`, needs the service role and R2 keys;
+   never give it to an agent):
    - `python3 publish_episode.py --meta ep.json --video ep.mp4 [--poster poster.jpg] [--clip clip15s.mp4]`
      packages the video to encrypted HLS, uploads it to R2 and writes
      `media_path`/`media_ver` (needs ffmpeg).
@@ -41,7 +44,7 @@ What changed in v4:
    - New rows land as `status = pending_review`; `--approve` publishes at once,
      `--approve-id <id>` approves later. The script calls `publish-catalog`
      at the end (`--no-catalog` to skip).
-3. **SQL / Table Editor** for one-off fixes. Remember to publish the catalog.
+4. **SQL / Table Editor** for one-off fixes. Remember to publish the catalog.
 
 ### Safety rules
 
@@ -372,7 +375,7 @@ same user. A `profiles` row is created automatically.
 
 ## Keys
 
-- `SUPABASE_SERVICE_ROLE_KEY`: full access. Only on servers (Hermes, packager, Edge Functions). Never in the app or the admin panel.
+- `SUPABASE_SERVICE_ROLE_KEY`: full access. Only on servers (packager, Edge Functions). Never in the app, the admin panel or on a machine where an AI agent runs (agents use a scoped `kh_` key).
 - `SUPABASE_ANON_KEY`: public. In the app (`--dart-define`) and the admin panel; row level security decides what it can do.
 - `MEDIA_TOKEN_SECRET`: same value in the Worker and the Edge Functions. Changing it logs every player out of current streams (they just fetch a new token).
-- R2 access keys: only in Edge Function secrets and on the Hermes/packager machine.
+- R2 access keys: only in Edge Function secrets and on the packager machine.

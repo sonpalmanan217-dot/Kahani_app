@@ -27,7 +27,7 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
   async function existingFor(userId: string): Promise<ExistingEntitlement | null> {
     const rows = await rest.select<ExistingEntitlement>(
       "entitlements",
-      `select=premium_until,source,last_event_at&user_id=eq.${pgrstValue(userId)}`,
+      `select=premium_until,source,last_event_at,store_until&user_id=eq.${pgrstValue(userId)}`,
     );
     return rows[0] ?? null;
   }
@@ -77,12 +77,14 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
         let until: number = t.getTime();
         for (const id of first.from) {
           const ex = await existingFor(id);
-          if (ex?.premium_until && ex.source !== "admin") until = Math.max(until, Date.parse(ex.premium_until));
-          if (ex && ex.source !== "admin") {
+          const paid = ex?.store_until ?? (ex?.source !== "admin" ? ex?.premium_until : null);
+          if (paid) until = Math.max(until, Date.parse(paid));
+          if (ex) {
+            // The subscription leaves this user; an admin gift stays.
             await upsert({
               user_id: id,
-              premium_until: t.toISOString(),
-              source: "revenuecat",
+              ...(ex.source !== "admin" ? { premium_until: t.toISOString(), source: "revenuecat" } : {}),
+              store_until: t.toISOString(),
               updated_at: t.toISOString(),
             });
           }
@@ -92,6 +94,7 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
             user_id: id,
             premium_until: new Date(until).toISOString(),
             source: "revenuecat",
+            store_until: new Date(until).toISOString(),
             last_event_at: t.toISOString(),
             updated_at: t.toISOString(),
           });
@@ -106,7 +109,13 @@ export function createRevenueCatHandler(deps: RcDeps): (req: Request) => Promise
       const redelivered = !!existing?.last_event_at &&
         Date.parse(existing.last_event_at) === Date.parse(plan.row.last_event_at);
       if (saved && !redelivered) await countPurchase(ev, t);
-      return json({ ok: true, user_id: plan.row.user_id, premium_until: plan.row.premium_until, saved });
+      return json({
+        ok: true,
+        user_id: plan.row.user_id,
+        premium_until: plan.row.premium_until ?? existing?.premium_until ?? null,
+        store_until: plan.row.store_until,
+        saved,
+      });
     } catch (e) {
       console.error("revenuecat-webhook error", e instanceof Error ? e.message : e);
       return json({ error: "internal" }, 500); // RevenueCat retries

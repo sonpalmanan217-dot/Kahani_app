@@ -227,12 +227,12 @@ open -e supabase/functions/.env                  # fill it in (see below), save
      can claim ad parts without watching ads (the cap is per account). Keep SSV on; use `false`
      only as a short fallback.
    - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID`, `APPLE_PRIVATE_KEY` from step 1c.4 (account deletion)
-2. [ ] Upload the secrets and deploy all eight functions:
+2. [ ] Upload the secrets and deploy all nine functions:
    ```sh
    supabase secrets set --env-file supabase/functions/.env
    supabase functions deploy
    ```
-3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account` (Profile › Delete account), `merge-guest` (moves a guest's ad unlocks / Premium when someone signs in to an account they already had), `track` (the app's analytics: admin panel › **Analytics**).
+3. [ ] Check: Supabase › Edge Functions lists `video-token`, `publish-catalog`, `r2-upload-url`, `revenuecat-webhook`, `admob-ssv`, `delete-account` (Profile › Delete account), `merge-guest` (moves a guest's ad unlocks / Premium when someone signs in to an account they already had), `track` (the app's analytics: admin panel › **Analytics**), `hermes` (AI agents, step 8b).
    Analytics needs the `analytics_*` tables: if your database was set up before they existed, paste `backend/supabase/schema.sql` into the SQL Editor again (safe to re-run). Only daily counts are stored (no raw events), so it stays far below the 500 MB free-tier limit.
 4. [ ] Whenever you change a value in `.env`, run `supabase secrets set --env-file supabase/functions/.env` again.
 
@@ -319,7 +319,10 @@ minutes after its `publish_at`, never before. Runs where nothing changed upload 
 
 ## 8. Video packaging server (turns admin uploads into encrypted HLS)
 
-Any always-on Linux machine with ffmpeg (the Hermes server, or a small VPS with 2 vCPUs / 4 GB, about $10–20/month).
+Any always-on Linux machine with ffmpeg (a small VPS with 2 vCPUs / 4 GB, about $10–20/month).
+It holds the service role key and the R2 keys, so do **not** run it on the machine where your Hermes
+agents run (or at least use a separate OS user whose files the agent cannot read). Agents only need
+their `kh_…` key (step 8b).
 
 ```sh
 sudo apt update && sudo apt install -y ffmpeg python3 git
@@ -332,6 +335,43 @@ python3 package_incoming.py --once    # "no queued job" = working
 
 - [ ] Install it as a service (it restarts itself): follow **"Run it forever with systemd"** in `backend/media/worker_package.md`.
 - [ ] Test: in the admin panel open an episode › upload a short mp4 › within a minute or two the job shows **done** and the preview plays.
+- [ ] Limits (optional, in `.env`): `PACKAGER_MAX_INPUT_MB` (default 4096) and `PACKAGER_MAX_INPUT_SEC`
+  (default 900). Bigger or longer uploads fail and are deleted instead of being encoded.
+- [ ] Cloudflare › R2 › `kahani-media` › Settings › **Object lifecycle rules** › Add rule: prefix
+  `incoming/`, **delete objects 2 days** after upload. Raw uploads that were never finished, cancelled
+  or re-sent after packaging are removed automatically (a queued job older than 2 days then fails;
+  upload it again).
+
+---
+
+## 8b. Hermes agents (optional, 10 minutes)
+
+Lets your Hermes AI agents create drafts and upload videos for you. Everything they make
+waits in **Review queue** for you. Full guide: `backend/hermes/README.md`.
+
+1. [ ] On an existing project, paste `backend/supabase/schema.sql` into the **SQL Editor** again
+   › **Run** (adds the agent keys table and its functions; safe to re-run). Do this **before** deploying.
+2. [ ] Deploy the function (from the `backend` folder):
+   ```sh
+   supabase functions deploy hermes --no-verify-jwt
+   ```
+   The function checks its own `kh_…` agent keys, which are not Supabase logins, so Supabase's
+   JWT check must be **off**. `supabase/config.toml` already says so (`[functions.hermes]
+   verify_jwt = false`), so a plain `supabase functions deploy` from `backend/` does the same;
+   the flag just makes sure. In Supabase › Edge Functions › `hermes` › Details, **Verify JWT**
+   must show off. It uses the secrets from step 3 (`R2_*`, `MEDIA_BASE_URL`, `MEDIA_TOKEN_SECRET`,
+   `ALLOWED_ORIGINS`), nothing new.
+3. [ ] Admin panel › **Settings** › **Hermes agents** › **Create key**. Keep the default permissions
+   (Read catalog, Prepare drafts, Upload media), copy the key once, click **Test connection** (it
+   should say "Connected").
+4. [ ] Put the key in the Hermes computer's private `~/.hermes/.env` as `KAHANI_AGENT_KEY` and add
+   the `config.yaml` entry shown under "Connect Hermes with MCP". Check with `hermes mcp test kahani`.
+5. [ ] Give the agent `docs/VIDEO_BOT_BRIEF.md`. The agent computer needs **only** `KAHANI_API_URL` and
+   `KAHANI_AGENT_KEY`. Never put `SUPABASE_SERVICE_ROLE_KEY` or any `R2_*` key there: those bypass agent
+   permissions, review and revocation. `backend/hermes/publish_episode.py` needs them, so it is for
+   the owner only.
+6. [ ] Optional: `HERMES_MAX_UPLOAD_MB` (Edge Function secret, default 2048) caps one agent video.
+   Agent upload links last 2 hours, and each key may have 3 open uploads and 10 unfinished jobs.
 
 ---
 

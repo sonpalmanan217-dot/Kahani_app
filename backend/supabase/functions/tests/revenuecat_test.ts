@@ -54,10 +54,30 @@ Deno.test("revenuecat: ignores test, other entitlements, stale events; admin gra
   assertEquals(planFromEvent({ type: "RENEWAL", ...base, app_user_id: "anon" }, null, NOW).action, "ignore");
   const stale = { premium_until: null, source: "revenuecat", last_event_at: NOW.toISOString() };
   assertEquals(planFromEvent({ type: "EXPIRATION", ...base }, stale, NOW).action, "ignore");
+  // A longer admin gift stays, but the paid expiry is recorded (only store columns are merged).
   const admin = { premium_until: "2030-01-01T00:00:00Z", source: "admin", last_event_at: null };
-  assertEquals(planFromEvent({ type: "EXPIRATION", ...base }, admin, NOW).action, "ignore");
+  const gift = planFromEvent({ type: "RENEWAL", ...base }, admin, NOW);
+  assertEquals(gift.action === "upsert" && Object.keys(gift.row).sort(), [
+    "last_event_at",
+    "product_id",
+    "store",
+    "store_until",
+    "updated_at",
+    "user_id",
+  ]);
+  assertEquals(gift.action === "upsert" && gift.row.store_until, new Date(EXP).toISOString());
+  const ended = planFromEvent({ type: "EXPIRATION", ...base }, admin, NOW);
+  assertEquals(ended.action === "upsert" && [ended.row.store_until, ended.row.premium_until], [
+    NOW.toISOString(),
+    undefined,
+  ]);
   const shortAdmin = { premium_until: "2026-12-10T00:00:00Z", source: "admin", last_event_at: null };
-  assertEquals(planFromEvent({ type: "RENEWAL", ...base }, shortAdmin, NOW).action, "upsert");
+  const paid = planFromEvent({ type: "RENEWAL", ...base }, shortAdmin, NOW);
+  assertEquals(paid.action === "upsert" && [paid.row.source, paid.row.premium_until, paid.row.store_until], [
+    "revenuecat",
+    new Date(EXP).toISOString(),
+    new Date(EXP).toISOString(),
+  ]);
   assertEquals(planFromEvent({ type: "BILLING_ISSUE", ...base, expiration_at_ms: null }, null, NOW).action, "ignore");
 });
 
@@ -102,6 +122,32 @@ Deno.test("revenuecat handler: upserts entitlement, 401 without secret, transfer
   assertEquals(writes[1].user_id, UID);
   assertEquals(writes[1].premium_until, "2027-02-01T00:00:00.000Z");
   assertEquals((await post("not json")).status, 400);
+});
+
+Deno.test("revenuecat handler: a purchase under a longer admin gift records store_until only", async () => {
+  const { rest, calls } = fakeRest((c) =>
+    c.path === "/rest/v1/entitlements" && c.method === "GET"
+      ? [{ premium_until: "2030-01-01T00:00:00Z", source: "admin", last_event_at: null, store_until: null }]
+      : []
+  );
+  const h = createRevenueCatHandler({ rest, env: envOf({ REVENUECAT_WEBHOOK_AUTH: "whsec" }), now: () => NOW });
+  const res = await h(
+    new Request("https://fn/", {
+      method: "POST",
+      headers: { authorization: "Bearer whsec" },
+      body: JSON.stringify({ event: { type: "INITIAL_PURCHASE", ...base } }),
+    }),
+  );
+  const out = await res.json();
+  assertEquals([out.premium_until, out.store_until], ["2030-01-01T00:00:00Z", new Date(EXP).toISOString()]);
+  const write = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/entitlements")!;
+  const body = write.body as Record<string, unknown>;
+  assertEquals([body.store_until, "premium_until" in body, "source" in body], [
+    new Date(EXP).toISOString(),
+    false,
+    false,
+  ]);
+  assertEquals(write.prefer, "return=minimal,resolution=merge-duplicates");
 });
 
 Deno.test("revenuecat: SANDBOX events are ignored unless REVENUECAT_ALLOW_SANDBOX", () => {

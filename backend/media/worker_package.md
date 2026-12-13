@@ -8,13 +8,13 @@ Everything here is Python 3.9+ standard library plus the `ffmpeg` / `ffprobe` to
 | `package_incoming.py` | queue worker: takes `media_jobs` rows created by the admin panel, packages `incoming/<uuid>.mp4`, updates the episode/short, calls `publish-catalog` |
 | `r2.py` | tiny S3/R2 client (SigV4 signing, put/get/list/delete/presign) |
 | `supabase_rest.py` | tiny Supabase REST + Edge Function client (service-role key) |
-| `../hermes/publish_episode.py` | Hermes agent: `--video ep.mp4` packages + uploads + updates the row + publishes the catalog |
+| `../hermes/publish_episode.py` | Owner-only (needs the service role and R2 keys): `--video ep.mp4` packages + uploads + updates the row + publishes the catalog. Agents use `kahani.py` |
 
 ## How an admin upload becomes playable
 
 1. Admin panel asks `r2-upload-url` for a presigned PUT and uploads the raw file to `incoming/<uuid>.mp4`.
 2. Admin panel inserts `media_jobs(kind, target_id, incoming_key, status='queued')`.
-3. `package_incoming.py` (running on the Hermes server or any machine with ffmpeg) claims the job
+3. `package_incoming.py` (running on any machine with ffmpeg, not the one where AI agents run) claims the job
    with the `claim_media_job()` RPC (`queued → processing`, atomic; sets `started_at`, `attempts`, `worker`), downloads the file, packages it, uploads
    `v|s/<id>/<ver>/…` + `k/<id>/<ver>/key.bin` + poster/clip under `p/…` (playlists last),
    writes `media_path`, `media_ver`, `duration_sec` (and `poster_url` / `clip_url` if they were empty)
@@ -28,7 +28,10 @@ killed mid-job, the next poll of any worker re-queues the row after 1 hour in `p
 (and marks it `failed` after 3 attempts), so nothing stays stuck; the admin panel also stops
 treating it as active after an hour.
 
-## Install on the Hermes server (Ubuntu/Debian)
+## Install on the packaging server (Ubuntu/Debian)
+
+This machine holds the service role and R2 keys. Do not run AI agents on it: they get a `kh_` key
+and `backend/hermes/kahani.py` instead (`backend/hermes/README.md`).
 
 ```sh
 sudo apt update && sudo apt install -y ffmpeg python3
@@ -69,7 +72,7 @@ Or with cron (every minute, one job per run): `* * * * * cd /opt/kahani/backend/
 Running two workers is safe (jobs are claimed atomically). A 2-minute 1080p episode takes
 roughly 2–4 minutes of CPU on a 2-vCPU server (x264 `medium`, 4 renditions).
 
-## Manual / Hermes usage
+## Manual usage (owner only)
 
 ```sh
 python3 package_hls.py ep.mp4 --id mahabharat-untold-02 --verify          # local only, proves decryption

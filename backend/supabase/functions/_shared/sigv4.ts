@@ -181,6 +181,15 @@ export async function r2Put(
   return fetchFn(url, { method: "PUT", headers: h, body: body as BodyInit });
 }
 
+/** DELETE one object (204 even when it is already gone). */
+export async function r2Delete(cfg: R2Config, key: string, fetchFn: typeof fetch = fetch): Promise<Response> {
+  const url = r2ObjectUrl(cfg, key);
+  const signed = await signRequest(r2Credentials(cfg), { method: "DELETE", url });
+  const h = { ...signed.headers };
+  delete h["host"];
+  return fetchFn(url, { method: "DELETE", headers: h });
+}
+
 /** HEAD of one object (status, ETag, Last-Modified, x-amz-meta-* headers). */
 export async function r2Head(cfg: R2Config, key: string, fetchFn: typeof fetch = fetch): Promise<Response> {
   const url = r2ObjectUrl(cfg, key);
