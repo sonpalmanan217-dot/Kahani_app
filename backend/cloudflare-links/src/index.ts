@@ -32,7 +32,7 @@ export interface Env {
   APP_STORE_URL?: string;
   /** "false" while the Play listing is not public (closed test): no Play buttons. Default "true". */
   PLAY_LIVE?: string;
-  /** "<TeamID>.<bundle id>", e.g. ABCDE12345.com.kahani.kahani (comma-separate several). */
+  /** "<TeamID>.<bundle id>", e.g. ABCDE12345.tech.tracksync.kahani (comma-separate several). */
   IOS_APP_ID?: string;
   /** Optional: unknown paths (e.g. /terms) redirect here instead of a 404 page. */
   WEBSITE_URL?: string;
@@ -43,7 +43,7 @@ export interface Env {
   SUPABASE_PUBLISHABLE_KEY?: string;
 }
 
-const DEFAULT_PACKAGE = "com.kahani.kahani";
+const DEFAULT_PACKAGE = "tech.tracksync.kahani";
 
 export const ROBOTS_TXT = "User-agent: *\nAllow: /\n";
 

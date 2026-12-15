@@ -11,7 +11,7 @@ Do the steps in order. Each step says roughly how long it takes. Tell Claude whe
 ---
 
 ## Step 1 — Start the slow approvals (20 min)
-1. **Play Console → Account details / Home:** check that **identity**, **phone number** and **Android device** all show as **verified** (the device check is done in the Play Console app on an Android phone). New personal accounts can't get production access without this, and identity is checked against the payments profile made when you signed up. Also confirm the app id `com.kahani.kahani` shows as **registered**.
+1. **Play Console → Account details / Home:** check that **identity**, **phone number** and **Android device** all show as **verified** (the device check is done in the Play Console app on an Android phone). New personal accounts can't get production access without this, and identity is checked against the payments profile made when you signed up. Also confirm the app id `tech.tracksync.kahani` shows as **registered**.
 2. **App Store Connect → Business:** check that no agreement is waiting for acceptance (the free-apps terms are part of the Apple Developer Program License Agreement). The Paid Apps Agreement is not needed for this version.
 
 ## Step 2 — Legal pages (publish the free drafts before submitting)
@@ -20,8 +20,8 @@ Do the steps in order. Each step says roughly how long it takes. Tell Claude whe
 
 ## Step 3 — Firebase for crash reports (15 min)
 1. Go to **console.firebase.google.com** → **Add project** → name **Kahani** → you can turn Google Analytics off → **Create**.
-2. Click the **Android** icon → package name **`com.kahani.kahani`** → nickname "Kahani Android" → **Register** → **Download `google-services.json`** → skip the remaining screens.
-3. Back on the project page → **Add app** → **iOS** → bundle ID **`com.kahani.kahani`** → **Register** → **Download `GoogleService-Info.plist`** → skip the rest.
+2. Click the **Android** icon → package name **`tech.tracksync.kahani`** → nickname "Kahani Android" → **Register** → **Download `google-services.json`** → skip the remaining screens.
+3. Back on the project page → **Add app** → **iOS** → bundle ID **`tech.tracksync.kahani`** → **Register** → **Download `GoogleService-Info.plist`** → skip the rest.
 4. Put the files here (they are git-ignored, never committed):
    - `app/android/app/google-services.json`
    - `app/ios/Runner/GoogleService-Info.plist` (just put the file there; do **not** drag it into Xcode or add it to the Runner target: a build step already copies it, and adding it twice fails the build with "Multiple commands produce …GoogleService-Info.plist")
@@ -86,7 +86,7 @@ AdMob and Premium (RevenueCat and store subscriptions) are not part of the free 
 8. **The day production is approved:** set `PLAY_LIVE = "true"` in `backend/cloudflare-links/wrangler.toml` and run `npx wrangler deploy` in `backend/cloudflare-links`. Until then the share pages say "Coming soon on Google Play" and never offer a Play install (on purpose: during the closed test the listing is "item not found" for the public). Check `https://kahani.tracksync.tech/k482` on an Android phone without Kahani shows the Google Play button.
 
 ## Step 12 — App Store submission (45 min)
-1. **App Store Connect → New app** → bundle `com.kahani.kahani`, name "Kahani – Short Video Stories", primary language English. Name, subtitle, description, keywords and promo text: `docs/store/appstore-listing.md`.
+1. **App Store Connect → New app** → bundle `tech.tracksync.kahani`, name "Kahani – Short Video Stories", primary language English. Name, subtitle, description, keywords and promo text: `docs/store/appstore-listing.md`.
 2. Screenshots: 6.9" (or 6.5") iPhone set, once real stories are live. Follow `docs/store/appstore-listing.md` → "Before using this draft". Never upload anything from `design-proposals/store-assets/`.
 3. **Privacy policy URL** `https://kahani.tracksync.tech/privacy`, **Support URL** `https://kahani.tracksync.tech/support`, **Marketing URL** `https://kahani.tracksync.tech`. Copyright: `2026 Jay Sohagiya` (no ©: Apple adds it).
 4. **App Privacy** — Keep tracking disabled. Complete the disclosure only after reconciling the signed archive, SDK agreements and actual data flows with [Apple’s tracking definition](https://developer.apple.com/app-store/user-privacy-and-data-use/). Fill it in from the table in `docs/store/forms.md` → "Apple App Privacy" (it matches `app/ios/Runner/PrivacyInfo.xcprivacy`).
@@ -108,7 +108,7 @@ Everything below is for a separate, reviewed monetized update. **Do none of it f
 
 ### Later step 8 — AdMob (30 min)
 Checklist step 6:
-1. Add **two apps** (Android `com.kahani.kahani`, iOS), choose "not yet listed in the store".
+1. Add **two apps** (Android `tech.tracksync.kahani`, iOS), choose "not yet listed in the store".
 2. Create in each: **Rewarded**, **Interstitial**, **Native advanced**, **Banner** units.
 3. On both rewarded units set the **SSV callback URL** to your `admob-ssv` function; put the numeric unit ids in the `ADMOB_AD_UNIT_IDS` secret.
 4. **Privacy & messaging → GDPR** message: create and publish for both apps. Do **not** create the IDFA message.

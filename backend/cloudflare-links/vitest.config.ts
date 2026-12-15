@@ -8,7 +8,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           CATALOG_URL: "",
-          ANDROID_PACKAGE: "com.kahani.kahani",
+          ANDROID_PACKAGE: "tech.tracksync.kahani",
           ANDROID_SHA256: "",
           APP_STORE_URL: "https://apps.apple.com/app/id1234567890",
           IOS_APP_ID: "",

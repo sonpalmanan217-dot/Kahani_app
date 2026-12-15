@@ -30,7 +30,7 @@ Allow extra time for Flutter dependencies and the first Xcode build.
 
 ## 4. Check a signed iPhone build
 
-Use the correct Apple developer team and registered `com.kahani.kahani` identity in `app/ios/Runner.xcworkspace`. Keep the Sign in with Apple entitlement. Test a development build on a provisioned phone and the distribution build on TestFlight after upload approval. Do not replace the bundle identifier to resolve a signing error.
+Use the correct Apple developer team and registered `tech.tracksync.kahani` identity in `app/ios/Runner.xcworkspace`. Keep the Sign in with Apple entitlement. Test a development build on a provisioned phone and the distribution build on TestFlight after upload approval. Do not replace the bundle identifier to resolve a signing error.
 
 ## 4b. Google / Apple sign-in on iPhone
 

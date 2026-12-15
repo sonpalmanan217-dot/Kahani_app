@@ -6,7 +6,7 @@ These are working answers for Android and iPhone. Final answers depend on the si
 
 | Setting | Free release |
 |---|---|
-| App | Kahani – Short Video Stories · Entertainment · `com.kahani.kahani` |
+| App | Kahani – Short Video Stories · Entertainment · `tech.tracksync.kahani` |
 | Publisher | Het Saraiya on Google Play and Jay Sohagiya on the App Store, subject to console verification |
 | Price | Free download. No in-app purchases, subscriptions, rewarded videos, banner ads or paid episode unlocks. |
 | Territory | India is the proposed first market. Verify availability and publisher obligations before selecting countries. |

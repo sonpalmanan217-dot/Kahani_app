@@ -132,7 +132,7 @@ class AppConfig {
   // ---- Stores / install handoff (share page: backend/cloudflare-links). ----
   /// Android applicationId (android/app/build.gradle.kts). Same value as
   /// ANDROID_PACKAGE in backend/cloudflare-links/wrangler.toml.
-  static const androidPackage = String.fromEnvironment('ANDROID_PACKAGE', defaultValue: 'com.kahani.kahani');
+  static const androidPackage = String.fromEnvironment('ANDROID_PACKAGE', defaultValue: 'tech.tracksync.kahani');
 
   /// Play Store page. Defaults to the page for [androidPackage].
   static const _playStoreUrl = String.fromEnvironment('PLAY_STORE_URL');

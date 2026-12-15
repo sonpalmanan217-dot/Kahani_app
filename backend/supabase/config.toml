@@ -25,7 +25,7 @@ enable_manual_linking = true
 # redirect URLs are involved. Values come from backend/supabase/.env (never commit it):
 #   GOOGLE_CLIENT_IDS   = <WEB client id>,<iOS client id>   (Web first; comma-separated)
 #   GOOGLE_CLIENT_SECRET= the WEB client's secret
-#   APPLE_CLIENT_IDS    = com.kahani.kahani[,<Services ID>] (the iOS bundle id is the
+#   APPLE_CLIENT_IDS    = tech.tracksync.kahani[,<Services ID>] (the iOS bundle id is the
 #                         audience of native Apple tokens)
 #   APPLE_SECRET        = the Sign in with Apple client-secret JWT (only needed for the
 #                         web flow; native iOS works without it)

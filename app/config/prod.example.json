@@ -23,7 +23,7 @@
   "_comment_SHARE_BASE_URL": "Share-link Worker (backend/cloudflare-links) on its custom domain, no trailing slash (live: https://kahani.tracksync.tech; it also serves /terms, /privacy, /support and /delete-account). Shared links become <SHARE_BASE_URL>/k482. Required. Do not use a workers.dev address.",
   "SHARE_BASE_URL": "<SHARE_BASE_URL e.g. https://kahani.tracksync.tech>",
   "_comment_ANDROID_PACKAGE": "Android applicationId (android/app/build.gradle.kts); also builds the Play Store link. Same as ANDROID_PACKAGE in backend/cloudflare-links/wrangler.toml.",
-  "ANDROID_PACKAGE": "com.kahani.kahani",
+  "ANDROID_PACKAGE": "tech.tracksync.kahani",
   "_comment_APP_STORE_URL": "Optional. https://apps.apple.com/app/id<Apple ID> (App Store Connect > App Information > Apple ID). Empty is fine for v1: iPhone share/invite then use SHARE_BASE_URL.",
   "APP_STORE_URL": "",
   "_comment_INSTALL_HANDOFF": "Android only: the first open after installing from a share link opens that part (Play Install Referrer, read once). iPhone never reads the clipboard; the viewer pastes the story link or code in the reel code field. Keep true.",

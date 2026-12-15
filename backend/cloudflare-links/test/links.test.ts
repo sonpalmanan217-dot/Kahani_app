@@ -93,15 +93,15 @@ describe("links", () => {
 
   it("builds Play Store and intent links with the install referrer", () => {
     const t = { kind: "code", code: "K482" } as const;
-    expect(playStoreUrl("com.kahani.kahani", t)).toBe(
-      "https://play.google.com/store/apps/details?id=com.kahani.kahani&referrer=kahani_code%3DK482",
+    expect(playStoreUrl("tech.tracksync.kahani", t)).toBe(
+      "https://play.google.com/store/apps/details?id=tech.tracksync.kahani&referrer=kahani_code%3DK482",
     );
-    expect(playStoreUrl("com.kahani.kahani", { kind: "episode", id: "ep-2" })).toContain("referrer=kahani_ep%3Dep-2");
-    const intent = intentUrl("com.kahani.kahani", t);
-    expect(intent.startsWith("intent://code/K482#Intent;scheme=kahani;package=com.kahani.kahani;")).toBe(true);
+    expect(playStoreUrl("tech.tracksync.kahani", { kind: "episode", id: "ep-2" })).toContain("referrer=kahani_ep%3Dep-2");
+    const intent = intentUrl("tech.tracksync.kahani", t);
+    expect(intent.startsWith("intent://code/K482#Intent;scheme=kahani;package=tech.tracksync.kahani;")).toBe(true);
     expect(intent.endsWith(";end")).toBe(true);
     const fallback = decodeURIComponent(/S\.browser_fallback_url=([^;]+)/.exec(intent)![1]);
-    expect(fallback).toBe(playStoreUrl("com.kahani.kahani", t));
+    expect(fallback).toBe(playStoreUrl("tech.tracksync.kahani", t));
     expect(new URL(fallback).searchParams.get("referrer")).toBe("kahani_code=K482");
   });
 
@@ -120,7 +120,7 @@ describe("links", () => {
   });
 
   it("intent links can fall back somewhere other than Play", () => {
-    const intent = intentUrl("com.kahani.kahani", { kind: "code", code: "K482" }, "https://kahani.app/k482#soon");
+    const intent = intentUrl("tech.tracksync.kahani", { kind: "code", code: "K482" }, "https://kahani.app/k482#soon");
     expect(decodeURIComponent(/S\.browser_fallback_url=([^;]+)/.exec(intent)![1])).toBe("https://kahani.app/k482#soon");
   });
 
@@ -139,16 +139,16 @@ describe("links", () => {
   });
 
   it("asset links and AASA only when configured", () => {
-    expect(assetLinks("com.kahani.kahani", "")).toBeNull();
-    expect(assetLinks("com.kahani.kahani", "not-a-print")).toBeNull();
+    expect(assetLinks("tech.tracksync.kahani", "")).toBeNull();
+    expect(assetLinks("tech.tracksync.kahani", "not-a-print")).toBeNull();
     const print = Array.from({ length: 32 }, () => "ab").join(":");
-    const al = assetLinks("com.kahani.kahani", ` ${print} `) as Array<{ target: { sha256_cert_fingerprints: string[] } }>;
+    const al = assetLinks("tech.tracksync.kahani", ` ${print} `) as Array<{ target: { sha256_cert_fingerprints: string[] } }>;
     expect(al[0].target.sha256_cert_fingerprints).toEqual([print.toUpperCase()]);
     expect(appleAppSiteAssociation("")).toBeNull();
-    const aasa = appleAppSiteAssociation("ABCDE12345.com.kahani.kahani") as {
+    const aasa = appleAppSiteAssociation("ABCDE12345.tech.tracksync.kahani") as {
       applinks: { details: Array<{ appIDs: string[]; paths: string[] }> };
     };
-    expect(aasa.applinks.details[0].appIDs).toEqual(["ABCDE12345.com.kahani.kahani"]);
+    expect(aasa.applinks.details[0].appIDs).toEqual(["ABCDE12345.tech.tracksync.kahani"]);
     expect(aasa.applinks.details[0].paths).toContain("/e/*");
   });
 
@@ -184,7 +184,7 @@ describe("worker", () => {
     expect(res.headers.get("Content-Type")).toContain("text/html");
     const html = await res.text();
     expect(html).toContain('data-p="android"');
-    expect(html).toContain("intent://code/K482#Intent;scheme=kahani;package=com.kahani.kahani;");
+    expect(html).toContain("intent://code/K482#Intent;scheme=kahani;package=tech.tracksync.kahani;");
     expect(html).toContain("referrer%3Dkahani_code%253DK482");
     expect(html).toContain("Mahabharat Untold");
     expect(html).toContain("Watch Part 2 in the app");
@@ -263,7 +263,7 @@ describe("worker", () => {
     expect(home.status).toBe(200);
     const html = await home.text();
     expect(html).toContain('data-p="other"');
-    expect(html).toContain("https://play.google.com/store/apps/details?id=com.kahani.kahani");
+    expect(html).toContain("https://play.google.com/store/apps/details?id=tech.tracksync.kahani");
     expect(html).not.toContain("referrer=");
   });
 
@@ -294,12 +294,12 @@ describe("worker", () => {
   it("serves assetlinks.json and AASA from env", async () => {
     expect((await get("/.well-known/assetlinks.json")).status).toBe(404);
     const print = Array.from({ length: 32 }, () => "AB").join(":");
-    const e: Env = { ...catalogEnv, ANDROID_SHA256: print, IOS_APP_ID: "ABCDE12345.com.kahani.kahani" };
+    const e: Env = { ...catalogEnv, ANDROID_SHA256: print, IOS_APP_ID: "ABCDE12345.tech.tracksync.kahani" };
     const al = await get("/.well-known/assetlinks.json", ANDROID_UA, e);
     expect(al.status).toBe(200);
     expect(al.headers.get("Content-Type")).toBe("application/json");
     expect(((await al.json()) as Array<{ target: { package_name: string } }>)[0].target.package_name).toBe(
-      "com.kahani.kahani",
+      "tech.tracksync.kahani",
     );
     for (const p of ["/.well-known/apple-app-site-association", "/apple-app-site-association"]) {
       const r = await get(p, IPHONE_UA, e);
@@ -385,7 +385,7 @@ describe("store review and crawlers", () => {
     const closed: Env = { ...catalogEnv, PLAY_LIVE: "false" };
     const android = await (await get("/k482", ANDROID_UA, closed)).text();
     expect(android).not.toContain("play.google.com");
-    expect(android).toContain("intent://code/K482#Intent;scheme=kahani;package=com.kahani.kahani;");
+    expect(android).toContain("intent://code/K482#Intent;scheme=kahani;package=tech.tracksync.kahani;");
     expect(android).toContain(encodeURIComponent("https://kahani.app/k482#soon"));
     expect(android).toContain("Coming soon on Google Play.");
     const desk = await (await get("/", DESKTOP_UA, { ...closed, APP_STORE_URL: "" })).text();

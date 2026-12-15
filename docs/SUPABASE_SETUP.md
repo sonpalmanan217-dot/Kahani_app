@@ -121,7 +121,7 @@ Check: **Edge Functions** page lists `video-token`, `publish-catalog`, `r2-uploa
 ---
 
 ## Part C — Google and Apple sign-in (after the app exists in Play Console)
-Follow `docs/LAUNCH_CHECKLIST.md` steps **1b** (Google Cloud: Web + Android + iOS OAuth clients; Android needs the **Play App Signing SHA-1** from Play Console → App integrity) and **1c** (Apple: enable Sign in with Apple on the App ID, create the `.p8` key). Then Supabase → Authentication → Providers → **Google** (Client IDs: `<web>,<ios>`, secret = web client secret) and **Apple** (Client ID `com.kahani.kahani`) → Save.
+Follow `docs/LAUNCH_CHECKLIST.md` steps **1b** (Google Cloud: Web + Android + iOS OAuth clients; Android needs the **Play App Signing SHA-1** from Play Console → App integrity) and **1c** (Apple: enable Sign in with Apple on the App ID, create the `.p8` key). Then Supabase → Authentication → Providers → **Google** (Client IDs: `<web>,<ios>`, secret = web client secret) and **Apple** (Client ID `tech.tracksync.kahani`) → Save.
 
 Sign-in is optional in Kahani, so the app works for reviewers even before Part C; but finish it before submitting so "Continue with Google/Apple" works.
 

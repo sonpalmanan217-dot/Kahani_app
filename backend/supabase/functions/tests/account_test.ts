@@ -44,14 +44,14 @@ const idToken = (sub: string) => `x.${b64urlEncode(utf8.encode(JSON.stringify({ 
 Deno.test("apple client secret: ES256 JWT that verifies with the key", async () => {
   const { pem, publicKey } = await p8();
   const jwt = await appleClientSecret(
-    { teamId: "TEAM", keyId: "KEY", privateKey: pem, clientId: "com.kahani.kahani" },
+    { teamId: "TEAM", keyId: "KEY", privateKey: pem, clientId: "tech.tracksync.kahani" },
     NOW,
   );
   const [h, p, s] = jwt.split(".");
   assertEquals(JSON.parse(new TextDecoder().decode(b64Decode(h))), { alg: "ES256", kid: "KEY" });
   const claims = JSON.parse(new TextDecoder().decode(b64Decode(p)));
   assertEquals(claims.iss, "TEAM");
-  assertEquals(claims.sub, "com.kahani.kahani");
+  assertEquals(claims.sub, "tech.tracksync.kahani");
   assertEquals(claims.aud, "https://appleid.apple.com");
   assertEquals(claims.exp - claims.iat, 300);
   const ok = await crypto.subtle.verify(
@@ -106,7 +106,7 @@ Deno.test("delete-account: Apple code is exchanged and the refresh token revoked
     const url = String(input);
     const form = new URLSearchParams(String(init?.body));
     order.push(url.replace("https://appleid.apple.com", ""));
-    assertEquals(form.get("client_id"), "com.kahani.kahani");
+    assertEquals(form.get("client_id"), "tech.tracksync.kahani");
     assert((form.get("client_secret") ?? "").split(".").length === 3, "client secret JWT");
     if (url.endsWith("/auth/token")) {
       assert(["fresh-code", "c"].includes(form.get("code") ?? ""), "code sent");
@@ -126,7 +126,7 @@ Deno.test("delete-account: Apple code is exchanged and the refresh token revoked
     APPLE_TEAM_ID: "T",
     APPLE_KEY_ID: "K",
     APPLE_PRIVATE_KEY: pem,
-    APPLE_CLIENT_ID: "com.kahani.kahani",
+    APPLE_CLIENT_ID: "tech.tracksync.kahani",
   });
   const handler = createDeleteAccountHandler({ rest, env, fetchFn: apple, now: () => NOW });
   const j =

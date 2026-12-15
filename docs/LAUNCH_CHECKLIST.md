@@ -66,7 +66,7 @@ brew install node supabase/tap/supabase python@3.12 ffmpeg
 The app uses Google's native account sheet and sends the ID token to Supabase. You
 create **three OAuth clients** in one Google Cloud project. Have your final app ids ready
 (Android `applicationId` and iOS bundle id, steps 10.2 and 11.2 — today both are
-`com.kahani.kahani`); if you change them later, update the Android and iOS clients.
+`tech.tracksync.kahani`); if you change them later, update the Android and iOS clients.
 
 1. [ ] https://console.cloud.google.com › create (or pick) a project, e.g. **Kahani**.
 2. [ ] **APIs & Services › OAuth consent screen** (Google Auth Platform › Branding):
@@ -77,12 +77,12 @@ create **three OAuth clients** in one Google Cloud project. Have your final app 
 3. [ ] **Credentials › Create credentials › OAuth client ID › Web application**, name `Kahani Supabase`:
    - Authorized redirect URI: `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
    - Copy the **Client ID** (`…apps.googleusercontent.com`) → this is `GOOGLE_WEB_CLIENT_ID`. Copy the **Client secret** (secret!).
-4. [ ] **Create credentials › OAuth client ID › Android**, name `Kahani Android`, package name `com.kahani.kahani`, **SHA-1** fingerprint. Create **one Android client per signing key** (same package name, different SHA-1):
+4. [ ] **Create credentials › OAuth client ID › Android**, name `Kahani Android`, package name `tech.tracksync.kahani`, **SHA-1** fingerprint. Create **one Android client per signing key** (same package name, different SHA-1):
    - **Debug key** (for `flutter run` on your phone): `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android` → copy the `SHA1:` line.
    - **Upload key** (step 10.3): `keytool -list -v -keystore ~/kahani-upload.jks -alias upload` → `SHA1:`.
    - **Play App Signing key** (what users' phones actually run): Play Console › your app › **Test and release › App integrity › App signing** › "App signing key certificate" › **SHA-1**. Without this one, Google sign-in works in your tests but fails for every Play Store user (error `DEVELOPER_ERROR` / "clientConfigurationError").
    - Nothing from the Android clients goes into the app; Google matches the app by package name + SHA-1.
-5. [ ] **Create credentials › OAuth client ID › iOS**, name `Kahani iOS`, bundle id `com.kahani.kahani` (your final one), App Store ID / Team ID optional. Copy:
+5. [ ] **Create credentials › OAuth client ID › iOS**, name `Kahani iOS`, bundle id `tech.tracksync.kahani` (your final one), App Store ID / Team ID optional. Copy:
    - **Client ID** → `GOOGLE_IOS_CLIENT_ID`;
    - **iOS URL scheme** (the client id reversed, `com.googleusercontent.apps.…`) → `GOOGLE_REVERSED_CLIENT_ID`.
    Put both in `app/ios/Flutter/Google.xcconfig` (replace the `000000000000-placeholder` values; or put them in an untracked `app/ios/Flutter/Google.local.xcconfig`, which overrides it). This file is the **only** place for the iOS client id: the app reads it from Info.plist at run time. The two values must belong together (the scheme is the id reversed); if one is still a placeholder or they do not match, the iPhone simply does not offer Google (instead of the Google SDK crashing the app).
@@ -101,12 +101,12 @@ create **three OAuth clients** in one Google Cloud project. Have your final app 
 Apple requires "Sign in with Apple" on iPhone whenever Google sign-in is offered (App Store
 guideline 4.8). The iOS project already has the capability (`app/ios/Runner/Runner.entitlements`).
 
-1. [ ] https://developer.apple.com/account › **Certificates, IDs & Profiles › Identifiers** › your App ID (`com.kahani.kahani` or your final bundle id) › tick **Sign In with Apple** (Enable as a primary App ID) › Save. (Xcode's automatic signing then refreshes the provisioning profile; a **free** Apple ID cannot use this capability — see `docs/IOS_SETUP.md`.)
+1. [ ] https://developer.apple.com/account › **Certificates, IDs & Profiles › Identifiers** › your App ID (`tech.tracksync.kahani` or your final bundle id) › tick **Sign In with Apple** (Enable as a primary App ID) › Save. (Xcode's automatic signing then refreshes the provisioning profile; a **free** Apple ID cannot use this capability — see `docs/IOS_SETUP.md`.)
 2. [ ] Native iPhone sign-in needs nothing else: Apple's ID token audience is the bundle id.
-3. [ ] Optional (only for a future web/Android Apple button): **Identifiers › + › Services IDs**, e.g. `com.kahani.kahani.signin`, enable Sign In with Apple, primary App ID = yours, domain `<PROJECT_REF>.supabase.co`, return URL `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
+3. [ ] Optional (only for a future web/Android Apple button): **Identifiers › + › Services IDs**, e.g. `tech.tracksync.kahani.signin`, enable Sign In with Apple, primary App ID = yours, domain `<PROJECT_REF>.supabase.co`, return URL `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
 4. [ ] **Required** (account deletion must revoke Apple sign-in, guideline 5.1.1(v)): **Keys › +**, tick Sign In with Apple, configure with your App ID, download the `.p8` once (keep it in your password manager), note the **Key ID** and your **Team ID** (Membership details). Put them in `supabase/functions/.env` (step 3): `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID` = your bundle id, `APPLE_PRIVATE_KEY` = the whole `.p8` file. The `delete-account` function signs its own short-lived client secret from it (nothing to renew). Only for the optional web flow: Supabase's Apple provider page has a generator for the 6-month client-secret JWT.
 5. [ ] Supabase › **Authentication › Sign In / Providers › Apple** › Enable:
-   - **Client IDs**: `com.kahani.kahani` (your bundle id; add the Services ID after a comma if you made one).
+   - **Client IDs**: `tech.tracksync.kahani` (your bundle id; add the Services ID after a comma if you made one).
    - **Secret Key (for OAuth)**: the JWT from step 4, or leave empty for native-only.
    - Save.
 6. [ ] Test on a real iPhone: Profile › Sign in › **Continue with Apple** (button shown first, above Google). Apple shares the name and e-mail only on the **first** sign-in; the app stores the name on the account. "Hide My Email" users without a shared name show as "Your account · Signed in with Apple".
@@ -442,8 +442,8 @@ The app is ready for Crashlytics but it stays **off** until you add Firebase's t
 without them every build still works.
 
 1. [ ] https://console.firebase.google.com › **Add project** (e.g. `kahani`). Google Analytics for Firebase: **off** (the app has its own analytics).
-2. [ ] **Add app › Android**: package name = `applicationId` from `app/android/app/build.gradle.kts` (e.g. `com.kahani.kahani`). Download **`google-services.json`** and put it at `app/android/app/google-services.json`. Skip the "add the SDK" steps (already done).
-3. [ ] **Add app › Apple (iOS)**: bundle id = the Runner bundle id in Xcode (e.g. `com.kahani.kahani`). Download **`GoogleService-Info.plist`** and put it at `app/ios/Runner/GoogleService-Info.plist` (no need to add it in Xcode: a build step copies it into the app). Skip the SDK steps.
+2. [ ] **Add app › Android**: package name = `applicationId` from `app/android/app/build.gradle.kts` (e.g. `tech.tracksync.kahani`). Download **`google-services.json`** and put it at `app/android/app/google-services.json`. Skip the "add the SDK" steps (already done).
+3. [ ] **Add app › Apple (iOS)**: bundle id = the Runner bundle id in Xcode (e.g. `tech.tracksync.kahani`). Download **`GoogleService-Info.plist`** and put it at `app/ios/Runner/GoogleService-Info.plist` (no need to add it in Xcode: a build step copies it into the app). Skip the SDK steps.
 4. [ ] Firebase › **Crashlytics** › enable it for both apps.
 5. [ ] Build a **release** app (step 9; debug builds never send reports). Check: the build log on Android shows the `google-services` task, on iPhone the "Crashlytics dSYM Upload" step runs. Open the app, turn on **Profile › Share usage data** (crash reporting is off until then), close it and open it again; within a few minutes Firebase › Crashlytics shows the app as connected.
 6. [ ] The two files hold only public ids; commit them or keep them out of Git, both are fine. Do not change anything else in the Firebase project (no Analytics, no Messaging needed).

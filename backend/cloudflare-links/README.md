@@ -52,11 +52,11 @@ After deploying, check `curl -A Google-adstxt https://kahani.tracksync.tech/app-
 
 ## iOS Universal Links (optional; the kahani:// button already covers review)
 
-1. Developer portal: enable **Associated Domains** on App ID `com.kahani.kahani`, then
+1. Developer portal: enable **Associated Domains** on App ID `tech.tracksync.kahani`, then
    regenerate the provisioning profiles (a new entitlement without them fails signing).
 2. App: add to `app/ios/Runner/Runner.entitlements`
    `<key>com.apple.developer.associated-domains</key><array><string>applinks:kahani.tracksync.tech</string></array>`.
-3. Worker: set `IOS_APP_ID = "<TeamID>.com.kahani.kahani"` in `wrangler.toml`, deploy.
+3. Worker: set `IOS_APP_ID = "<TeamID>.tech.tracksync.kahani"` in `wrangler.toml`, deploy.
 4. Check `https://kahani.tracksync.tech/.well-known/apple-app-site-association` returns 200
    JSON with no redirect (paths `/e/*`, `/code/*`, `/k*`, `/K*`), and Apple's CDN copy:
    `https://app-site-association.cdn-apple.com/a/v1/kahani.tracksync.tech` (can lag a day).

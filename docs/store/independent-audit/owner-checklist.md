@@ -1,6 +1,6 @@
 # Kahani owner checklist for the free launch
 
-**15 December 2026 · Android and iPhone · com.kahani.kahani**
+**15 December 2026 · Android and iPhone · tech.tracksync.kahani**
 
 Both apps are free to watch. No advertising, Premium, paid episode access or in-app purchases are planned for this version. The intended audience is teens and adults aged 13 and over. The mobile app, local publishing defaults and submission drafts have changed. Nothing has been submitted or deployed as part of this change.
 

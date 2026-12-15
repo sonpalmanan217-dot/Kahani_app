@@ -11,7 +11,7 @@
   "ADS_ENABLED": "false",
   "FREE_DOWNLOAD_LIMIT": "5",
   "SHARE_BASE_URL": "",
-  "ANDROID_PACKAGE": "com.kahani.kahani",
+  "ANDROID_PACKAGE": "tech.tracksync.kahani",
   "APP_STORE_URL": "",
   "INSTALL_HANDOFF": "true",
   "SUPPORT_EMAIL": "",

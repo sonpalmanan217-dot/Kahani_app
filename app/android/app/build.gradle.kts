@@ -87,7 +87,7 @@ android {
 
     defaultConfig {
         // Change this to your final id BEFORE the first Play Store upload; it can never change after.
-        applicationId = "com.kahani.kahani"
+        applicationId = "tech.tracksync.kahani"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

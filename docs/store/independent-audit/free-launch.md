@@ -1,6 +1,6 @@
 # Kahani free launch review
 
-**15 December 2026 · Android and iPhone · 1.0.0+1 · com.kahani.kahani**
+**15 December 2026 · Android and iPhone · 1.0.0+1 · tech.tracksync.kahani**
 
 **Free builds prepared locally. Hold both store submissions.** The public catalog still has no shows, episodes or Shorts. The four public help and legal pages describe the previous monetized version. Signing and real account tests are outstanding. No store, website, backend, publishing tool or account was updated remotely as part of this work.
 
