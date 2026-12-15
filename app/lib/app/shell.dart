@@ -12,10 +12,12 @@ import '../screens/shorts/shorts_screen.dart';
 import '../state/catalog.dart';
 import '../state/user_prefs.dart';
 
+/// `shorts` is the Stories tab (each story's Part 1 as a reel feed); the
+/// value keeps its old name so QA links and saved state stay valid.
 enum AppTab { home, shorts, myList, profile }
 
 /// Which bottom tab is showing. Provided in main.dart.
-/// ShortsScreen should pause when `tab != AppTab.shorts`.
+/// The Stories feed (ShortsScreen) pauses when `tab != AppTab.shorts`.
 class ShellController extends ChangeNotifier {
   AppTab _tab = AppTab.home;
   AppTab get tab => _tab;
@@ -35,8 +37,8 @@ class ShellController extends ChangeNotifier {
   }
 }
 
-/// Bottom tab shell: Home, Shorts, My List, Profile. Tabs are built on first
-/// visit and kept alive (IndexedStack). The bar turns black on Shorts. Paper
+/// Bottom tab shell: Home, Stories, My List, Profile. Tabs are built on first
+/// visit and kept alive (IndexedStack). The bar turns black on Stories. Paper
 /// tabs get the static film grain ([KGrain]); My List gets the ember "new
 /// part" dot when a saved series has a part out today.
 class AppShell extends StatefulWidget {
@@ -88,7 +90,7 @@ class _AppShellState extends State<AppShell> {
                   ],
                 ),
               ),
-              // Static paper grain (painted once; nothing on dark or Shorts).
+              // Static paper grain (painted once; nothing on dark or Stories).
               if (!dark) const Positioned.fill(child: KGrain()),
             ],
           ),
@@ -108,7 +110,7 @@ class _AppShellState extends State<AppShell> {
               KTabItem(
                 icon: Icons.smart_display_outlined,
                 activeIcon: Icons.smart_display_rounded,
-                label: s.tabShorts,
+                label: s.tabStories,
                 iconBuilder: (color, selected) => ShortsTabIcon(color: color, selected: selected),
               ),
               KTabItem(

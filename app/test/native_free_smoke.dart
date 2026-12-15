@@ -16,6 +16,7 @@ import 'package:kahani/app/shell.dart';
 import 'package:kahani/services/auth_service.dart';
 import 'package:kahani/app/routes.dart';
 import 'package:kahani/config.dart';
+import 'package:kahani/screens/shorts/shorts_screen.dart';
 import 'package:kahani/services/video_pool.dart';
 import 'package:kahani/state/catalog.dart';
 import 'package:kahani/l10n/strings.dart';
@@ -146,8 +147,9 @@ Future<void> main() async {
     await played(pool, 'hill-road-house-04');
     AppNav.navigatorKey.currentState!.pop();
     await wait(950);
-    await tap(s.tabShorts);
-    await played(pool, VideoPool.shortKey(catalog.shorts.first.id));
+    await tap(s.tabStories);
+    // The Stories tab plays each story's Part 1 (pool key = episode id).
+    await played(pool, storyReels(catalog).first.id);
     await tap(s.tabMyList);
     await tap(s.tabDownloads);
     await check(s.emptyDownloads);

@@ -566,10 +566,9 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
           }
           await advance(tester, const Duration(milliseconds: 1500));
           if (tab == AppTab.shorts && d.size.width == 300 && scale == 2 && !hindi) {
-            final clip = catalog.shorts.first;
-            final story = catalog.seriesById(clip.seriesId)!;
-            final part = catalog.episodeById(clip.episodeId)?.episodeNumber ?? 1;
-            final number = s.episodeOf(part, catalog.episodeCount(story)).toUpperCase();
+            final reel = storyReels(catalog).first;
+            final story = catalog.seriesById(reel.seriesId)!;
+            final number = s.episodeOf(reel.episodeNumber, catalog.episodeCount(story)).toUpperCase();
             final heading = find.text(story.titleFor(s.lang).toUpperCase()).first;
             final line = find.text(number).first;
             expect(tester.getSize(heading).width, greaterThan(60));

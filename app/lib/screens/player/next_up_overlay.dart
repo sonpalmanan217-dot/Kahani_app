@@ -7,14 +7,16 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/rules.dart';
+import 'video_chrome.dart';
 
 /// Decode width of the full-screen poster: the player page, its next-part
 /// precache and NextUp's "turn the page" poster all use it, so the
 /// expanding poster and the next page share one decoded image.
 const nextPosterCacheWidth = 720;
 
-/// Decode width of NextUp's soft background (the finished poster).
-const nextUpBlurWidth = 32;
+/// Decode width of NextUp's soft background (the finished poster): the
+/// same decode as the player's [VideoBackdrop], so one image serves both.
+const nextUpBlurWidth = videoBackdropCacheWidth;
 
 /// Episode-end overlay (screen 08), shown by PlayerScreen on top of the
 /// finished video. A dark stage over the finished poster (soft, no blur).
@@ -607,8 +609,13 @@ class _NextCard extends StatelessWidget {
 }
 
 /// "Turn the page": the next poster grows from the card rect to full
-/// screen (radius 14 → 0). The card's small decode sits under the
-/// full-screen one, so it is never an empty box.
+/// screen (radius 14 → 0), or to the whole-video rect where the next page
+/// shows its poster ([showWholeVideo]). In whole mode the next page's soft
+/// [VideoBackdrop] grows from the same card rect to the full screen under
+/// it (same curve and radius), so the bars above and below end exactly as
+/// the next page draws them and nothing of NextUp is left to cut away. The
+/// card's small decode sits under the full-screen one, so it is never an
+/// empty box.
 class _ExpandingPoster extends StatelessWidget {
   const _ExpandingPoster({required this.animation, required this.from, required this.next});
   final Animation<double> animation;
@@ -619,19 +626,28 @@ class _ExpandingPoster extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, box) {
-        final to = Offset.zero & box.biggest;
+        final size = box.biggest;
+        final whole = showWholeVideo(size);
+        final full = Offset.zero & size;
+        final to = whole ? wholeVideoRect(size) : full;
         final small = KImage(next.poster, cacheWidth: KImage.cacheWidthFor(context, 96));
         final big = KImage(next.poster, cacheWidth: nextPosterCacheWidth, placeholderColor: Colors.transparent);
+        final backdrop = VideoBackdrop(source: next.poster);
         return AnimatedBuilder(
           animation: animation,
           builder: (context, child) {
             final t = KMotion.expandCurve.transform(animation.value);
-            final r = Rect.lerp(from, to, t)!;
+            final radius = BorderRadius.circular(14 * (1 - t));
             return Stack(
               children: [
+                if (whole)
+                  Positioned.fromRect(
+                    rect: Rect.lerp(from, full, t)!,
+                    child: ClipRRect(borderRadius: radius, child: backdrop),
+                  ),
                 Positioned.fromRect(
-                  rect: r,
-                  child: ClipRRect(borderRadius: BorderRadius.circular(14 * (1 - t)), child: child),
+                  rect: Rect.lerp(from, to, t)!,
+                  child: ClipRRect(borderRadius: radius, child: child),
                 ),
               ],
             );

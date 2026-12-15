@@ -105,78 +105,77 @@ class _HomeScreenState extends State<HomeScreen> {
           bottom: false,
           // Tablets / foldables: a centred phone-width column.
           child: KContentWidth(
-            child: KRefresh(
-              onRefresh: catalog.refresh,
-              child: Stack(
-                children: [
-                  CustomScrollView(
-                    controller: _scroll,
-                    physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                    slivers: [
+            child: Stack(
+              children: [
+                CustomScrollView(
+                  controller: _scroll,
+                  physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                  slivers: [
+                    // Pull-to-refresh opens a gap above the header and its one
+                    // indicator sits there (never over the header or the hero).
+                    // While the first load runs, the skeleton is the only loader.
+                    if (ready) KRefreshSliver(onRefresh: catalog.refresh),
+                    SliverToBoxAdapter(
+                      child: Stack(
+                        children: [
+                          const Positioned.fill(child: KahaniSkyline()),
+                          Column(
+                            children: [
+                              const _Header(),
+                              const SizedBox(height: 6),
+                              _SearchField(newViewer: newViewer),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Chips draw 36 high in a 48 dp row: 6 of the 14 gap is inside it.
+                    const SliverToBoxAdapter(child: SizedBox(height: 14 - _chipSlop)),
+                    if (!empty)
                       SliverToBoxAdapter(
-                        child: Stack(
-                          children: [
-                            const Positioned.fill(child: KahaniSkyline()),
-                            Column(
-                              children: [
-                                const _Header(),
-                                const SizedBox(height: 6),
-                                _SearchField(newViewer: newViewer),
-                              ],
-                            ),
-                          ],
+                        child: ready ? _GenreChips(selected: genreId, onSelect: _selectGenre) : const _ChipsSkeleton(),
+                      ),
+                    if (offline && !empty)
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.only(top: 14 - _chipSlop),
+                          child: _OfflineBanner(),
                         ),
                       ),
-                      // Chips draw 36 high in a 48 dp row: 6 of the 14 gap is inside it.
-                      const SliverToBoxAdapter(child: SizedBox(height: 14 - _chipSlop)),
-                      if (!empty)
-                        SliverToBoxAdapter(
-                          child: ready
-                              ? _GenreChips(selected: genreId, onSelect: _selectGenre)
-                              : const _ChipsSkeleton(),
-                        ),
-                      if (offline && !empty)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.only(top: 14 - _chipSlop),
-                            child: _OfflineBanner(),
-                          ),
-                        ),
-                      SliverToBoxAdapter(child: SizedBox(height: offline && !empty ? 14 : 14 - _chipSlop)),
-                      // Change filters in place. Keeping outgoing sections
-                      // around also kept their heights, Heroes and actions.
-                      SliverToBoxAdapter(child: body),
-                      // Genre page: the series grid builds (and decodes) only the rows on screen.
-                      if (ready && !empty && genreId != null) ...[
-                        _SeriesGridSliver(series: catalog.byGenre(genreId)),
-                        SliverToBoxAdapter(
-                          child: _GenreLatest(key: ValueKey('genre-latest-$genreId'), genreId: genreId, tags: tags),
-                        ),
-                      ],
-                      const SliverToBoxAdapter(child: SizedBox(height: KSpace.s8)),
+                    SliverToBoxAdapter(child: SizedBox(height: offline && !empty ? 14 : 14 - _chipSlop)),
+                    // Change filters in place. Keeping outgoing sections
+                    // around also kept their heights, Heroes and actions.
+                    SliverToBoxAdapter(child: body),
+                    // Genre page: the series grid builds (and decodes) only the rows on screen.
+                    if (ready && !empty && genreId != null) ...[
+                      _SeriesGridSliver(series: catalog.byGenre(genreId)),
+                      SliverToBoxAdapter(
+                        child: _GenreLatest(key: ValueKey('genre-latest-$genreId'), genreId: genreId, tags: tags),
+                      ),
                     ],
-                  ),
-                  // Content scrolling up softens into the paper under the
-                  // status bar instead of being cut at a hard edge.
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    height: 16,
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [c.bg, c.bg.withAlpha(0)],
-                          ),
+                    const SliverToBoxAdapter(child: SizedBox(height: KSpace.s8)),
+                  ],
+                ),
+                // Content scrolling up softens into the paper under the
+                // status bar instead of being cut at a hard edge.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  height: 16,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [c.bg, c.bg.withAlpha(0)],
                         ),
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1296,14 +1295,32 @@ Future<void> _showPeek(BuildContext context, Episode e) {
 // Offline / empty / loading
 // =============================================================================
 
-class _OfflineBanner extends StatelessWidget {
+/// Busy only for its own Retry: a pull-to-refresh already shows the one
+/// refresh indicator, never a second loader here.
+class _OfflineBanner extends StatefulWidget {
   const _OfflineBanner();
+
+  @override
+  State<_OfflineBanner> createState() => _OfflineBannerState();
+}
+
+class _OfflineBannerState extends State<_OfflineBanner> {
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await context.read<Catalog>().refresh();
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final c = context.colors;
-    final loading = context.select<Catalog, bool>((x) => x.loading);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: KSpace.gutter),
       child: Container(
@@ -1322,8 +1339,8 @@ class _OfflineBanner extends StatelessWidget {
               expand: false,
               minWidth: 72,
               height: KSize.tapTarget,
-              busy: loading,
-              onTap: () => context.read<Catalog>().refresh(),
+              busy: _retrying,
+              onTap: _retry,
             ),
           ],
         ),

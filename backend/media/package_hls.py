@@ -4,16 +4,19 @@
 Python 3.9+ standard library + the ffmpeg/ffprobe command-line tools.
 
   input.mp4 ──► v/<id>/<ver>/master.m3u8                   (episodes; shorts use s/)
-                v/<id>/<ver>/480p/index.m3u8 + seg_00001.ts…   480x854  ≤0.9 Mbps (listed first)
-                v/<id>/<ver>/720p/…                           720x1280 ≤1.6 Mbps
-                v/<id>/<ver>/360p/…                           360x640  ≤0.5 Mbps
-                v/<id>/<ver>/240p/…                           240x426  ≤0.28 Mbps
+                v/<id>/<ver>/720p/index.m3u8 + seg_00001.ts…  720x1280  ≤2.0 Mbps (listed first)
+                v/<id>/<ver>/1080p/…                          1080x1920 ≤4.0 Mbps (only if the source
+                                                               is at least 1080x1920: never upscaled)
+                v/<id>/<ver>/480p/…                           480x854   ≤0.9 Mbps
+                v/<id>/<ver>/360p/…                           360x640   ≤0.5 Mbps
+                v/<id>/<ver>/240p/…                           240x426   ≤0.28 Mbps
                 k/<id>/<ver>/key.bin                          16-byte AES-128 key (private)
                 p/<episode|short>/<id>/<hash>.webp|.jpg       poster (public)
                 p/clip/<id>/<hash>.mp4                        15 s watermarked share clip (public)
 
 Video is capped CRF (quality-based, with a peak cap), so quiet scenes use
-fewer bits. Episodes: the first two segments are 2 s (fast start), then 4 s.
+fewer bits. Audio is AAC: 128 kbps on 1080p/720p, 96 on 480p, less below.
+Episodes: the first two segments are 2 s (fast start), then 4 s.
 Shorts: 2 s throughout. Keyframes are forced at the same times in every
 rendition, so players can switch rung at any segment boundary.
 Segments are AES-128 encrypted with a fresh random key per (id, ver).
@@ -23,11 +26,14 @@ MEDIA_BASE_URL); the Worker appends the viewer's token at play time.
 
 Usage:
   python3 package_hls.py ep.mp4 --id mahabharat-untold-02 --verify            # package locally, check decrypt
+  python3 package_hls.py ep.mp4 --id x --verify --no-clip                     # see which rungs a source gets
   python3 package_hls.py ep.mp4 --id mahabharat-untold-02 --upload            # package + upload to R2 (R2_* env)
   python3 package_hls.py clip.mp4 --id sh-karna --kind short --upload --no-clip
   python3 package_hls.py ep.mp4 --id x --watermark "Kahani app · Code K482"
 
 Prints a JSON manifest (media_path, media_ver, duration_sec, poster_key, clip_key…).
+To re-package a LIVE episode/short from its original file (new ladder, same row),
+use repackage.py: it packages, verifies, uploads and points the row at the new version.
 """
 
 from __future__ import annotations
@@ -57,18 +63,35 @@ START_SEGMENT_SECONDS = 2
 START_SEGMENTS = 2       # episodes: 2 s, 2 s, then 4 s
 SHORT_SEGMENT_SECONDS = 2
 CLIP_SECONDS = 15
-# Master playlist order = this order. iPhones start on the FIRST entry, so a
-# modest rung goes first; Android (ExoPlayer) picks by measured bandwidth.
+# Master playlist order = this order, and it is deliberate:
+# * iPhones (AVPlayer) always start on the FIRST variant and only then adapt.
+#   480p first gave a fast start but a visibly soft first seconds on every
+#   iPhone; 1080p first makes the first 2 s segment up to ~1.9 MB (slow on
+#   weak 4G: with bufsize 2x maxrate a 2 s segment can burst to ~2x the cap).
+#   720p first is the middle ground, and its VBV buffer is only 1x maxrate so
+#   the first 2 s segment stays at most ~0.75 MB (illustrated art is usually
+#   far below), i.e. ~0.5-1 s on 5-10 Mbps 4G, sharp on a phone; AVPlayer then
+#   steps up to 1080p or down to 480p/360p/240p within a few segments.
+# * Android (ExoPlayer, chunkless preparation since ffmpeg writes CODECS) picks
+#   the start rung from its bandwidth estimate, not from this order.
+# * The short 2 s start segments (keyframe_expr) keep that first fetch small.
+# Rungs in OPTIONAL_RUNGS are only made when the source is big enough (never
+# upscaled); the others are always made, so every version has the same base.
 RENDITIONS = [
     # name, width, height, crf, maxrate kbps, bufsize kbps, audio kbps
+    ("720p", 720, 1280, 22, 2000, 2000, 128),  # bufsize 1x: caps the first (start) fetch
+    ("1080p", 1080, 1920, 21, 4000, 8000, 128),
     ("480p", 480, 854, 23, 900, 1800, 96),
-    ("720p", 720, 1280, 23, 1600, 3200, 96),
     ("360p", 360, 640, 24, 500, 1000, 64),
     ("240p", 240, 426, 26, 280, 560, 48),
 ]
+OPTIONAL_RUNGS = {"1080p"}
 AUDIO_KBPS = 96          # share clip
 # One-time offline encode, so a slower preset is worth it (~15-20% fewer bits
 # than veryfast). KAHANI_X264_PRESET=veryfast for a quicker run.
+# The 1080p rung has more pixels than the other four together, so a 1080x1920
+# source takes ~2x the CPU of the old 480/720/360/240 ladder (measured; a
+# faster preset on 1080p alone saved only ~3%, so every rung keeps this one).
 X264_PRESET = "medium"
 
 CONTENT_TYPES = {
@@ -139,12 +162,39 @@ def probe(path: str) -> Dict[str, object]:
     dur = float(info.get("format", {}).get("duration") or video.get("duration") or 0)
     if dur <= 0:
         raise PackageError(f"{path}: could not read duration")
+    w, h = int(video.get("width") or 0), int(video.get("height") or 0)
+    if _rotation(video) % 180 == 90:
+        w, h = h, w  # phone recordings: stored landscape, shown (and encoded, ffmpeg autorotates) portrait
     return {
         "duration": dur,
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
-        "width": int(video.get("width") or 0),
-        "height": int(video.get("height") or 0),
+        "width": w,
+        "height": h,
     }
+
+
+def _rotation(video: Dict[str, object]) -> int:
+    """Display rotation in degrees (Display Matrix side data, or the older `rotate` tag)."""
+    for sd in video.get("side_data_list") or []:  # type: ignore[union-attr]
+        if isinstance(sd, dict) and "rotation" in sd:
+            try:
+                return int(float(sd["rotation"]))
+            except (TypeError, ValueError):
+                return 0
+    try:
+        return int((video.get("tags") or {}).get("rotate") or 0)  # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        return 0
+
+
+def ladder_for(width: int, height: int) -> List[tuple]:
+    """RENDITIONS for a source of width x height (as displayed). An optional rung
+    is dropped when fitting the source into it would scale the picture UP (a
+    720x1280 source gets no 1080p; a 1080x1920 one does). Unknown size: no
+    optional rungs."""
+    def upscales(w: int, h: int) -> bool:
+        return width <= 0 or height <= 0 or min(w / width, h / height) > 1.0
+    return [r for r in RENDITIONS if r[0] not in OPTIONAL_RUNGS or not upscales(r[1], r[2])]
 
 
 def encoders() -> str:
@@ -154,9 +204,12 @@ def encoders() -> str:
         return ""
 
 
-def fit(w: int, h: int) -> str:
-    """Scale into WxH keeping aspect (letterbox), square pixels."""
-    return (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+def fit(w: int, h: int, sharp: bool = False) -> str:
+    """Scale into WxH keeping aspect (letterbox), square pixels. sharp: lanczos
+    instead of the default bicubic (crisper captions and thin borders when
+    scaling down; a source already at WxH is passed through unscaled)."""
+    flags = ":flags=lanczos" if sharp else ""
+    return (f"scale={w}:{h}:force_original_aspect_ratio=decrease{flags},"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")
 
 
@@ -263,6 +316,7 @@ def package(src: str, item_id: str, kind: str = "episode", ver: Optional[str] = 
     info = probe(src)
     duration = float(info["duration"])  # type: ignore[arg-type]
     has_audio = bool(info["has_audio"])
+    ladder = ladder_for(int(info.get("width") or 0), int(info.get("height") or 0))  # type: ignore[call-overload]
 
     work = out_dir or tempfile.mkdtemp(prefix=f"kahani-{item_id}-")
     hls_dir = os.path.join(work, "hls")
@@ -281,12 +335,12 @@ def package(src: str, item_id: str, kind: str = "episode", ver: Optional[str] = 
         f.write(f"{KEY_URI_PLACEHOLDER}\n{key_file}\n")
 
     # 2) all renditions in one ffmpeg pass, keyframes aligned across them
-    split = f"[0:v]split={len(RENDITIONS)}" + "".join(f"[s{i}]" for i in range(len(RENDITIONS)))
-    chains = [f"[s{i}]{fit(w, h)}[v{i}]" for i, (_, w, h, *_r) in enumerate(RENDITIONS)]
+    split = f"[0:v]split={len(ladder)}" + "".join(f"[s{i}]" for i in range(len(ladder)))
+    chains = [f"[s{i}]{fit(w, h, sharp=True)}[v{i}]" for i, (_, w, h, *_r) in enumerate(ladder)]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-v", "error", "-i", src,
            "-filter_complex", ";".join([split] + chains)]
     vsm = []
-    for i, (name, _w, _h, crf, maxrate, buf, akbps) in enumerate(RENDITIONS):
+    for i, (name, _w, _h, crf, maxrate, buf, akbps) in enumerate(ladder):
         cmd += ["-map", f"[v{i}]"]
         if has_audio:
             cmd += ["-map", "0:a:0", f"-b:a:{i}", f"{akbps}k"]
@@ -313,7 +367,7 @@ def package(src: str, item_id: str, kind: str = "episode", ver: Optional[str] = 
     key_path = f"k/{item_id}/{ver}/key.bin"
 
     # 3) point EXT-X-KEY at the Worker's key route (token is appended at play time)
-    names = [r[0] for r in RENDITIONS]
+    names = [r[0] for r in ladder]
     for name in names:
         pl = os.path.join(hls_dir, name, "index.m3u8")
         with open(pl, encoding="utf-8") as f:

@@ -7,22 +7,24 @@ const _shareGreen = KAccent.shareGreen;
 
 // ---------------------------------------------------------------- clip page
 
-/// One Shorts clip: video (poster until ready), double-tap like, tap to
-/// pause, right rail, series line, title, caption, "Watch full story" CTA.
+/// One Stories reel = a story's Part 1: video (poster until ready),
+/// double-tap like, tap to pause, right rail, series line, title, summary,
+/// "Continue story" CTA. Playing it counts as watching Part 1 (progress,
+/// completion, view), as in the episode player; at the end it loops.
 class _ClipPage extends StatefulWidget {
-  const _ClipPage({super.key, required this.short, required this.active, this.warm = false, this.onHealthy});
+  const _ClipPage({super.key, required this.episode, required this.active, this.warm = false, this.onHealthy});
 
-  final Short short;
+  final Episode episode;
 
   /// Current page and the screen is visible: play.
   final bool active;
 
-  /// The pool is loading this clip ahead: show its first frame when ready.
+  /// The pool is loading this reel ahead: show its first frame when ready.
   /// Pages that are neither active nor warm never create a player.
   final bool warm;
 
-  /// Called once per visit when the clip plays well (first frame + ~2 s):
-  /// the screen then loads the next clip.
+  /// Called once per visit when the reel plays well (first frame + ~2 s):
+  /// the screen then loads the next reel.
   final VoidCallback? onHealthy;
 
   @override
@@ -31,6 +33,7 @@ class _ClipPage extends StatefulWidget {
 
 class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   late final VideoPool _pool = context.read<VideoPool>();
+  late final UserPrefs _prefs;
   VideoPlayerController? _controller;
   bool _failed = false;
   bool _userPaused = false;
@@ -47,7 +50,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// Double-tap love: pops the rail heart even when already liked.
   int _likePop = 0;
 
-  /// "Watch full story" rises in 1.2 s after the clip first plays on this
+  /// "Continue story" rises in 1.2 s after the reel first plays on this
   /// page (once per page).
   late final AnimationController _cta = AnimationController(vsync: this, duration: const Duration(milliseconds: 1520));
   late final Animation<double> _ctaIn = CurvedAnimation(parent: _cta, curve: const Interval(1200 / 1520, 1));
@@ -56,11 +59,34 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   late final AnimationController _sweep = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
   bool _swept = false;
 
-  String get _key => VideoPool.shortKey(widget.short.id);
+  /// Position of the last frame played here (saved when the page leaves).
+  Duration _lastPos = Duration.zero;
+
+  /// Past the 1-second mark since the last start (an end seen while a
+  /// resume seek is still landing is not the end).
+  bool _armed = false;
+
+  /// Restarting from the end (seek to 0, then play).
+  bool _looping = false;
+
+  /// Marked completed during this page's life (the loop that follows does
+  /// not save progress again).
+  bool _completed = false;
+
+  /// ≥5 s watched: counted as a view (Analytics + bump_view) and from then
+  /// on the position is saved, so a reel only swiped past never lands in
+  /// Continue Watching.
+  bool _viewed = false;
+
+  Episode get ep => widget.episode;
+
+  /// Pool key: the episode id, shared with the episode player.
+  String get _key => ep.id;
 
   @override
   void initState() {
     super.initState();
+    _prefs = context.read<UserPrefs>();
     // Preloaded: take it now (no async gap, no poster flash).
     final pre = _pool.peek(_key);
     if (pre != null && pre.value.isInitialized && !pre.value.hasError) {
@@ -87,13 +113,15 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(covariant _ClipPage old) {
     super.didUpdateWidget(old);
-    if (old.short.id != widget.short.id) {
-      // Never leave the old clip playing unseen.
+    if (old.episode.id != widget.episode.id) {
+      // Never leave the old reel playing unseen.
       final c = _controller;
-      if (c != null && identical(_pool.peek(VideoPool.shortKey(old.short.id)), c) && c.value.isPlaying) {
+      if (c != null && identical(_pool.peek(old.episode.id), c) && c.value.isPlaying) {
         unawaited(c.pause());
       }
+      if (old.active) _saveOnLeave(old.episode.id);
       _detach();
+      _resetWatch();
       _failed = false;
       _userPaused = false;
       _instant = false;
@@ -105,8 +133,14 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     }
     if (widget.warm && !old.warm && _controller == null) unawaited(_attachWhenReady());
     if (old.active != widget.active) {
-      if (!widget.active) _userPaused = false;
-      if (widget.active) _healthy = false;
+      if (!widget.active) {
+        _userPaused = false;
+        _saveOnLeave(ep.id);
+      }
+      if (widget.active) {
+        _healthy = false;
+        _armed = false;
+      }
       if (widget.active && QaScreens.posterOnly) _startCta();
       _apply();
     }
@@ -114,6 +148,8 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    if (widget.active) _saveOnLeave(ep.id);
+    _guard?.cancel();
     _detach();
     PlaybackWakelock.set(this, false);
     _cta.dispose();
@@ -130,6 +166,44 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   void _detach() {
     _controller?.removeListener(_onValue);
     _controller = null;
+  }
+
+  /// While this reel plays, re-check once a second that its controller is
+  /// still the pool's live one. The episode player shares the same pool slot
+  /// ("Continue story" keeps Part 1 as its previous page) and releases it when
+  /// it closes, which sends this page no update: reload instead of freezing.
+  Timer? _guard;
+
+  void _armGuard(bool on) {
+    if (!on) {
+      _guard?.cancel();
+      _guard = null;
+      return;
+    }
+    _guard ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.active && _controller != null && !_valid) {
+        setState(_detach);
+        unawaited(_load());
+      }
+    });
+  }
+
+  /// Another reel in this page: its own watch state.
+  void _resetWatch() {
+    _lastPos = Duration.zero;
+    _armed = false;
+    _looping = false;
+    _completed = false;
+    _viewed = false;
+  }
+
+  /// Leaving a reel watched ≥5 s: keep where the viewer was (Continue
+  /// Watching resumes there). Outside the build phase: UserPrefs notifies.
+  void _saveOnLeave(String id) {
+    final pos = _lastPos;
+    if (!_viewed || _completed || pos <= Duration.zero) return;
+    final prefs = _prefs;
+    scheduleMicrotask(() => prefs.saveProgress(id, pos));
   }
 
   /// The controller is still the pool's live one (it may have been evicted
@@ -153,7 +227,9 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     if (QaScreens.posterOnly) return;
     final token = ++_token;
     try {
-      final c = await _pool.short(widget.short);
+      // Same path as the episode player: offline copy or `video-token`
+      // kind 'episode', from the saved position.
+      final c = await _pool.episode(ep, startAt: _prefs.positionOf(ep.id));
       if (!mounted || token != _token) return;
       setState(() {
         _attach(c);
@@ -178,6 +254,12 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     final c = _controller;
     if (c == null || !mounted) return;
     final v = c.value;
+    // Hidden (e.g. the episode player on top plays this same pooled
+    // controller): that screen owns its errors and progress.
+    if (!widget.active) {
+      if (v.hasError) setState(_detach);
+      return;
+    }
     if (v.hasError) {
       _detach();
       PlaybackWakelock.set(this, false);
@@ -192,16 +274,16 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       }
       return;
     }
-    if (widget.active && v.isPlaying) _startCta();
-    // 60 %: one ember sweep around "Watch full story".
-    if (!_swept && widget.active && v.duration > Duration.zero && v.position >= v.duration * 0.6) {
+    if (v.isPlaying) _startCta();
+    _track(c, v);
+    // 60 %: one ember sweep around "Continue story".
+    if (!_swept && v.duration > Duration.zero && v.position >= v.duration * 0.6) {
       _swept = true;
       if (!context.reduceMotion) unawaited(_sweep.forward(from: 0));
     }
     // Healthy = 2 s played and 10 s (or the rest) downloaded ahead, so the
-    // next clip's preload does not starve this one on weak 4G.
+    // next reel's preload does not starve this one on weak 4G.
     if (!_healthy &&
-        widget.active &&
         v.isPlaying &&
         v.position >= const Duration(seconds: 2) &&
         VideoPool.hasBufferedAhead(v, const Duration(seconds: 10))) {
@@ -209,6 +291,48 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       _autoRetries = 0;
       widget.onHealthy?.call();
     }
+  }
+
+  /// Counts the reel as watching Part 1, like the episode player: the view
+  /// at 5 s, the position from then on, completion at the end; then the
+  /// reel loops (an episode player does not loop on its own).
+  void _track(VideoPlayerController c, VideoPlayerValue v) {
+    if (!v.isInitialized || _looping) return;
+    if (v.position > Duration.zero) _lastPos = v.position;
+    if (v.isPlaying && !_viewed && v.position >= const Duration(seconds: 5)) {
+      _viewed = true;
+      Analytics.I.episodeStart(ep);
+      Provider.of<UserSyncService?>(context, listen: false)?.reportView(ep.id);
+    }
+    if (v.isPlaying && _viewed && !_completed) _prefs.saveProgress(ep.id, v.position);
+    if (!_armed) {
+      if (v.duration > Duration.zero && v.position < v.duration - const Duration(seconds: 1)) _armed = true;
+      return;
+    }
+    final atEnd =
+        v.isCompleted ||
+        (v.duration > Duration.zero && !v.isPlaying && v.position >= v.duration - const Duration(milliseconds: 250));
+    if (!atEnd || _userPaused) return;
+    _armed = false;
+    _lastPos = Duration.zero;
+    if (!_completed) {
+      _completed = true;
+      unawaited(_prefs.markCompleted(ep.id));
+      Analytics.I.episodeComplete(ep);
+    }
+    _looping = true;
+    // After "completed" the plugin pauses and seeks to the end itself;
+    // queue behind that, then restart (unless paused or left meanwhile).
+    unawaited(
+      c
+          .pause()
+          .then((_) => c.seekTo(Duration.zero))
+          .then((_) async {
+            if (mounted && widget.active && !_userPaused && identical(_controller, c) && _valid) await c.play();
+          })
+          .catchError((Object _) {})
+          .whenComplete(() => _looping = false),
+    );
   }
 
   void _apply() {
@@ -223,11 +347,17 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     }
     final play = widget.active && !_userPaused;
     PlaybackWakelock.set(this, play);
+    _armGuard(widget.active);
     if (play) {
-      if (!c.value.isPlaying) unawaited(c.play());
-    } else {
-      _pool.holdLoop(_key); // a loop restart under way must not play it again
-      if (c.value.isPlaying) unawaited(c.pause());
+      // Left at its end (an earlier visit, or the episode player): start over.
+      final v = c.value;
+      if (!_looping && v.duration > Duration.zero && v.position >= v.duration - const Duration(milliseconds: 250)) {
+        _armed = false;
+        unawaited(c.seekTo(Duration.zero));
+      }
+      if (!v.isPlaying) unawaited(c.play());
+    } else if (c.value.isPlaying) {
+      unawaited(c.pause());
     }
   }
 
@@ -247,7 +377,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// pops.
   void _onDoubleTap(Size size) {
     KHaptics.light();
-    unawaited(context.read<UserPrefs>().like(widget.short.id));
+    unawaited(_prefs.like(ep.id));
     var at = _doubleTapAt;
     if (at == null) {
       final box = context.findRenderObject();
@@ -257,56 +387,54 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     setState(() => _likePop++);
   }
 
-  Future<void> _toggleLike() => context.read<UserPrefs>().toggleLike(widget.short.id);
+  // Rail: the episode's like, the series' My List, the episode's share
+  // sheet (the same actions as the episode player's rail).
+  Future<void> _toggleLike() => _prefs.toggleLike(ep.id);
 
   Future<void> _toggleSave(S s) async {
-    final added = await context.read<UserPrefs>().toggleMyList(widget.short.seriesId);
+    final added = await _prefs.toggleMyList(ep.seriesId);
     if (!mounted) return;
     AppNav.toast(context, added ? s.addedToMyList : s.removedFromMyList);
   }
 
-  void _share() {
-    final catalog = context.read<Catalog>();
-    final id = catalog.episodeById(widget.short.episodeId)?.id ?? catalog.firstEpisode(widget.short.seriesId)?.id;
-    if (id == null) return;
-    unawaited(AppNav.showShareSheet(context, id));
-  }
+  void _share() => unawaited(AppNav.showShareSheet(context, ep.id));
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final short = widget.short;
     final catalog = context.watch<Catalog>();
-    final series = catalog.seriesById(short.seriesId);
-    final linked = catalog.episodeById(short.episodeId);
+    final series = catalog.seriesById(ep.seriesId);
     final total = series == null ? 0 : catalog.episodeCount(series);
-    final liked = context.select<UserPrefs, bool>((p) => p.isLiked(short.id));
-    final saved = context.select<UserPrefs, bool>((p) => p.inMyList(short.seriesId));
+    final next = AppNav.storyContinuation(catalog, context.watch<AccessController>(), ep.id);
+    final liked = context.select<UserPrefs, bool>((p) => p.isLiked(ep.id));
+    final saved = context.select<UserPrefs, bool>((p) => p.inMyList(ep.seriesId));
     final c = _valid ? _controller : null;
     final top = MediaQuery.paddingOf(context).top;
-    final title = short.titleFor(s.lang);
-    final caption = short.captionFor(s.lang);
-    final likes = s.compactCount(short.likes + (liked ? 1 : 0));
+    final title = ep.titleFor(s.lang);
+    final caption = ep.summaryFor(s.lang);
+    final likes = s.compactCount(ep.likes + (liked ? 1 : 0));
 
     return LayoutBuilder(
       builder: (context, box) {
         final size = box.biggest;
-        // Tablets / unfolded foldables: the whole clip over a soft poster.
+        // Unless cover would crop only a sliver (16:9 phones), the whole
+        // clip shows over a soft poster. Poster and video share the fit, so
+        // nothing moves when the first frame replaces the poster.
         final whole = showWholeVideo(size);
         return Stack(
           fit: StackFit.expand,
           children: [
-            if (whole) VideoBackdrop(source: short.poster),
+            if (whole) VideoBackdrop(source: ep.poster),
             // Poster until the first frame, then the looping video (never a
             // black frame).
             KImage(
-              short.poster,
-              seed: short.seriesId,
+              ep.poster,
+              seed: ep.seriesId,
               placeholderColor: Colors.black,
-              cacheWidth: shortPosterCacheWidth,
+              cacheWidth: storyPosterCacheWidth,
               fit: whole ? BoxFit.contain : BoxFit.cover,
             ),
-            // FLAG_SECURE / capture blur / watermark while this clip is on screen.
+            // FLAG_SECURE / capture blur / watermark while this reel is on screen.
             SecureVideoGuard(
               active: widget.active,
               watermark: c != null && _pool.watermarkOf(_key),
@@ -388,7 +516,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                 children: [
                   VideoRailButton(
                     label: likes,
-                    semanticLabel: likes,
+                    semanticLabel: s.like,
                     onTap: () => unawaited(_toggleLike()),
                     labelWidget: OdometerText(
                       likes,
@@ -428,7 +556,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Pressable(
-                    onTap: series == null ? null : () => unawaited(AppNav.openSeries(context, short.seriesId)),
+                    onTap: series == null ? null : () => unawaited(AppNav.openSeries(context, ep.seriesId)),
                     scale: .98,
                     semanticLabel: series?.titleFor(s.lang),
                     child: ConstrainedBox(
@@ -441,7 +569,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                           if (series != null) ...[
                             _SeriesLine(
                               series: series.titleFor(s.lang),
-                              episode: s.episodeOf(linked?.episodeNumber ?? 1, total),
+                              episode: s.episodeOf(ep.episodeNumber, total),
                             ),
                             const SizedBox(height: 4),
                           ],
@@ -481,8 +609,9 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
               ),
             ),
 
-            // "Watch full story · N episodes" → series + player at ep 1.
-            // Rises in 1.2 s after the clip first starts on this page.
+            // "Continue story · Part 2" → Part 2 in the episode player; only
+            // Part 1 out → the series page. Rises in 1.2 s after the reel
+            // first starts on this page.
             if (series != null)
               Positioned(
                 left: KSpace.gutter,
@@ -495,10 +624,12 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                     radius: 26,
                     color: KAccent.emberOnVideo,
                     child: KButton(
-                      label: KContentWidth.tight(context) ? s.watchStory : s.watchFullStory(total),
+                      label: next == null || KContentWidth.tight(context)
+                          ? s.continueStory
+                          : s.continueStoryPart(next.episodeNumber),
                       icon: Icons.play_arrow_rounded,
                       variant: KButtonVariant.video,
-                      onTap: () => unawaited(AppNav.openShortsFullStory(context, short.seriesId)),
+                      onTap: () => unawaited(AppNav.continueStory(context, ep.id)),
                     ),
                   ),
                 ),
@@ -513,9 +644,9 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   }
 }
 
-/// Decode width of a Shorts poster (the page and the next-clip precache
-/// share it).
-const shortPosterCacheWidth = 720;
+/// Decode width of a Stories reel poster (the page and the next-reel
+/// precache share it).
+const storyPosterCacheWidth = 720;
 
 /// Poster → first frame fade (180 ms), a FadeTransition (no layer once
 /// opaque). Instant when the clip was ready before the page appeared.
@@ -579,8 +710,9 @@ class _CtaIn extends StatelessWidget {
   }
 }
 
-/// Fills the page with the video, cropped like `object-fit: cover`; on
-/// tablets ([whole]) the whole clip shows (contain).
+/// Shows the whole clip (contain) when [whole] ([showWholeVideo]);
+/// otherwise fills the page like `object-fit: cover` (16:9 phones, where
+/// that crops only a sliver).
 class _VideoCover extends StatelessWidget {
   const _VideoCover({required this.controller, this.whole = false});
   final VideoPlayerController controller;

@@ -38,13 +38,46 @@ const railGap = 16.0;
 /// Shadow under rail labels so they read over bright art.
 const railLabelShadows = [Shadow(color: Color(0x99000000), blurRadius: 3, offset: Offset(0, 1))];
 
-/// Phones fill the screen with the vertical video (cropped a little); on
-/// tablets and unfolded foldables (box wider than ~0.65) cropping would cut
-/// faces and captions, so the whole video shows over [VideoBackdrop].
-bool showWholeVideo(Size box) => box.height > 0 && box.width / box.height > 0.65;
+/// Width / height of the stories (video and poster art): 9:16, 1080 × 1920.
+const storyAspectRatio = 9 / 16;
 
-/// Soft, darkened poster behind a letterboxed video (tablets): a 32 px
-/// decode scaled up ([PosterBlur]), never a live blur.
+/// The most of the video's width or height [BoxFit.cover] may cut before
+/// the whole video shows instead (7 %). The art runs to its edges (thin
+/// border, caption box near the top, handle top right).
+const wholeVideoCropTolerance = 0.07;
+
+/// Share of the video's width (tall box) or height (wide box) that
+/// [BoxFit.cover] cuts off in [box]: 0 when it fits exactly, 0.2 for a 9:16
+/// video on a 20:9 phone.
+double coverCropFraction(Size box, {double aspectRatio = storyAspectRatio}) {
+  if (box.isEmpty || aspectRatio <= 0) return 0;
+  final b = box.width / box.height;
+  return b < aspectRatio ? 1 - b / aspectRatio : 1 - aspectRatio / b;
+}
+
+/// The whole video ([BoxFit.contain], centred over [VideoBackdrop]) unless
+/// cover would crop no more than [wholeVideoCropTolerance]: a 16:9 phone
+/// fills its screen, 18:9 to 21:9 phones, tablets and foldables show the
+/// whole frame. Poster, video and Hero flight must all use this one answer
+/// so nothing jumps when the poster gives way to the first frame.
+bool showWholeVideo(Size box, {double aspectRatio = storyAspectRatio}) =>
+    coverCropFraction(box, aspectRatio: aspectRatio) > wholeVideoCropTolerance;
+
+/// Where the whole story sits in [box] when [showWholeVideo]: centred,
+/// [BoxFit.contain].
+Rect wholeVideoRect(Size box, {double aspectRatio = storyAspectRatio}) {
+  final fitted = applyBoxFit(BoxFit.contain, Size(aspectRatio, 1), box).destination;
+  return Alignment.center.inscribe(fitted, Offset.zero & box);
+}
+
+/// Decode width of [VideoBackdrop] and NextUp's soft background: the 32 px
+/// [PosterBlur] decode. Precache with this width so the keys match what is
+/// drawn (the bars never flash black on a whole-video phone).
+const videoBackdropCacheWidth = 32;
+
+/// Soft, darkened poster behind a video shown whole ([showWholeVideo]): a
+/// [videoBackdropCacheWidth] px decode scaled up ([PosterBlur]), never a
+/// live blur.
 class VideoBackdrop extends StatelessWidget {
   const VideoBackdrop({super.key, required this.source});
 

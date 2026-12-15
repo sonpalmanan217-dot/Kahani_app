@@ -65,7 +65,8 @@ class S {
 
   // ---------------------------------------------------------------- tabs
   String get tabHome => _t('Home', 'होम');
-  String get tabShorts => _t('Shorts', 'शॉर्ट्स');
+  /// The reels tab: every story's Part 1 (the reel posted on Instagram).
+  String get tabStories => _t('Stories', 'कहानियाँ');
   String get tabMyList => _t('My List', 'मेरी सूची');
   String get tabProfile => _t('Profile', 'प्रोफ़ाइल');
 
@@ -345,7 +346,6 @@ class S {
   // ---------------------------------------------------------------- 09 ad break
   String get shortBreakCompact => _t('Short break', 'छोटा सा ब्रेक');
   String get watchAdFree => _t('Watch ad-free', 'बिना विज्ञापन देखें');
-  String get watchStory => _t('Watch full story', 'पूरी कथा देखें');
   String get shortBreak => _t('Short break · story continues soon', 'छोटा सा ब्रेक · कहानी जल्द जारी रहेगी');
 
   /// "Skip in 5"
@@ -472,18 +472,21 @@ class S {
   String get demoPremiumNote => _t('Demo mode: no real payment.', 'डेमो मोड: कोई असली भुगतान नहीं।');
   String get youArePremium => _t("You're a Premium member", 'आप प्रीमियम सदस्य हैं');
 
-  // ---------------------------------------------------------------- 12 shorts
-  String get noShortsYet => _t('No Shorts yet. Check back soon.', 'अभी कोई शॉर्ट्स नहीं। जल्द ही फिर देखें।');
+  // ---------------------------------------------------------------- 12 stories (reels tab)
+  String get noStoriesYet => _t('No stories yet. Check back soon.', 'अभी कोई कहानी नहीं। जल्द ही फिर देखें।');
   String get swipeForMoreStories => _t('Swipe up for more stories', 'और कहानियों के लिए ऊपर स्वाइप करें');
-  String get shortsTitle => _t('Shorts', 'शॉर्ट्स');
+  String get storiesTitle => _t('Stories', 'कहानियाँ');
   String get search => _t('Search', 'खोजें');
 
   /// "Ramayan · Episode 1 of 32"
   String seriesEpisodeOf(String series, int n, int total) =>
       _t('$series · Episode $n of $total', '$series · एपिसोड $n / $total');
 
-  /// "Watch full story · 32 episodes"
-  String watchFullStory(int n) => _t('Watch full story · $n episodes', 'पूरी कथा देखें · $n एपिसोड');
+  /// Stories tab CTA: the next part of the reel's story (or its page).
+  String get continueStory => _t('Continue story', 'आगे की कहानी');
+
+  /// "Continue story · Part 2" (wide phones, when the next part is out).
+  String continueStoryPart(int n) => _t('Continue story · Part $n', 'आगे की कहानी · भाग $n');
 
   // ---------------------------------------------------------------- 13 search
   String get recentSearches => _t('Recent searches', 'हाल की खोजें');
@@ -630,8 +633,8 @@ class S {
   String get reportAdNote => _t('Tell us about an inappropriate ad', 'किसी अनुचित विज्ञापन के बारे में बताएँ');
   String get reportAdSubject => _t('Report an ad', 'विज्ञापन की शिकायत');
   String get reportAdBody => _t(
-    'Where did you see the ad (Home, Shorts, between parts, before a part)?\nAbout what time?\nWhat was it (advertiser or product)? A screenshot helps.\n',
-    'विज्ञापन कहाँ दिखा (Home, Shorts, भागों के बीच, भाग से पहले)?\nलगभग किस समय?\nविज्ञापन किसका था? स्क्रीनशॉट से मदद मिलती है।\n',
+    'Where did you see the ad (Home, Stories, between parts, before a part)?\nAbout what time?\nWhat was it (advertiser or product)? A screenshot helps.\n',
+    'विज्ञापन कहाँ दिखा (Home, Stories, भागों के बीच, भाग से पहले)?\nलगभग किस समय?\nविज्ञापन किसका था? स्क्रीनशॉट से मदद मिलती है।\n',
   );
 
   // Complaints (IT Rules 2021: Grievance Officer, also on /support and the Terms).

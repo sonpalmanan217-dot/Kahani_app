@@ -86,7 +86,7 @@ class _PosterVideoStackState extends State<PosterVideoStack> with SingleTickerPr
 
 /// The ONLY "blur" allowed in UI: the poster decoded 32 px wide and scaled
 /// up (soft by nature, no blur filter), under a [tint]. NextUp background,
-/// tablet video backdrops.
+/// the backdrop behind a video shown whole (VideoBackdrop).
 class PosterBlur extends StatelessWidget {
   const PosterBlur({super.key, required this.source, this.tint = KScrim.nextUpTint});
 

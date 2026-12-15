@@ -30,7 +30,8 @@ List<Episode> storyFrames(Catalog catalog, Episode pick, Iterable<Series> ordere
 String _poster(Catalog catalog, Episode e) => e.poster.isEmpty ? catalog.seriesOf(e)?.poster ?? '' : e.poster;
 
 /// Scrub the contact sheet or swipe across the projected picture. Time
-/// never advances the reel: the story can't move out from under a tap.
+/// never advances the reel: the story can't move out from under a tap (the
+/// picture only breathes in place, [AmbientDrift]).
 class StoryReel extends StatefulWidget {
   const StoryReel({super.key, required this.frames, required this.badge, required this.heroTags})
     : assert(frames.length > 0 && frames.length <= 5),
@@ -94,15 +95,20 @@ class _StoryReelState extends State<StoryReel> {
     // Keep the projection still. The play target, billing and perforations
     // stay put while only the picture changes. Rapid scrubbing never queues
     // more than one outgoing picture, even on a five-frame pass.
-    final picture = !motion
-        ? still
-        : AnimatedSwitcher(
-            duration: KMotion.micro,
-            switchInCurve: Curves.easeOut,
-            transitionBuilder: _fadeIn,
-            layoutBuilder: _dissolve,
-            child: still,
-          );
+    // The picture alone drifts, slowly and forever (a frame change does not
+    // restart it); the caption, play target and Save button sit beside it
+    // and never move.
+    final picture = AmbientDrift(
+      child: !motion
+          ? still
+          : AnimatedSwitcher(
+              duration: KMotion.micro,
+              switchInCurve: Curves.easeOut,
+              transitionBuilder: _fadeIn,
+              layoutBuilder: _dissolve,
+              child: still,
+            ),
+    );
     final tag = widget.heroTags[_index];
     void play() => AppNav.openPlayer(context, ep.id);
 

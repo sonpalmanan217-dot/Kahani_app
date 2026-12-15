@@ -9,7 +9,8 @@ and inserts a `media_jobs` row (status 'queued'). This worker:
   1. claims the oldest queued job atomically with the claim_media_job() RPC
      (sets status 'processing', started_at, attempts, worker)
   2. downloads incoming/<...> from R2
-  3. package_hls.package(): 2-rendition AES-128 HLS + poster + share clip
+  3. package_hls.package(): AES-128 HLS (720p first, 1080p from a ≥1080x1920 source,
+     480p/360p/240p) + poster + share clip
   4. uploads to R2 (segments + key first, playlists last)
   5. updates the episode/short row: media_path, media_ver, duration_sec,
      poster_url / clip_url (only if empty, admin uploads win)

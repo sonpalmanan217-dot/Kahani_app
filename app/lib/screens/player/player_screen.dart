@@ -139,6 +139,10 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
       _pool.prefetchEpisode(next);
       final poster = KImage.provider(next.poster, cacheWidth: _posterCacheWidth);
       if (poster != null) unawaited(precacheImage(poster, context, onError: (_, _) {}));
+      // Its soft backdrop too: on whole-video phones the bars around the
+      // next part would flash black for a frame while it decodes.
+      final soft = KImage.provider(next.poster, cacheWidth: videoBackdropCacheWidth);
+      if (soft != null) unawaited(precacheImage(soft, context, onError: (_, _) {}));
     }
   }
 
@@ -642,15 +646,16 @@ class _EpisodePageState extends State<_EpisodePage> {
   }
 
   /// Loads the next part only once this one plays smoothly, so both never
-  /// split a slow connection: after ~5 s of playback with 20 s downloaded
-  /// ahead, or in the last 25 s (low-RAM phones: only the last 25 s).
+  /// split a slow connection: after 2 s of playback with 20 s downloaded
+  /// ahead (a fast link: an early swipe then starts at once, like Shorts),
+  /// or in the last 25 s (low-RAM phones: only the last 25 s).
   void _maybePreloadNext(VideoPlayerValue v) {
     if (_preloadAsked || !widget.current || widget.next == null) return;
     final remaining = v.duration - v.position;
     final nearEnd = v.duration > Duration.zero && remaining <= const Duration(seconds: 25);
     final warm =
         !_pool.lowMemory &&
-        v.position >= const Duration(seconds: 5) &&
+        v.position >= const Duration(seconds: 2) &&
         VideoPool.hasBufferedAhead(v, const Duration(seconds: 20));
     if (!nearEnd && !warm) return;
     _preloadAsked = true;
@@ -766,17 +771,26 @@ class _EpisodePageState extends State<_EpisodePage> {
         !QaScreens.posterOnly && widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
     final paused = _userPaused && !_ended && !widget.locked && !_error;
 
-    // Tablets / unfolded foldables: the whole video over a soft poster.
+    // Unless cover would crop only a sliver (16:9 phones), the whole video
+    // shows over a soft poster: the art runs to its edges.
     final whole = showWholeVideo(media.size);
     Widget poster = KImage(
       ep.poster,
       seed: ep.id,
       placeholderColor: Colors.black,
       cacheWidth: _posterCacheWidth,
-      fit: whole ? BoxFit.contain : BoxFit.cover,
+      fit: BoxFit.cover,
     );
     // The flight shows the list thumbnail (already decoded), not a black box.
     if (widget.heroTag != null) poster = Hero(tag: widget.heroTag!, flightShuttleBuilder: _thumbShuttle, child: poster);
+    // Whole: the poster (and so the Hero's landing rect) is exactly the
+    // video's contained 9:16 rect, so the flight and the first frame land
+    // where the poster is.
+    if (whole) {
+      poster = Center(
+        child: AspectRatio(aspectRatio: storyAspectRatio, child: poster),
+      );
+    }
 
     Widget video = const SizedBox.expand();
     if (ready) {
@@ -1062,9 +1076,9 @@ class _VideoFadeState extends State<_VideoFade> with SingleTickerProviderStateMi
   Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
 }
 
-/// Fills the screen with a vertical video on phones; on tablets ([whole])
-/// it shows whole over the soft poster. Wide (16:9) videos are letterboxed
-/// instead of cropped.
+/// Shows the whole video over the soft poster ([whole], see
+/// [showWholeVideo]); otherwise fills the screen (16:9 phones, where cover
+/// crops only a sliver). Wide (16:9) videos are letterboxed, never cropped.
 class _FittedVideo extends StatelessWidget {
   const _FittedVideo({required this.controller, this.whole = false});
   final VideoPlayerController controller;

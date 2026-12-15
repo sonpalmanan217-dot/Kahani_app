@@ -31,7 +31,7 @@ class QaScreens {
     return q == null || q.isEmpty ? null : q;
   }
 
-  /// Player / Shorts show the poster instead of loading the demo video (the
+  /// Player / Stories show the poster instead of loading the demo video (the
   /// sample clips are landscape and would not look like the 9:16 designs);
   /// `?video=1` loads the real video.
   static bool get posterOnly => enabled && Uri.base.queryParameters['video'] != '1';
@@ -124,7 +124,7 @@ class _QaLauncherState extends State<_QaLauncher> {
         unawaited(nav.pushReplacementNamed(Routes.interests));
       case 'login':
         unawaited(nav.pushReplacementNamed(Routes.login, arguments: const LoginArgs(onboarding: true)));
-      case 'shorts':
+      case 'stories' || 'shorts': // the Stories tab (old name kept for saved QA links)
         shellTab(AppTab.shorts);
       case 'mylist':
         shellTab(AppTab.myList);

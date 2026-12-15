@@ -103,6 +103,26 @@ class Series {
   String descriptionFor(String lang) => _pickLang(lang, description, descriptionEn);
   bool get hasTrailer => trailerUrl.isNotEmpty;
 
+  /// The same series with another [poster] (the catalog fills an empty one
+  /// from the series' first part).
+  Series copyWith({String? poster}) => Series(
+    id: id,
+    genre: genre,
+    title: title,
+    titleEn: titleEn,
+    description: description,
+    descriptionEn: descriptionEn,
+    poster: poster ?? this.poster,
+    trailerUrl: trailerUrl,
+    totalEpisodes: totalEpisodes,
+    appOnly: appOnly,
+    exclusive: exclusive,
+    newEpDaily: newEpDaily,
+    views: views,
+    tags: tags,
+    sortOrder: sortOrder,
+  );
+
   factory Series.fromJson(Map<String, dynamic> j) => Series(
     id: _s(j['id']),
     genre: _s(j['genre']),
@@ -296,8 +316,11 @@ class Episode {
     'instagram_part2': instagramPart2,
   };
 
-  Episode copyWith({DateTime? publishAt}) =>
-      Episode.fromJson({...toJson(), 'publish_at': (publishAt ?? this.publishAt).toIso8601String()});
+  Episode copyWith({DateTime? publishAt, String? poster}) => Episode.fromJson({
+    ...toJson(),
+    'publish_at': (publishAt ?? this.publishAt).toIso8601String(),
+    'poster_url': poster ?? this.poster,
+  });
 }
 
 /// One clip in the Shorts feed. Tapping "Watch full story" opens [seriesId] at episode 1.
@@ -332,6 +355,21 @@ class Short {
 
   String titleFor(String lang) => _pickLang(lang, title, titleEn);
   String captionFor(String lang) => _pickLang(lang, caption, captionEn);
+
+  /// The same clip with another [poster] (the catalog fills an empty one).
+  Short copyWith({String? poster}) => Short(
+    id: id,
+    seriesId: seriesId,
+    episodeId: episodeId,
+    title: title,
+    titleEn: titleEn,
+    caption: caption,
+    captionEn: captionEn,
+    videoUrl: videoUrl,
+    poster: poster ?? this.poster,
+    likes: likes,
+    durationSec: durationSec,
+  );
 
   factory Short.fromJson(Map<String, dynamic> j) => Short(
     id: _s(j['id']),

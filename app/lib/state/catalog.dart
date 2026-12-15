@@ -215,15 +215,40 @@ class Catalog extends ChangeNotifier {
       // No empty shelves or Shorts pointing to an unplayable series.
       eligibleSeries.retainAll(visible.map((e) => e.seriesId));
     }
-    final allSeries = data.series.where((s) => eligibleSeries.contains(s.id));
+    // No blank cards: a series without its own poster shows the poster of
+    // its first visible part (lowest part number that has one), and a part
+    // or clip without one shows its series' poster. The data (and the
+    // offline cache) keep the publisher's values.
+    final firstPoster = <String, (int, String)>{};
+    for (final e in visible) {
+      if (e.poster.isEmpty) continue;
+      final best = firstPoster[e.seriesId];
+      if (best == null || e.episodeNumber < best.$1) firstPoster[e.seriesId] = (e.episodeNumber, e.poster);
+    }
+    final allSeries = [
+      for (final s in data.series)
+        if (eligibleSeries.contains(s.id))
+          s.poster.isEmpty && firstPoster.containsKey(s.id) ? s.copyWith(poster: firstPoster[s.id]!.$2) : s,
+    ];
+    final seriesPoster = {for (final s in allSeries) s.id: s.poster};
+    for (var i = 0; i < visible.length; i++) {
+      final e = visible[i];
+      final poster = seriesPoster[e.seriesId] ?? '';
+      if (e.poster.isEmpty && poster.isNotEmpty) visible[i] = e.copyWith(poster: poster);
+    }
+    final partPoster = {for (final e in visible) e.id: e.poster};
+    String clipPoster(Short clip) {
+      final part = partPoster[clip.episodeId] ?? '';
+      return part.isNotEmpty ? part : seriesPoster[clip.seriesId] ?? '';
+    }
+
     final publicParts = {for (final e in visible) e.id: e.seriesId};
-    _shorts = List.unmodifiable(
-      data.shorts.where(
-        (clip) =>
-            eligibleSeries.contains(clip.seriesId) &&
-            (!freeOnly || clip.episodeId.isEmpty || publicParts[clip.episodeId] == clip.seriesId),
-      ),
-    );
+    _shorts = List.unmodifiable([
+      for (final clip in data.shorts)
+        if (eligibleSeries.contains(clip.seriesId) &&
+            (!freeOnly || clip.episodeId.isEmpty || publicParts[clip.episodeId] == clip.seriesId))
+          clip.poster.isEmpty ? clip.copyWith(poster: clipPoster(clip)) : clip,
+    ]);
     _series = List.unmodifiable(List.of(allSeries)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _seriesById = {for (final s in allSeries) s.id: s};
     _episodeById = {for (final e in visible) e.id: e};

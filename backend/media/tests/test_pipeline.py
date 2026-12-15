@@ -24,14 +24,15 @@ sys.path.insert(0, HERE)
 import package_hls  # noqa: E402
 import package_incoming  # noqa: E402
 import r2  # noqa: E402
+import repackage  # noqa: E402
 from supabase_rest import Supabase  # noqa: E402
 from test_r2 import FAKE_AK, FAKE_SK, FakeS3  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
-def make_sample(path: str, seconds: int = 6, audio: bool = True) -> None:
-    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=360x640:rate=25:duration={seconds}"]
+def make_sample(path: str, seconds: int = 6, audio: bool = True, size: str = "360x640") -> None:
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=25:duration={seconds}"]
     if audio:
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=330:sample_rate=48000:duration={seconds}"]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
@@ -144,7 +145,7 @@ def stream_infs(master: str) -> list:
 class EncodeSettings(unittest.TestCase):
     """The ffmpeg command itself (no ffmpeg needed)."""
 
-    def capture(self, kind="episode", has_audio=True):
+    def capture(self, kind="episode", has_audio=True, size=(1080, 1920)):
         cmds = []
 
         def fake_run(cmd, timeout=3600):
@@ -156,7 +157,8 @@ class EncodeSettings(unittest.TestCase):
             open(src, "wb").close()
             orig = (package_hls.run, package_hls.probe, package_hls.need_tools)
             package_hls.run = fake_run
-            package_hls.probe = lambda _p: {"duration": 60.0, "has_audio": has_audio, "width": 1080, "height": 1920}
+            package_hls.probe = lambda _p: {"duration": 60.0, "has_audio": has_audio,
+                                            "width": size[0], "height": size[1]}
             package_hls.need_tools = lambda: None
             try:
                 with self.assertRaises(package_hls.PackageError):
@@ -174,15 +176,64 @@ class EncodeSettings(unittest.TestCase):
             self.assertEqual(cmd[cmd.index(f"-bufsize:v:{i}") + 1], f"{buf}k")
             self.assertEqual(cmd[cmd.index(f"-b:a:{i}") + 1], f"{akbps}k")
         vsm = cmd[cmd.index("-var_stream_map") + 1]
-        self.assertTrue(vsm.startswith("v:0,a:0,name:480p "), vsm)
+        self.assertEqual(vsm, "v:0,a:0,name:720p v:1,a:1,name:1080p v:2,a:2,name:480p "
+                              "v:3,a:3,name:360p v:4,a:4,name:240p")
         self.assertEqual(cmd[cmd.index("-hls_time") + 1], "2")
         self.assertNotIn("-b:a:0", self.capture(has_audio=False))
+        self.assertIn("scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos",
+                      cmd[cmd.index("-filter_complex") + 1])
 
-    def test_low_rungs_for_weak_networks(self):
-        peak = {n: mx + a for n, _w, _h, _c, mx, _b, a in package_hls.RENDITIONS}
+    def test_no_1080p_for_a_720p_source(self):
+        cmd = self.capture(size=(720, 1280))
+        vsm = cmd[cmd.index("-var_stream_map") + 1]
+        self.assertEqual(vsm, "v:0,a:0,name:720p v:1,a:1,name:480p v:2,a:2,name:360p v:3,a:3,name:240p")
+        self.assertNotIn("-crf:v:4", cmd)
+        self.assertNotIn("1080:1920", cmd[cmd.index("-filter_complex") + 1])
+
+    def test_ladder_never_upscales_to_1080p(self):
+        names = lambda w, h: [r[0] for r in package_hls.ladder_for(w, h)]  # noqa: E731
+        base = ["720p", "480p", "360p", "240p"]
+        self.assertEqual(names(1080, 1920), ["720p", "1080p", "480p", "360p", "240p"])
+        self.assertEqual(names(2160, 3840), ["720p", "1080p", "480p", "360p", "240p"])
+        self.assertEqual(names(720, 1280), base)
+        self.assertEqual(names(1072, 1906), base)        # just under: would upscale slightly
+        self.assertEqual(names(1080, 1350), names(1080, 1920))  # 4:5, full width: not upscaled
+        self.assertEqual(names(1920, 1080), names(1080, 1920))  # landscape: shrunk to fit, not upscaled
+        self.assertEqual(names(0, 0), base)               # unknown size: no optional rung
+        self.assertEqual(names(360, 640), base)           # base rungs are always made
+
+    def test_probe_uses_displayed_size_of_rotated_video(self):
+        def fake(rotation):
+            def run(cmd, timeout=3600):
+                v = {"codec_type": "video", "width": 1920, "height": 1080}
+                if rotation is not None:
+                    v["side_data_list"] = [{"side_data_type": "Display Matrix", "rotation": rotation}]
+                return json.dumps({"streams": [v], "format": {"duration": "3.0"}})
+            return run
+        for rotation, size in ((-90, (1080, 1920)), (90, (1080, 1920)), (180, (1920, 1080)), (None, (1920, 1080))):
+            with mock.patch.object(package_hls, "run", fake(rotation)):
+                info = package_hls.probe("x.mp4")
+            self.assertEqual((info["width"], info["height"]), size, rotation)
+
+    def test_ladder_quality_and_order(self):
+        r = {n: (w, h, crf, mx, b, a) for n, w, h, crf, mx, b, a in package_hls.RENDITIONS}
+        peak = {n: v[3] + v[5] for n, v in r.items()}
         self.assertLessEqual(peak["240p"], 400)
         self.assertLessEqual(peak["360p"], 700)
-        self.assertEqual(package_hls.RENDITIONS[0][0], "480p")
+        self.assertEqual(r["1080p"][:2], (1080, 1920))
+        for n, (_w, _h, _crf, mx, b, a) in r.items():
+            if n == "720p":
+                self.assertEqual(b, mx, n)          # start rung: 1x buffer caps the first fetch
+            else:
+                self.assertEqual(b, 2 * mx, n)      # bufsize = 2x maxrate
+        self.assertEqual(r["720p"][3], 2000)
+        for n in ("1080p", "720p"):
+            self.assertEqual(r[n][5], 128, n)       # AAC 128k on the HD rungs
+        self.assertLess(r["1080p"][2], r["720p"][2])
+        self.assertLessEqual(r["720p"][2], r["480p"][2])
+        # iPhones start on the first entry: 720p (not the soft 480p, not the heavy 1080p)
+        self.assertEqual([x[0] for x in package_hls.RENDITIONS], ["720p", "1080p", "480p", "360p", "240p"])
+        self.assertEqual(package_hls.OPTIONAL_RUNGS, {"1080p"})
 
     def test_keyframe_plan(self):
         self.assertEqual(package_hls.keyframe_expr("short"), "expr:gte(t,n_forced*2)")
@@ -202,7 +253,7 @@ class PackageHls(unittest.TestCase):
             self.assertEqual(pkg.media_path, "v/ep-test/v1/master.m3u8")
             self.assertEqual(pkg.key_path, "k/ep-test/v1/key.bin")
             self.assertEqual(pkg.duration_sec, 9)
-            self.assertEqual(pkg.renditions, ["480p", "720p", "360p", "240p"])
+            self.assertEqual(pkg.renditions, ["720p", "480p", "360p", "240p"])  # 360x640 source: no 1080p
             for name in pkg.renditions:
                 with open(os.path.join(pkg.local_dir, name, "index.m3u8")) as f:
                     pl = f.read()
@@ -214,11 +265,11 @@ class PackageHls(unittest.TestCase):
             with open(os.path.join(pkg.local_dir, "master.m3u8")) as f:
                 master = f.read()
             variants = stream_infs(master)
-            # iPhones start on the first entry: a modest rung, not 720p
+            # iPhones start on the first entry: 720p
             self.assertEqual([v[0] for v in variants],
-                             ["480p/index.m3u8", "720p/index.m3u8", "360p/index.m3u8", "240p/index.m3u8"])
-            self.assertEqual([v[1] for v in variants], ["480x854", "720x1280", "360x640", "240x426"])
-            bw = {v[0][:4]: v[2] for v in variants}
+                             ["720p/index.m3u8", "480p/index.m3u8", "360p/index.m3u8", "240p/index.m3u8"])
+            self.assertEqual([v[1] for v in variants], ["720x1280", "480x854", "360x640", "240x426"])
+            bw = {v[0].split("/")[0]: v[2] for v in variants}
             self.assertTrue(bw["240p"] < bw["360p"] < bw["480p"] < bw["720p"], bw)
             self.assertLess(bw["240p"], 450_000)
             self.assertLess(bw["360p"], 800_000)
@@ -230,6 +281,37 @@ class PackageHls(unittest.TestCase):
             self.assertTrue(rep["encrypted_segments_unreadable_without_key"])
             self.assertTrue(pkg.poster_key.startswith("p/episode/ep-test/"))
             self.assertTrue(pkg.clip_key.startswith("p/clip/ep-test/"))
+
+    def test_1080p_source_gets_a_1080p_rung(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            make_sample(src, 2, size="1080x1920")
+            pkg = package_hls.package(src, "ep-hd", "episode", ver="v1", out_dir=os.path.join(d, "o"),
+                                      make_clip=False, make_poster=False)
+            self.assertEqual(pkg.renditions, ["720p", "1080p", "480p", "360p", "240p"])
+            with open(os.path.join(pkg.local_dir, "master.m3u8")) as f:
+                variants = stream_infs(f.read())
+            self.assertEqual([v[1] for v in variants], ["720x1280", "1080x1920", "480x854", "360x640", "240x426"])
+            bw = {v[0].split("/")[0]: v[2] for v in variants}
+            self.assertTrue(bw["480p"] < bw["720p"] < bw["1080p"], bw)
+            with open(os.path.join(pkg.local_dir, "1080p", "index.m3u8")) as f:
+                pl = f.read()
+            self.assertIn('#EXT-X-KEY:METHOD=AES-128,URI="/k/ep-hd/v1/key.bin"', pl)
+            self.assertEqual(extinf(pl), [2], "fast start kept")
+            rep = package_hls.verify(pkg)
+            self.assertEqual((rep["renditions"]["1080p"]["width"], rep["renditions"]["1080p"]["height"]),
+                             (1080, 1920))
+
+    def test_720p_source_gets_no_1080p_rung(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            make_sample(src, 2, audio=False, size="720x1280")
+            pkg = package_hls.package(src, "ep-sd", "episode", out_dir=os.path.join(d, "o"),
+                                      make_clip=False, make_poster=False)
+            self.assertEqual(pkg.renditions, ["720p", "480p", "360p", "240p"])
+            self.assertFalse(os.path.exists(os.path.join(pkg.local_dir, "1080p")))
+            with open(os.path.join(pkg.local_dir, "master.m3u8")) as f:
+                self.assertNotIn("1080", f.read())
 
     def test_short_without_audio(self):
         with tempfile.TemporaryDirectory() as d:
@@ -335,8 +417,9 @@ class SupabaseKeys(unittest.TestCase):
         self.assertIn("SUPABASE_SECRET_KEY", str(e.exception))
 
 
-@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
-class IncomingWorker(unittest.TestCase):
+class FakeBackends:
+    """Fake R2 (S3) + fake Supabase on localhost, reset for every test."""
+
     @classmethod
     def setUpClass(cls):
         cls.s3 = Server(("127.0.0.1", 0), FakeS3)
@@ -362,6 +445,10 @@ class IncomingWorker(unittest.TestCase):
     def tearDown(self):
         # New sb_secret_ keys never travel as a Bearer (Supabase rejects them there).
         self.assertEqual(FakeSupabase.authorization_headers, [])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class IncomingWorker(FakeBackends, unittest.TestCase):
 
     def test_job_success(self):
         with tempfile.TemporaryDirectory() as d:
@@ -483,6 +570,82 @@ class IncomingWorker(unittest.TestCase):
         res = package_incoming.process_once(self.supa, self.r2, "https://media.example.com")
         self.assertEqual(res["status"], "failed")
         self.assertIn("incoming/", res["error"])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class Repackage(FakeBackends, unittest.TestCase):
+    """repackage.py: a live row gets a new version from its original file."""
+
+    LIVE = {"id": "ep-live", "status": "published", "access": "free", "app_code": "K101",
+            "media_path": "v/ep-live/old1/master.m3u8", "media_ver": "old1", "duration_sec": 3,
+            "poster_url": "https://media.example.com/p/episode/ep-live/keep.webp",
+            "clip_url": "https://media.example.com/p/clip/ep-live/keep.mp4"}
+
+    def run_repackage(self, seconds=3, row=None, **kw):
+        FakeSupabase.tables["episodes"] = [dict(row or self.LIVE)]
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "original.mp4")
+            make_sample(src, seconds)
+            return repackage.repackage(src, "ep-live", self.supa, self.r2, "episode",
+                                       "https://media.example.com", **kw)
+
+    def test_live_row_switches_to_new_version_and_keeps_the_rest(self):
+        res = self.run_repackage()
+        row = FakeSupabase.tables["episodes"][0]
+        ver = res["media_ver"]
+        self.assertNotEqual(ver, "old1")
+        self.assertEqual(row["media_path"], f"v/ep-live/{ver}/master.m3u8")
+        self.assertEqual(row["media_ver"], ver)
+        self.assertEqual(res["old_media_path"], "v/ep-live/old1/master.m3u8")
+        for k in ("status", "access", "poster_url", "clip_url", "duration_sec"):
+            self.assertEqual(row[k], self.LIVE[k], k)
+        self.assertEqual(res["renditions"], ["720p", "480p", "360p", "240p"])
+        keys = set(FakeS3.store)
+        self.assertIn(f"v/ep-live/{ver}/master.m3u8", keys)
+        self.assertIn(f"v/ep-live/{ver}/720p/seg_00001.ts", keys)
+        self.assertIn(f"k/ep-live/{ver}/key.bin", keys)
+        self.assertFalse(any(k.startswith("p/") for k in keys), "poster/clip kept, nothing new uploaded")
+        patches = [c for c in FakeSupabase.calls if c[0] == "PATCH"]
+        self.assertEqual(len(patches), 1)
+        self.assertIn("media_ver=eq.old1", patches[0][1])  # guarded on the version read first
+
+    def test_new_poster_and_clip_on_request(self):
+        res = self.run_repackage(new_poster=True, new_clip=True)
+        row = FakeSupabase.tables["episodes"][0]
+        self.assertTrue(row["poster_url"].startswith("https://media.example.com/p/episode/ep-live/"))
+        self.assertNotEqual(row["poster_url"], self.LIVE["poster_url"])
+        self.assertTrue(row["clip_url"].startswith("https://media.example.com/p/clip/ep-live/"))
+        self.assertEqual(res["clip_url"], row["clip_url"])
+
+    def test_wrong_file_is_refused_before_encoding(self):
+        with mock.patch.object(package_hls, "package") as pkg:
+            with self.assertRaisesRegex(ValueError, "right file"):
+                self.run_repackage(seconds=8, packager=pkg)
+            pkg.assert_not_called()
+        self.assertEqual(FakeSupabase.tables["episodes"][0]["media_ver"], "old1")
+        self.assertEqual(FakeS3.store, {})
+
+    def test_row_without_video_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no packaged video"):
+            self.run_repackage(row={"id": "ep-live", "media_path": None, "duration_sec": 3})
+        with self.assertRaisesRegex(ValueError, "not found"):
+            repackage.repackage("x.mp4", "nope", self.supa, self.r2)
+
+    def test_video_replaced_meanwhile_is_not_overwritten(self):
+        def admin_upload_during_encode(*args, **kwargs):
+            pkg = package_hls.package(*args, **kwargs)
+            FakeSupabase.tables["episodes"][0].update(media_ver="admin2", media_path="v/ep-live/admin2/master.m3u8")
+            return pkg
+
+        with self.assertRaisesRegex(ValueError, "changed while encoding"):
+            self.run_repackage(packager=admin_upload_during_encode)
+        self.assertEqual(FakeSupabase.tables["episodes"][0]["media_ver"], "admin2")
+
+    def test_same_length(self):
+        self.assertTrue(repackage.same_length(121.4, 120))
+        self.assertTrue(repackage.same_length(1.0, 0))      # unknown duration: no check
+        self.assertFalse(repackage.same_length(95.0, 120))
+        self.assertTrue(repackage.same_length(605.0, 600))  # 5 % of a long one
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")

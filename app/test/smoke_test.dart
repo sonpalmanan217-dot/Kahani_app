@@ -39,7 +39,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     // English only, even if an older install saved Hindi.
     expect(find.text(S.en.tabHome), findsOneWidget);
-    expect(find.text(S.en.tabShorts), findsOneWidget);
+    expect(find.text(S.en.tabStories), findsOneWidget);
   });
 
   test('every string getter works in both languages', () {

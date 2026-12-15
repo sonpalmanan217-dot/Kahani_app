@@ -219,16 +219,28 @@ class AppNav {
     }
   }
 
-  /// Shorts "Watch full story": opens the series and plays episode 1 on top
-  /// (back returns to the series page).
-  static Future<void> openShortsFullStory(BuildContext context, String seriesId) async {
+  /// The part "Continue story" plays after [episodeId] (a Stories reel =
+  /// a story's Part 1): the next visible part when it can play, else null
+  /// (only Part 1 is out, or the next part is not playable here).
+  static Episode? storyContinuation(Catalog catalog, AccessController access, String episodeId) {
+    final ep = catalog.episodeById(episodeId);
+    final next = ep == null ? null : catalog.nextAfter(ep);
+    return next != null && access.canPlay(next) ? next : null;
+  }
+
+  /// Stories "Continue story": the next part (Part 2) in the player; when
+  /// there is none yet, the series page (parts list, "more coming").
+  static Future<void> continueStory(BuildContext context, String episodeId) async {
     final catalog = context.read<Catalog>();
-    final first = catalog.firstEpisode(seriesId);
-    final nav = _nav(context);
-    unawaited(nav.pushNamed(Routes.series, arguments: seriesId));
-    if (first != null && nav.context.mounted) {
-      await openPlayer(nav.context, first.id);
+    final next = storyContinuation(catalog, context.read<AccessController>(), episodeId);
+    // Continuing means Part 1 is done: no half-watched Part 1 next to Part 2
+    // in Continue Watching.
+    if (next != null) {
+      unawaited(context.read<UserPrefs>().markCompleted(episodeId));
+      return openPlayer(context, next.id);
     }
+    final seriesId = catalog.episodeById(episodeId)?.seriesId;
+    if (seriesId != null) await openSeries(context, seriesId);
   }
 
   /// Opens the screen for an Instagram/share link (screen 16).

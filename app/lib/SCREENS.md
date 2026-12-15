@@ -314,11 +314,12 @@ AppNav.afterSplash(context)                // Splash → (deep link → Home+Fro
 AppNav.afterInterests(context)             // → Login after picks and confirmation. Skip goes to Home after confirmation.
 AppNav.finishOnboarding(context)           // Login done / "Later" → Home (clears stack)
 AppNav.openLogin(context) → Future<bool>   // from Profile
-AppNav.switchTab(context, AppTab.shorts)   // AppTab.home|shorts|myList|profile (lib/app/shell.dart)
+AppNav.switchTab(context, AppTab.shorts)   // AppTab.home|shorts (= Stories tab)|myList|profile (lib/app/shell.dart)
 AppNav.openSeries(context, seriesId)
 AppNav.openSearch(context, {query, genreId})
 AppNav.openPlayer(context, episodeId, {replace = false})   // shows Unlock sheet first if locked
-AppNav.openShortsFullStory(context, seriesId)              // series page + player at ep 1
+AppNav.continueStory(context, episodeId)                   // Stories CTA: next part in the player, else the series page
+AppNav.storyContinuation(catalog, access, episodeId)       // that next part (playable), or null
 AppNav.openFromInsta(context, episodeId)
 AppNav.openByCode(context, 'K482') → bool
 AppNav.openPremium(context) → Future<bool isPremiumNow>
@@ -389,10 +390,10 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 - `lib/screens/share/share_sheet.dart` — keep `Future<void> showShareSheet(BuildContext context, {required String episodeId})` (use `showKSheet`) and `class ShareSheet { const ShareSheet({super.key, required this.episodeId}); }`. Design `Share`.
   `s.shareThisStory`, close, status preview card (poster + title + `ep.partLabelFor(l).isNotEmpty ? s.watchPartOn(part) : s.watchFullOn` + `s.kahaniApp` + `ShareService.displayLink`), `s.captionEditable` TextField prefilled `ShareService.captionFor(s, ep)`, media toggle `s.clip15s`/`s.poster` (clip only if `ep.clipUrl` non-empty), targets `s.whatsappStatus`, `s.instagramStory`, `s.whatsappChat`, `s.copyLink` → `share.share(...)`; `copied` → toast `s.linkCopied`; failed → `s.shareFailed`. Footer `s.linkNote`.
 
-### E. Shorts
-- `lib/screens/shorts/shorts_screen.dart` — `const ShortsScreen({super.key})` (tab body, pure black; the shell's tab bar turns black). Design `Shorts`.
-  Vertical `PageView` of `catalog.shorts` (no ad pages in the free build). Header `s.shortsTitle` + search icon (`s.search` → `AppNav.openSearch`). Rail: likes (`prefs.toggleLike(short.id)`, double-tap like), `s.save` (My List of `short.seriesId`), `s.share` (→ `AppNav.showShareSheet(short.episodeId or first ep)`). Bottom: `s.seriesEpisodeOf(series.titleFor(l), 1, catalog.episodeCount(series))`, title, caption, `KButton(label: s.watchFullStory(count))` → `AppNav.openShortsFullStory(context, short.seriesId)`.
-  Play only when `shell.tab == AppTab.shorts` AND the route is on top (`routeObserver`/`RouteAware`); `pool.short(s)`; page switch on scroll end; next clip loads after ~2 s of the current one with 10 s (or the rest) downloaded ahead; a pause during the Android loop restart sticks (`pool.holdLoop`); hidden → only the current clip stays (none in the background).
+### E. Stories (the reels tab; code keeps the old "Shorts" names)
+- `lib/screens/shorts/shorts_screen.dart` — `const ShortsScreen({super.key})` (tab body, pure black; the shell's tab bar turns black). Tab label `s.tabStories` ("Stories" / "कहानियाँ").
+  Vertical `PageView` of `storyReels(catalog)`: one reel per series = `catalog.firstEpisode(seriesId)` (Part 1, the episode posted on Instagram; free-only / exclusive / scheduled filters already applied), newest Part 1 `publishAt` first, ties in series `sortOrder`. Uploaded `catalog.shorts` rows are NOT shown (they stay in the model for old data only). Header `s.storiesTitle` + search icon (`s.search` → `AppNav.openSearch`). Rail = the episode player's: likes (`prefs.toggleLike(episode.id)`, double-tap like), `s.save` (My List of `episode.seriesId`), `s.share` (→ `AppNav.showShareSheet(episode.id)`). Bottom: `s.episodeOf(n, catalog.episodeCount(series))` under the series name, episode title, summary, `KButton(label: s.continueStoryPart(next) | s.continueStory)` → `AppNav.continueStory(context, episode.id)` (Part 2 in the player; only Part 1 out → series page). Empty: `s.noStoriesYet` + Retry.
+  Playback = the episode path: `pool.episode(ep, startAt: prefs.positionOf(ep.id))` (pool key = episode id, `video-token` kind `episode`, offline copy when downloaded), `pool.prefetchEpisode(next)` on settle, `pool.preloadEpisode(next)` once the current reel plays well (~2 s with 10 s, or the rest, downloaded ahead). Watching counts as watching Part 1: from 5 s `Analytics.episodeStart` + `reportView` and `prefs.saveProgress` (also on leaving), at the end `prefs.markCompleted` + `Analytics.episodeComplete`, then the reel loops. Play only when `shell.tab == AppTab.shorts` AND the route is on top (`routeObserver`/`RouteAware`); page switch on scroll end; hidden → only the current reel stays (none in the background). Whole frame on phones (`showWholeVideo`). QA: `?screen=stories` (or `shorts`).
 
 ### F. My List + Profile
 - `lib/screens/library/my_list_screen.dart` — `const MyListScreen({super.key})` (tab body). Design `MyList`.
@@ -407,7 +408,7 @@ Stub files contain `// STUB created by the foundation`. Replace all of it.
 
 ## 4. Suggested split for 6 agents
 1. Onboarding (A) · 2. Home + Search + FromInsta (B) · 3. Series + Player + NextUp + AdBreak (C) ·
-4. Unlock + Premium + Share (D) · 5. Shorts (E) · 6. My List + Profile (F).
+4. Unlock + Premium + Share (D) · 5. Stories (E) · 6. My List + Profile (F).
 
 ## Integration notes (after the screens were built)
 

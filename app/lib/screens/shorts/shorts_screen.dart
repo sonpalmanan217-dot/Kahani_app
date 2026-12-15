@@ -12,19 +12,47 @@ import '../../app/shell.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/analytics.dart';
 import '../../services/auth_service.dart';
+import '../../services/user_sync.dart';
 import '../../services/video_pool.dart';
-import '../../services/video_token_service.dart';
+import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 import '../player/video_chrome.dart';
 
 part 'shorts_pages.dart';
 
-/// Screen 12 · Shorts (tab body, a dark stage).
+/// The Stories feed: one reel per story, its first visible part (Part 1,
+/// the episode posted on Instagram), newest Part 1 first (ties: catalog
+/// order). Uploaded `shorts` rows are not part of it. Read-only.
 ///
-/// A looping feed. Plays only while the Shorts tab is
-/// showing, the shell route is on top and the app is in the foreground.
+/// [Catalog.firstEpisode] already applies the free-only, exclusive and
+/// scheduled filters.
+List<Episode> storyReels(Catalog catalog) {
+  final order = <String, int>{};
+  final out = <Episode>[];
+  for (final s in catalog.series) {
+    final first = catalog.firstEpisode(s.id);
+    if (first == null) continue;
+    order[s.id] = order.length;
+    out.add(first);
+  }
+  out.sort((a, b) {
+    final byDate = b.publishAt.compareTo(a.publishAt);
+    return byDate != 0 ? byDate : order[a.seriesId]!.compareTo(order[b.seriesId]!);
+  });
+  return List.unmodifiable(out);
+}
+
+/// Screen 12 · Stories (tab body, a dark stage). Internal names keep the
+/// old "Shorts" wording.
+///
+/// A looping feed of every story's Part 1 ([storyReels]), played with the
+/// episode playback path (pool key = episode id, `video-token` kind
+/// `episode`), so a reel shares its player and progress with the episode
+/// player. Plays only while the Stories tab is showing, the shell route is
+/// on top and the app is in the foreground.
 class ShortsScreen extends StatefulWidget {
   const ShortsScreen({super.key});
 
@@ -34,8 +62,8 @@ class ShortsScreen extends StatefulWidget {
 
 class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBindingObserver {
   final _pageController = PageController();
-  List<Short> _catalogClips = const [];
-  List<Short> _shorts = const [];
+  int _catalogVersion = -1;
+  List<Episode> _reels = const [];
   int _offset = 0;
   int _index = 0;
 
@@ -45,7 +73,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   bool _appVisible = true;
   bool _lastActive = false;
 
-  /// Pool keys this screen owns (prev / current / next clip).
+  /// Pool keys (episode ids) this screen owns (prev / current / next reel).
   Set<String> _ownKeys = {};
 
   /// Keys whose video the pool was asked to load ahead (pages attach to it).
@@ -122,39 +150,26 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     setState(() {});
   }
 
-  // Map pages directly to clips so repeated loops never grow a page list.
-  Short _clipAt(int index) => _shorts[(index + _offset) % _shorts.length];
+  // Map pages directly to reels so repeated loops never grow a page list.
+  Episode _reelAt(int index) => _reels[(index + _offset) % _reels.length];
 
-  String? get _currentKey => _shorts.isEmpty ? null : VideoPool.shortKey(_clipAt(_index).id);
+  String? get _currentKey => _reels.isEmpty ? null : _reelAt(_index).id;
 
-  Short? get _nextShort => _shorts.length < 2 ? null : _clipAt(_index + 1);
+  Episode? get _nextReel => _reels.length < 2 ? null : _reelAt(_index + 1);
 
-  /// Request tokens in viewing order, once per distinct clip.
-  List<Short> _upcomingShorts({int count = 2 * VideoTokenService.shortBatchMax}) {
-    final out = <Short>[];
-    final seen = <String>{};
-    for (var i = 0; i < _shorts.length && out.length < count; i++) {
-      final s = _clipAt(_index + i);
-      if (seen.add(s.id)) out.add(s);
-    }
-    return out;
-  }
-
-  /// Keeps prev / current / next clip controllers (current / next on
-  /// low-RAM phones), pins the current one and makes sure the coming clips
-  /// have tokens (~10 per call). The next video itself loads once the
-  /// current one plays ([_preloadNext]).
+  /// Keeps prev / current / next reel controllers (current / next on
+  /// low-RAM phones), pins the current one and fetches the next one's
+  /// playback token. The next video itself loads once the current one
+  /// plays ([_preloadNext]).
   void _syncPool() {
     final pool = _pool;
-    if (pool == null || _shorts.isEmpty) return;
+    if (pool == null || _reels.isEmpty) return;
     final keys = <String>{};
-    if (!pool.lowMemory && _index > 0) {
-      keys.add(VideoPool.shortKey(_clipAt(_index - 1).id));
-    }
+    if (!pool.lowMemory && _index > 0) keys.add(_reelAt(_index - 1).id);
     final current = _currentKey;
     if (current != null) keys.add(current);
-    final next = _nextShort;
-    if (next != null) keys.add(VideoPool.shortKey(next.id));
+    final next = _nextReel;
+    if (next != null) keys.add(next.id);
     for (final k in _ownKeys.difference(keys)) {
       pool.release(k);
     }
@@ -163,37 +178,36 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (_pinned != null && _pinned != current) pool.unpin(_pinned!);
     _pinned = current;
     if (current != null) pool.pin(current);
-    // First, so a clip loaded below picks its token up from this batch.
-    pool.prefetchShorts(_upcomingShorts());
+    pool.prefetchEpisode(next);
   }
 
-  /// The current clip has started well: load the next one now.
-  void _preloadNext(Short from) {
+  /// The current reel has started well: load the next one now (at its
+  /// saved position, like the episode player's preload).
+  void _preloadNext(Episode from) {
     final pool = _pool;
-    if (pool == null || !mounted || _currentKey != VideoPool.shortKey(from.id)) return;
-    final next = _nextShort;
+    if (pool == null || !mounted || _currentKey != from.id) return;
+    final next = _nextReel;
     if (next == null) return;
-    final key = VideoPool.shortKey(next.id);
-    pool.preloadShort(next);
-    if (_warm.add(key)) setState(() {});
+    pool.preloadEpisode(next, startAt: context.read<UserPrefs>().positionOf(next.id));
+    if (_warm.add(next.id)) setState(() {});
   }
 
-  /// The next clip's poster is decoded before the swipe reaches it (the
+  /// The next reel's poster is decoded before the swipe reaches it (the
   /// page shows it until the first frame: never a black frame).
   void _precacheNextPoster() {
-    final next = _nextShort;
+    final next = _nextReel;
     if (next == null) return;
-    final p = KImage.provider(next.poster, cacheWidth: shortPosterCacheWidth);
+    final p = KImage.provider(next.poster, cacheWidth: storyPosterCacheWidth);
     if (p != null) unawaited(precacheImage(p, context, onError: (_, _) {}));
   }
 
-  /// First Shorts visit of the session for a viewer with no history: the
+  /// First Stories visit of the session for a viewer with no history: the
   /// feed nudges up 64 dp and springs back, showing that it swipes.
   static bool _nudgedThisSession = false;
 
   void _maybeNudge() {
     if (_nudgedThisSession || !mounted || context.reduceMotion) return;
-    if (context.read<UserPrefs>().hasHistory || !_pageController.hasClients || _shorts.length < 2) return;
+    if (context.read<UserPrefs>().hasHistory || !_pageController.hasClients || _reels.length < 2) return;
     _nudgedThisSession = true;
     KHaptics.light();
     final pos = _pageController.position;
@@ -222,29 +236,33 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     _precacheNextPoster();
   }
 
-  void _syncShorts(List<Short> shorts) {
-    if (identical(shorts, _catalogClips)) return;
-    _catalogClips = shorts;
-    final current = _shorts.isEmpty ? null : _clipAt(_index).id;
-    final next = _nextShort?.id;
-    final anchor = shorts.indexWhere((e) => e.id == current);
-    _shorts = shorts;
-    if (shorts.length <= 1) _index = 0;
+  /// A catalog change rebuilds the feed. The reel on screen stays put (and
+  /// the next one already buffered stays next); new or reordered reels
+  /// take the other places.
+  void _syncReels(Catalog catalog) {
+    if (catalog.version == _catalogVersion) return;
+    final version = _catalogVersion = catalog.version;
+    final reels = storyReels(catalog);
+    final current = _reels.isEmpty ? null : _reelAt(_index).id;
+    final next = _nextReel?.id;
+    final anchor = reels.indexWhere((e) => e.id == current);
+    _reels = reels;
+    if (reels.length <= 1) _index = 0;
     _offset = anchor < 0 ? 0 : anchor - _index;
-    if (anchor >= 0 && next != null && shorts.length > 1) {
-      // Preserve the adjacent video already buffered. Retain only clips
+    if (anchor >= 0 && next != null && reels.length > 1) {
+      // Preserve the adjacent video already buffered. Retain only reels
       // still present after filtering and always take their new metadata.
-      final buffered = shorts.indexWhere((e) => e.id == next);
-      final slot = (anchor + 1) % shorts.length;
+      final buffered = reels.indexWhere((e) => e.id == next);
+      final slot = (anchor + 1) % reels.length;
       if (buffered >= 0 && buffered != slot) {
-        _shorts = List.of(shorts);
-        _shorts[slot] = shorts[buffered];
-        _shorts[buffered] = shorts[slot];
+        _reels = List.of(reels);
+        _reels[slot] = reels[buffered];
+        _reels[buffered] = reels[slot];
       }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !identical(shorts, _catalogClips)) return;
-      if (_lastActive && shorts.isNotEmpty) {
+      if (!mounted || version != _catalogVersion) return;
+      if (_lastActive && _reels.isNotEmpty) {
         _syncPool();
       } else {
         _onActiveChanged(false);
@@ -267,30 +285,30 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
       });
     }
 
-    if (catalog.isReady) _syncShorts(catalog.shorts);
+    if (catalog.isReady) _syncReels(catalog);
 
     final Widget body;
     if (!catalog.isReady) {
       body = const _ShortsSkeleton();
-    } else if (_shorts.isEmpty) {
+    } else if (_reels.isEmpty) {
       body = _ShortsEmpty(onRetry: catalog.loading ? null : () => unawaited(catalog.refresh()));
     } else {
       body = NotificationListener<ScrollNotification>(
         onNotification: _onScroll,
         child: PageView.builder(
           controller: _pageController,
-          itemCount: _shorts.length == 1 ? 1 : null,
+          itemCount: _reels.length == 1 ? 1 : null,
           scrollDirection: Axis.vertical,
-          // Build adjacent clips before a swipe reaches them.
+          // Build adjacent reels before a swipe reaches them.
           allowImplicitScrolling: true,
           itemBuilder: (context, i) {
-            final short = _clipAt(i);
+            final reel = _reelAt(i);
             return _ClipPage(
               key: ValueKey('clip-$i'),
-              short: short,
+              episode: reel,
               active: active && i == _index,
-              warm: _warm.contains(VideoPool.shortKey(short.id)),
-              onHealthy: () => _preloadNext(short),
+              warm: _warm.contains(reel.id),
+              onHealthy: () => _preloadNext(reel),
             );
           },
         ),
@@ -312,7 +330,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
 // ---------------------------------------------------------------- header
 
-/// "Shorts" + search, over a soft top gradient (no hard band edge).
+/// "Stories" + search, over a soft top gradient (no hard band edge).
 class _ShortsHeader extends StatelessWidget {
   const _ShortsHeader();
 
@@ -333,7 +351,7 @@ class _ShortsHeader extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                s.shortsTitle,
+                s.storiesTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: KText.title.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
@@ -418,7 +436,7 @@ class _ShortsEmpty extends StatelessWidget {
             const Icon(Icons.smart_display_outlined, size: 48, color: Colors.white54),
             const SizedBox(height: KSpace.s3),
             Text(
-              s.noShortsYet,
+              s.noStoriesYet,
               textAlign: TextAlign.center,
               style: KText.body.copyWith(color: Colors.white70),
             ),
