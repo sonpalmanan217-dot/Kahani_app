@@ -151,10 +151,12 @@ enum EpisodeAccess {
   /// Premium only.
   premium;
 
-  static EpisodeAccess parse(Object? v) => switch (_s(v)) {
+  // Never reclassify a future access type or an incomplete cache row as free.
+  static EpisodeAccess parse(Object? v) => switch (v) {
+    'free' => EpisodeAccess.free,
     'ad' => EpisodeAccess.ad,
     'premium' => EpisodeAccess.premium,
-    _ => EpisodeAccess.free,
+    _ => throw const FormatException('Missing or unknown episode access'),
   };
 }
 
@@ -362,19 +364,40 @@ class Short {
 
 /// Everything the app shows, as one snapshot.
 class CatalogData {
-  const CatalogData({required this.genres, required this.series, required this.episodes, required this.shorts});
+  const CatalogData({
+    required this.genres,
+    required this.series,
+    required this.episodes,
+    required this.shorts,
+    this.fromDemo = false,
+  });
 
   final List<Genre> genres;
   final List<Series> series;
   final List<Episode> episodes;
   final List<Short> shorts;
 
+  /// Bundled sample feed (debug / ALLOW_DEMO_FEED fallback), not the real
+  /// catalog: never a reason to drop a viewer's real downloads.
+  final bool fromDemo;
+
   static const empty = CatalogData(genres: [], series: [], episodes: [], shorts: []);
 
   bool get isEmpty => series.isEmpty && episodes.isEmpty;
 
-  static List<T> _parse<T>(Object? v, T Function(Map<String, dynamic>) f) =>
-      v is List ? v.whereType<Map>().map((e) => f(Map<String, dynamic>.from(e))).toList() : <T>[];
+  static List<T> _parse<T>(Object? v, T Function(Map<String, dynamic>) f) {
+    final rows = <T>[];
+    if (v is! List) return rows;
+    for (final row in v.whereType<Map>()) {
+      try {
+        rows.add(f(Map<String, dynamic>.from(row)));
+      } on FormatException {
+        // Drop only the unsupported row. Other released stories still work.
+        continue;
+      }
+    }
+    return rows;
+  }
 
   factory CatalogData.fromJson(Map<String, dynamic> j) => CatalogData(
     genres: _parse(j['genres'], Genre.fromJson),

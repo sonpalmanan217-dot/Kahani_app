@@ -7,7 +7,7 @@ from elsewhere):
 
 | Path | What it does |
 |---|---|
-| `/k482`, `/K482`, `/code/K482`, `/e/<episodeId>` | landing page for that part (title + poster from the public catalog; a plain page if the catalog is down or the code is unknown) |
+| `/k482`, `/K482`, `/code/K482`, `/e/<episodeId>` | landing page for that part (title + poster from the public catalog; a plain page if the catalog is down, the code is unknown or the part is not free in the app) |
 | `/` | "get the app" page |
 | `/.well-known/assetlinks.json` | Android App Links, from `ANDROID_PACKAGE` + `ANDROID_SHA256` (404 until set) |
 | `/.well-known/apple-app-site-association`, `/apple-app-site-association` | iOS Universal Links, from `IOS_APP_ID` (404 until set) |
@@ -25,11 +25,11 @@ The button:
   While `PLAY_LIVE = "false"` (closed test: the Play listing is "item not found" for the
   public) the fallback is the same page (`#soon`), the page says "Coming soon on Google Play",
   and no page shows a Play button. Set `PLAY_LIVE = "true"` the day production is approved.
-- **iPhone, `APP_STORE_URL` set**: in the tap, copies the share link itself
-  (`https://<share domain>/k482` or `/e/<id>`) to the clipboard, then opens the App Store.
-  On first open the app reads it once, opens the part and clears it. (It is a web URL so iOS
-  can tell the app "there is a URL" without the paste prompt; the app still accepts the older
-  `kahani:K482` marker.) Below it: "Already have the app? Open it" (`kahani://code/K482`).
+- **iPhone with `APP_STORE_URL` set.** On a story page the user can choose
+  "Copy link and get the app". This copies the HTTPS story URL and opens the App Store.
+  After installation the user can paste it in the reel code field or reopen
+  the page and tap through. The app does not read the clipboard at startup.
+  The home page install button has no link to copy.
 - **iPhone, no `APP_STORE_URL` yet** (TestFlight, App Review): the main button is
   "Open in the Kahani app" (`kahani://code/K482`, or `kahani://episode/<id>` for `/e/` links)
   plus the code box ("search code K482 in the app"). Never "Coming soon on iPhone".

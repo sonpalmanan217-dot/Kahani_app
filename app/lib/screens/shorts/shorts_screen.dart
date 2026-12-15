@@ -9,16 +9,13 @@ import 'package:video_player/video_player.dart';
 import '../../app/qa_screens.dart';
 import '../../app/routes.dart';
 import '../../app/shell.dart';
-import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
-import '../../services/ad_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/video_pool.dart';
 import '../../services/video_token_service.dart';
 import '../../state/catalog.dart';
-import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
 import '../player/video_chrome.dart';
 
@@ -26,10 +23,7 @@ part 'shorts_pages.dart';
 
 /// Screen 12 · Shorts (tab body, a dark stage).
 ///
-/// An endless vertical feed: the clip list loops forever. After every
-/// [AppConfig.shortsNativeAdEvery] clips a native ad page is inserted, but
-/// only if one has already loaded (otherwise the slot is skipped, so the
-/// viewer never lands on an empty page). Plays only while the Shorts tab is
+/// A looping feed. Plays only while the Shorts tab is
 /// showing, the shell route is on top and the app is in the foreground.
 class ShortsScreen extends StatefulWidget {
   const ShortsScreen({super.key});
@@ -38,31 +32,12 @@ class ShortsScreen extends StatefulWidget {
   State<ShortsScreen> createState() => _ShortsScreenState();
 }
 
-/// One page of the feed: a clip or a native ad. When an ad is dropped (far
-/// behind, or ads turned off) the page falls back to showing [clip]. The
-/// clip itself is stored, so a catalog refresh never swaps the clip under a
-/// page that is already built.
-class _FeedItem {
-  _FeedItem(this.clip, {this.ad});
-  final Short clip;
-  NativeAd? ad;
-  bool get isAd => ad != null;
-}
-
 class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBindingObserver {
   final _pageController = PageController();
-  final _feed = <_FeedItem>[];
-
+  List<Short> _catalogClips = const [];
   List<Short> _shorts = const [];
-  int _nextClip = 0;
-  int _clipsSinceAd = 0;
+  int _offset = 0;
   int _index = 0;
-
-  // Native ads (Shorts slot).
-  NativeAd? _loadingAd;
-  NativeAd? _readyAd;
-  int _adFailures = 0;
-  DateTime? _adRetryAt;
 
   // Visibility.
   ModalRoute<dynamic>? _route;
@@ -106,12 +81,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     for (final k in _ownKeys) {
       _pool?.release(k);
     }
-    for (final item in _feed) {
-      item.ad?.dispose();
-      item.ad = null;
-    }
-    _readyAd?.dispose();
-    _loadingAd?.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -153,97 +122,19 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     setState(() {});
   }
 
-  String? get _currentKey {
-    if (_index >= _feed.length || _feed[_index].isAd) return null;
-    return VideoPool.shortKey(_feed[_index].clip.id);
-  }
+  // Map pages directly to clips so repeated loops never grow a page list.
+  Short _clipAt(int index) => _shorts[(index + _offset) % _shorts.length];
 
-  // ------------------------------------------------------------ feed
+  String? get _currentKey => _shorts.isEmpty ? null : VideoPool.shortKey(_clipAt(_index).id);
 
-  bool get _adsOn => context.read<AdService>().enabled && AppConfig.shortsNativeAdEvery > 0;
+  Short? get _nextShort => _shorts.length < 2 ? null : _clipAt(_index + 1);
 
-  /// Grows the feed so [index] + 2 exists. Decides ad slots as it goes.
-  void _extendTo(int index) {
-    if (_shorts.isEmpty) return;
-    const every = AppConfig.shortsNativeAdEvery;
-    while (_feed.length <= index + 2) {
-      if (every > 0 && _clipsSinceAd >= every) {
-        _clipsSinceAd = 0;
-        final ad = _readyAd;
-        if (ad != null && _adsOn) {
-          _readyAd = null;
-          _feed.add(_FeedItem(_shorts[_nextClip % _shorts.length], ad: ad));
-          continue;
-        }
-        // No ad loaded: skip this slot, keep the clips flowing.
-      }
-      _feed.add(_FeedItem(_shorts[_nextClip++ % _shorts.length]));
-      _clipsSinceAd++;
-    }
-  }
-
-  /// Starts loading the next native ad a few clips before its slot. Called
-  /// after a page settles (never from build or mid-swipe).
-  void _maybeLoadAd() {
-    const every = AppConfig.shortsNativeAdEvery;
-    if (!_adsOn || _readyAd != null || _loadingAd != null) return;
-    if (_clipsSinceAd < every - 4) return;
-    final retryAt = _adRetryAt;
-    if (retryAt != null && DateTime.now().isBefore(retryAt)) return;
-    _loadingAd = context.read<AdService>().createNativeAd(
-      templateType: TemplateType.medium,
-      onLoaded: (ad) {
-        _loadingAd = null;
-        _adFailures = 0;
-        _adRetryAt = null;
-        if (!mounted) {
-          ad.dispose();
-          return;
-        }
-        _readyAd = ad;
-      },
-      onFailed: () {
-        _loadingAd = null;
-        _adRetryAt = DateTime.now().add(adRetryDelay(_adFailures++));
-      },
-    );
-  }
-
-  /// Frees ads far behind the viewer and every ad when ads are off.
-  void _dropAds({required bool all}) {
-    for (var i = 0; i < _feed.length; i++) {
-      final item = _feed[i];
-      if (item.ad == null) continue;
-      if (all || i < _index - 4) {
-        item.ad!.dispose();
-        item.ad = null;
-      }
-    }
-    if (all) {
-      _readyAd?.dispose();
-      _readyAd = null;
-    }
-  }
-
-  /// The next clip after the current page (skipping an ad page).
-  Short? get _nextShort {
-    for (var i = _index + 1; i <= _index + 2 && i < _feed.length; i++) {
-      if (!_feed[i].isAd) return _feed[i].clip;
-    }
-    return null;
-  }
-
-  /// The clips the viewer will most likely see next, in order, the current
-  /// one first (ad pages skipped): their tokens are fetched together.
+  /// Request tokens in viewing order, once per distinct clip.
   List<Short> _upcomingShorts({int count = 2 * VideoTokenService.shortBatchMax}) {
     final out = <Short>[];
     final seen = <String>{};
-    for (var i = _index; i < _feed.length && out.length < count; i++) {
-      if (!_feed[i].isAd && seen.add(_feed[i].clip.id)) out.add(_feed[i].clip);
-    }
-    // Pages not built yet draw from _shorts in order (an ad slot takes no clip).
-    for (var k = 0; out.length < count && k < _shorts.length; k++) {
-      final s = _shorts[(_nextClip + k) % _shorts.length];
+    for (var i = 0; i < _shorts.length && out.length < count; i++) {
+      final s = _clipAt(_index + i);
       if (seen.add(s.id)) out.add(s);
     }
     return out;
@@ -255,10 +146,10 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   /// current one plays ([_preloadNext]).
   void _syncPool() {
     final pool = _pool;
-    if (pool == null || _shorts.isEmpty || _feed.isEmpty) return;
+    if (pool == null || _shorts.isEmpty) return;
     final keys = <String>{};
-    if (!pool.lowMemory && _index > 0 && !_feed[_index - 1].isAd) {
-      keys.add(VideoPool.shortKey(_feed[_index - 1].clip.id));
+    if (!pool.lowMemory && _index > 0) {
+      keys.add(VideoPool.shortKey(_clipAt(_index - 1).id));
     }
     final current = _currentKey;
     if (current != null) keys.add(current);
@@ -274,11 +165,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (current != null) pool.pin(current);
     // First, so a clip loaded below picks its token up from this batch.
     pool.prefetchShorts(_upcomingShorts());
-    if (current == null && next != null) {
-      // On an ad page: nothing competes, load the next clip now.
-      pool.preloadShort(next);
-      _warm.add(VideoPool.shortKey(next.id));
-    }
   }
 
   /// The current clip has started well: load the next one now.
@@ -307,7 +193,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
   void _maybeNudge() {
     if (_nudgedThisSession || !mounted || context.reduceMotion) return;
-    if (context.read<UserPrefs>().hasHistory || !_pageController.hasClients || _feed.length < 2) return;
+    if (context.read<UserPrefs>().hasHistory || !_pageController.hasClients || _shorts.length < 2) return;
     _nudgedThisSession = true;
     KHaptics.light();
     final pos = _pageController.position;
@@ -321,10 +207,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     );
   }
 
-  /// PageView reports a new page half-way through the drag: only grow the
-  /// feed there. The switch itself waits for the swipe to settle.
-  void _onPageChanged(int i) => _extendTo(i);
-
   bool _onScroll(ScrollNotification n) {
     if (n is! ScrollEndNotification || n.depth != 0 || !_pageController.hasClients) return false;
     final page = _pageController.page;
@@ -336,33 +218,37 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
   void _onPageSettled(int i) {
     setState(() => _index = i);
-    _extendTo(i);
-    _dropAds(all: false);
     _syncPool();
     _precacheNextPoster();
-    // Ad request after the frame, off the swipe.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _maybeLoadAd();
-    });
   }
 
   void _syncShorts(List<Short> shorts) {
-    if (shorts.length == _shorts.length) {
-      var same = true;
-      for (var i = 0; i < shorts.length; i++) {
-        if (shorts[i].id != _shorts[i].id) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return;
-    }
+    if (identical(shorts, _catalogClips)) return;
+    _catalogClips = shorts;
+    final current = _shorts.isEmpty ? null : _clipAt(_index).id;
+    final next = _nextShort?.id;
+    final anchor = shorts.indexWhere((e) => e.id == current);
     _shorts = shorts;
-    if (shorts.isEmpty) return;
-    // Built pages keep their clips; new pages draw from the new list.
-    _extendTo(_index);
+    if (shorts.length <= 1) _index = 0;
+    _offset = anchor < 0 ? 0 : anchor - _index;
+    if (anchor >= 0 && next != null && shorts.length > 1) {
+      // Preserve the adjacent video already buffered. Retain only clips
+      // still present after filtering and always take their new metadata.
+      final buffered = shorts.indexWhere((e) => e.id == next);
+      final slot = (anchor + 1) % shorts.length;
+      if (buffered >= 0 && buffered != slot) {
+        _shorts = List.of(shorts);
+        _shorts[slot] = shorts[buffered];
+        _shorts[buffered] = shorts[slot];
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncPool();
+      if (!mounted || !identical(shorts, _catalogClips)) return;
+      if (_lastActive && shorts.isNotEmpty) {
+        _syncPool();
+      } else {
+        _onActiveChanged(false);
+      }
     });
   }
 
@@ -372,7 +258,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   Widget build(BuildContext context) {
     final catalog = context.watch<Catalog>();
     final tabActive = context.select<ShellController, bool>((s) => s.tab == AppTab.shorts);
-    final adsEnabled = context.select<AdService, bool>((a) => a.enabled);
     final active = tabActive && _routeVisible && _appVisible;
     if (active != _lastActive) {
       _lastActive = active;
@@ -383,7 +268,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     }
 
     if (catalog.isReady) _syncShorts(catalog.shorts);
-    if (!adsEnabled) _dropAds(all: true);
 
     final Widget body;
     if (!catalog.isReady) {
@@ -395,17 +279,12 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
         onNotification: _onScroll,
         child: PageView.builder(
           controller: _pageController,
+          itemCount: _shorts.length == 1 ? 1 : null,
           scrollDirection: Axis.vertical,
-          // Neighbour pages (and an ad's platform view) are built before
-          // the swipe reaches them, not during it.
+          // Build adjacent clips before a swipe reaches them.
           allowImplicitScrolling: true,
-          onPageChanged: _onPageChanged,
           itemBuilder: (context, i) {
-            _extendTo(i);
-            final item = _feed[i];
-            final ad = item.ad;
-            if (ad != null) return _AdPage(key: ValueKey(ad), ad: ad);
-            final short = item.clip;
+            final short = _clipAt(i);
             return _ClipPage(
               key: ValueKey('clip-$i'),
               short: short,

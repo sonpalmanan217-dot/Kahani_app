@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -15,12 +14,11 @@ import 'legal_notice.dart';
 import 'onboarding_widgets.dart';
 
 /// 03 Interests (Jump Cut, follows the theme: paper by default), step 1 of
-/// 2. A 3-column grid of genre art tiles with art-tinted shadows; pick at
+/// 2. An adaptive grid of genre art tiles with art-tinted shadows; pick at
 /// least [_minPicks] to continue (→ Login), or Skip (finishes setup straight
 /// to Home). "Came from Instagram?" opens the part for a reel code instead:
-/// it sits right under the title so a viewer arriving from a reel sees it in
-/// the first frame on every phone. Above the CTA, the first-run Terms &
-/// Privacy notice ([LegalNotice]); Continue or Skip records acceptance.
+/// it sits under the title. Continue, Skip and a reel code all require the
+/// same explicit confirmation before a new viewer can start watching.
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key});
 
@@ -66,24 +64,24 @@ class _InterestsScreenState extends State<InterestsScreen> {
     setState(() => _picked.contains(id) ? _picked.remove(id) : _picked.add(id));
   }
 
-  /// Skip finishes setup straight to Home (Login stays reachable from Profile).
-  void _skip() {
-    if (_saving) return;
-    _saving = true;
-    unawaited(context.read<UserPrefs>().acceptLegal());
-    AppNav.finishOnboarding(context);
-  }
+  Future<void> _skip() => _proceed(skip: true);
 
-  Future<void> _continue() async {
-    if (_saving || _picked.length < _minPicks) return;
+  Future<void> _continue() => _proceed(skip: false);
+
+  Future<void> _proceed({required bool skip}) async {
+    if (_saving || (!skip && _picked.length < _minPicks)) return;
     setState(() => _saving = true);
-    final prefs = context.read<UserPrefs>();
-    unawaited(prefs.acceptLegal());
-    await prefs.setInterests(_picked);
-    if (!mounted) return;
-    AppNav.afterInterests(context);
-    // Allow continuing again if the viewer comes back to this screen.
-    setState(() => _saving = false);
+    try {
+      if (!await confirmLegal(context) || !mounted) return;
+      if (skip) {
+        await AppNav.finishOnboarding(context);
+      } else {
+        await context.read<UserPrefs>().setInterests(_picked);
+        if (mounted) AppNav.afterInterests(context);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   List<_Topic> _topics(BuildContext context, S s) {
@@ -103,23 +101,18 @@ class _InterestsScreenState extends State<InterestsScreen> {
     // First screen of setup: no back button unless something is underneath.
     final canPop = Navigator.of(context).canPop();
     final top = MediaQuery.paddingOf(context).top;
+    // Leave room for the first row of choices above the pinned action.
+    final compact = KContentWidth.tight(context, below: 336) || MediaQuery.sizeOf(context).height < 640;
 
     return OnboardingPage(
       designTop: canPop ? 52 : math.max(20, top + 4),
       designBottom: 36,
-      gap: 20,
+      gap: compact ? 12 : 20,
       stickyFooter: true,
-      footer: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const LegalNotice(padding: EdgeInsets.only(bottom: 10)),
-          OnboardingCta(
-            label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
-            busy: _saving,
-            onTap: ready ? _continue : null,
-          ),
-        ],
+      footer: OnboardingCta(
+        label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
+        busy: _saving,
+        onTap: ready ? _continue : null,
       ),
       children: [
         if (canPop)
@@ -136,7 +129,11 @@ class _InterestsScreenState extends State<InterestsScreen> {
             trailing: canPop ? null : OnboardingTextAction(label: s.skip, onTap: _skip),
           ),
         ),
-        const StaggerIn(index: 1, onceKey: 'interests-head', child: ReelCodePrompt()),
+        StaggerIn(
+          index: 1,
+          onceKey: 'interests-head',
+          child: ReelCodePrompt(compact: compact),
+        ),
         _Grid(topics: topics, picked: _picked, onToggle: _toggle),
       ],
     );
@@ -150,19 +147,21 @@ class _Grid extends StatelessWidget {
   final List<String> picked;
   final ValueChanged<String> onToggle;
 
-  static const _cols = 3;
   static const _gap = 12.0;
 
   @override
   Widget build(BuildContext context) {
     // 4:5 poster tiles (min 132 high); grows a little with large text so
     // labels never clip.
-    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.3);
+    final base = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
+    final scale = base.scale(15) / 15;
     return LayoutBuilder(
       builder: (context, box) {
-        final w = (box.maxWidth - _gap * (_cols - 1)) / _cols;
+        final cols = box.maxWidth < 320 * scale ? 2 : 3;
+        final w = (box.maxWidth - _gap * (cols - 1)) / cols;
         final tileHeight = math.max(132.0, w * 1.25) + (scale - 1) * 40;
         final cacheW = KImage.cacheWidthFor(context, w);
+        final labelScale = _TileLabel.commonScale(topics, w - 20, base);
         return Wrap(
           spacing: _gap,
           runSpacing: _gap,
@@ -174,12 +173,13 @@ class _Grid extends StatelessWidget {
                 width: w,
                 height: tileHeight,
                 child: StaggerIn(
-                  index: i ~/ _cols + i % _cols,
+                  index: i ~/ cols + i % cols,
                   onceKey: 'interests',
                   step: const Duration(milliseconds: 35),
                   duration: const Duration(milliseconds: 320),
                   child: _Tile(
                     topic: topics[i],
+                    labelScale: labelScale,
                     cacheWidth: cacheW,
                     selected: picked.contains(topics[i].id),
                     onTap: () => onToggle(topics[i].id),
@@ -194,9 +194,16 @@ class _Grid extends StatelessWidget {
 }
 
 class _Tile extends StatelessWidget {
-  const _Tile({required this.topic, required this.cacheWidth, required this.selected, required this.onTap});
+  const _Tile({
+    required this.labelScale,
+    required this.topic,
+    required this.cacheWidth,
+    required this.selected,
+    required this.onTap,
+  });
 
   final _Topic topic;
+  final TextScaler labelScale;
   final int cacheWidth;
   final bool selected;
   final VoidCallback onTap;
@@ -238,7 +245,12 @@ class _Tile extends StatelessWidget {
                   height: 76,
                   child: DecoratedBox(decoration: BoxDecoration(gradient: KScrim.bottom)),
                 ),
-                Positioned(left: 10, right: 10, bottom: 10, child: _TileLabel(text: topic.primary)),
+                Positioned(
+                  left: 10,
+                  right: 10,
+                  bottom: 10,
+                  child: _TileLabel(text: topic.primary, labelScale: labelScale),
+                ),
                 // Saffron ring inside the tile with a thin paper gap between
                 // ring and art. Never spills onto neighbours.
                 IgnorePointer(
@@ -293,48 +305,45 @@ class _Tile extends StatelessWidget {
   }
 }
 
-/// Genre name on the art: up to 2 lines. A single word wider than the tile
-/// ("Motivation" on a 320 dp phone at large text) shrinks to fit instead of
-/// breaking mid-word. Devanagari gets taller lines (no clipped matras).
+/// All tiles use the same size. An unusually long word from the catalog
+/// can wrap, but it must not shrink the entire grid below a readable size.
 class _TileLabel extends StatelessWidget {
-  const _TileLabel({required this.text});
+  const _TileLabel({required this.text, required this.labelScale});
   final String text;
+  final TextScaler labelScale;
+
+  static TextStyle _style(String text) => KText.forText(
+    KText.bodyStrong.copyWith(
+      fontSize: 15,
+      height: 20 / 15,
+      color: Colors.white,
+      shadows: const [Shadow(color: Color(0x66000000), blurRadius: 6, offset: Offset(0, 1))],
+    ),
+    text,
+  );
+
+  static TextScaler commonScale(List<_Topic> topics, double width, TextScaler base) {
+    var widest = 0.0;
+    for (final topic in topics) {
+      final style = _style(topic.primary);
+      for (final word in topic.primary.split(RegExp(r'\s+'))) {
+        if (word.isEmpty) continue;
+        final tp = TextPainter(
+          text: TextSpan(text: word, style: style),
+          textScaler: base,
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+        widest = math.max(widest, tp.width);
+        tp.dispose();
+      }
+    }
+    if (widest <= width || widest == 0) return base;
+    final natural = base.scale(15);
+    return TextScaler.linear(math.max(14.0, natural * width / widest * .99) / 15);
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final style = KText.forText(
-      KText.bodyStrong.copyWith(
-        fontSize: 15,
-        height: 20 / 15,
-        color: Colors.white,
-        shadows: const [Shadow(color: Color(0x66000000), blurRadius: 6, offset: Offset(0, 1))],
-      ),
-      text,
-    );
-    final base = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3);
-    return LayoutBuilder(
-      builder: (context, box) {
-        var widest = 0.0;
-        for (final word in text.split(RegExp(r'\s+'))) {
-          if (word.isEmpty) continue;
-          final tp = TextPainter(
-            text: TextSpan(text: word, style: style),
-            textScaler: base,
-            textDirection: TextDirection.ltr,
-            maxLines: 1,
-          )..layout();
-          widest = math.max(widest, tp.width);
-          tp.dispose();
-        }
-        final fit = widest > box.maxWidth && widest > 0 ? box.maxWidth / widest : 1.0;
-        return Text(
-          text,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textScaler: TextScaler.linear(base.scale(1) * fit * 0.99),
-          style: style,
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) =>
+      Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, textScaler: labelScale, style: _style(text));
 }

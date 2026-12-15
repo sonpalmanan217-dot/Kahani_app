@@ -13,6 +13,7 @@ import 'package:kahani/screens/onboarding/login_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
 import 'package:kahani/services/auth_service.dart';
 import 'package:kahani/services/social_sign_in.dart';
+import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,7 +32,18 @@ Future<void> _toLogin(WidgetTester tester) async {
   await passSplash(tester);
   await tester.tap(find.text(s.continueSelected(3)));
   await advance(tester);
+  await agreeToNotice(tester);
   expect(find.byType(LoginScreen), findsOneWidget);
+}
+
+// Each filesystem operation crosses from fake animation time to actual I/O.
+// Pump between operations, stopping as soon as the completion toast appears.
+Future<void> _waitForConfirmation(WidgetTester tester, String message) async {
+  for (var i = 0; i < 25 && find.text(message).evaluate().isEmpty; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(find.text(message), findsOneWidget);
 }
 
 void main() {
@@ -74,15 +86,49 @@ void main() {
     expect(find.text(s.deleteAccountTitle), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('confirm-delete-account')));
     await advance(tester);
-    // The session file is deleted with real I/O: let it finish.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-    await advance(tester, const Duration(milliseconds: 300));
+    await _waitForConfirmation(tester, s.accountDeleted);
     expect(auth.isSignedIn, isFalse);
-    expect(find.text(s.accountDeleted), findsOneWidget);
     expect(find.text(s.deleteAccount), findsNothing);
     expectNoErrors(tester);
     await shutDown(tester);
   });
+
+  testWidgets(
+    'cancelling sign out preserves the viewer, confirming it clears local activity and consent to analytics',
+    (tester) async {
+      await _toLogin(tester);
+      await tester.tap(find.text(s.continueWithGoogle));
+      await advance(tester, const Duration(seconds: 2));
+      final shell = tester.element(find.byType(AppShell));
+      final auth = shell.read<AuthService>();
+      final prefs = shell.read<UserPrefs>();
+      await prefs.toggleMyList('private');
+      await prefs.setShareUsageData(true);
+      await goToTab(tester, AppTab.profile);
+      final list = find.descendant(of: find.byType(ProfileScreen), matching: find.byType(Scrollable)).first;
+      await tester.drag(list, const Offset(0, -2000));
+      await advance(tester);
+      await tester.tap(find.text(s.signOut));
+      await advance(tester);
+      expect(find.text(s.signOutTitle), findsOneWidget);
+      await tester.tap(find.text(s.cancel));
+      await advance(tester);
+      expect(auth.isSignedIn, isTrue);
+      expect(prefs.myList, contains('private'));
+      expect(prefs.shareUsageData, isTrue);
+      await tester.tap(find.text(s.signOut));
+      await advance(tester);
+      await tester.tap(find.byKey(const ValueKey('confirm-sign-out')));
+      await advance(tester);
+      await _waitForConfirmation(tester, s.signedOut);
+      expect(auth.isSignedIn, isFalse);
+      expect(prefs.myList, isEmpty);
+      expect(prefs.shareUsageData, isFalse);
+      expect(find.text(s.signOut), findsNothing);
+      expectNoErrors(tester);
+      await shutDown(tester);
+    },
+  );
 
   testWidgets('iPhone: Apple first, then Google; demo Apple sign-in works', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;

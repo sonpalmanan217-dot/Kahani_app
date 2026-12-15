@@ -8,7 +8,6 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/catalog.dart';
-import '../../state/access.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
 
@@ -81,13 +80,6 @@ class _StoryReelState extends State<StoryReel> {
     final series = catalog.seriesOf(ep);
     final poster = _poster(catalog, ep);
     final hasStrip = frames.length > 1;
-    final gate = context.select<AccessController, Gate>((a) => a.gate(ep));
-    final premiumOn = context.select<AccessController, bool>((a) => a.premiumAvailable);
-    final gateLabel = switch (gate) {
-      Gate.adOrPremium => premiumOn ? s.premiumOrAd : s.watchOneAd,
-      Gate.premiumOnly => s.premiumOnlyLabel,
-      _ => '',
-    };
     final badge = _index == 0 ? widget.badge : catalog.genreById(series?.genre)?.labelFor(s.lang) ?? s.forYou;
     final w = math.min(MediaQuery.sizeOf(context).width, KContentWidth.maxWidth) - 2 * KSpace.gutter;
     final height = (w * 0.74).clamp(244.0, 354.0);
@@ -154,7 +146,7 @@ class _StoryReelState extends State<StoryReel> {
                         ),
                         Pressable(
                           semanticLabel: s.dotJoin([
-                            gateLabel.isEmpty ? s.play : gateLabel,
+                            s.play,
                             badge,
                             ep.titleFor(s.lang),
                             series?.titleFor(s.lang) ?? '',
@@ -165,7 +157,7 @@ class _StoryReelState extends State<StoryReel> {
                           scale: 0.99,
                           strongHaptic: true,
                           child: ExcludeSemantics(
-                            child: _Billing(episode: ep, series: series, badge: badge, gate: gate),
+                            child: _StoryCaption(episode: ep, series: series, badge: badge),
                           ),
                         ),
                         if (series != null) Positioned(top: 6, right: 7, child: _Save(series: series)),
@@ -194,9 +186,8 @@ Widget _fadeIn(Widget child, Animation<double> a) => AnimatedBuilder(
 Widget _dissolve(Widget? current, List<Widget> previous) =>
     Stack(fit: StackFit.expand, children: [if (previous.isNotEmpty) previous.last, ?current]);
 
-class _Billing extends StatelessWidget {
-  const _Billing({required this.episode, required this.series, required this.badge, required this.gate});
-  final Gate gate;
+class _StoryCaption extends StatelessWidget {
+  const _StoryCaption({required this.episode, required this.series, required this.badge});
   final Episode episode;
   final Series? series;
   final String badge;
@@ -238,7 +229,7 @@ class _Billing extends StatelessWidget {
                     if (series != null)
                       Text(
                         series!.titleFor(s.lang).toUpperCase(),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
                         style: KText.forText(
@@ -260,11 +251,11 @@ class _Billing extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 5),
-                    KMetaLine([
-                      s.epShort(episode.episodeNumber),
-                      formatDuration(episode.duration),
-                      if (gate == Gate.premiumOnly) s.premiumOnlyLabel,
-                    ], style: KText.caption.copyWith(color: const Color(0xFFE6E0D9))),
+                    KMetaLine(
+                      [s.epShort(episode.episodeNumber), formatDuration(episode.duration)],
+                      maxLines: 2,
+                      style: KText.caption.copyWith(color: const Color(0xFFE6E0D9)),
+                    ),
                   ],
                 ),
               ),

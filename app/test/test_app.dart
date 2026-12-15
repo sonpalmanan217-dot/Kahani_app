@@ -27,6 +27,7 @@ class FileRepo implements ContentRepository {
 /// Values a returning viewer has in storage (skips onboarding).
 const returningViewer = <String, Object>{
   'onboarding_done_v3': true,
+  UserPrefs.kLegalAccepted: '2026-12-01T10:00:00.000Z',
   'language_v3': 'en',
   'interests_v3': <String>['mythology', 'suspense', 'horror'],
 };
@@ -62,6 +63,16 @@ Future<void> advance(WidgetTester tester, [Duration d = const Duration(seconds: 
 
 /// Splash (2 s) → wherever the app goes next.
 Future<void> passSplash(WidgetTester tester) => advance(tester, const Duration(milliseconds: 3200));
+
+/// Confirm the first-run sheet using the actual visible action.
+Future<void> agreeToNotice(WidgetTester tester) async {
+  final button = find.byKey(const ValueKey('accept-terms'));
+  expect(button, findsOneWidget);
+  await tester.ensureVisible(button);
+  await tester.pump();
+  await tester.tap(button);
+  await advance(tester, const Duration(milliseconds: 1400));
+}
 
 /// Switches the bottom tab without depending on tab bar labels.
 Future<void> goToTab(WidgetTester tester, AppTab tab) async {

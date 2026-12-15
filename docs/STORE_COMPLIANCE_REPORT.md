@@ -1,7 +1,9 @@
 # Kahani: pre-submission compliance report
 
+> **Free launch update, 15 December 2026.** The advertising, subscriptions, paid content and related store steps below describe the previous plan. Do not configure them for this version. The linked checklist supersedes conflicting setup and submission advice. See the [current release checklist](store/independent-audit/owner-checklist.md) and follow it for this release.
+
 Date: 2026-12-13. Covers the iPhone v1 (with Premium) and Android v1 (no Premium, closed test first) submissions.
-This was a read-only audit. No code or docs were changed; the only file written is this report.
+> Historical review. For current code, remaining blockers and the confirmed audience of teens and adults aged 13 or older, use the [independent audit](store/independent-audit/README.md) and [current store forms](store/forms.md). The original findings predate fixes. Do not paste historical form answers into either console.
 
 How to read it:
 - **Who: code** means a developer or agent changes files. **Who: owner** means someone clicks in a console, makes a decision or signs something.
@@ -10,14 +12,14 @@ How to read it:
 
 ## The short version
 
-1. **The app itself is in good shape.** Android gating, permissions, release guards, Sign in with Apple, signed-in account deletion, encryption and the "no tracking" answer all check out (section 4).
+1. **Use the current review for submission.** The earlier assessment of tracking, account deletion and release readiness has been superseded by [the updated findings](store/independent-audit/README.md).
 2. **The biggest risks are around the build, not in it:**
    - The server refuses Apple's sandbox Premium purchases (A1).
    - Guests can't delete their data (A2).
    - Share links on iPhone end at "Coming soon on iPhone" (A3).
    - The only finished screenshots in the repo show features the app doesn't have (B1).
-3. **Ads won't earn until three web and console fixes are done:** robots.txt blocks AdMob's crawler, app-ads.txt is empty, and the docs say the website fields can be left blank (M1–M3). Stores won't reject you for this, but you will earn almost nothing.
-4. **Several docs give conflicting answers.** Use `docs/store/forms.md` together with section 3 of this report as the only source for console answers. Do not use `docs/legal/README.md` steps 1–6 or the "Google Sites / Gmail / workers.dev" lines anywhere (B3).
+3. **Advertising setup.** The public robots file now allows crawling. Verify the seller record, developer website, consent messages and ad inventory before launch.
+4. **Several docs give conflicting answers.** Use `docs/store/forms.md` as the only source for console answers. Section 3 below is historical (monetized build) and must not be used for the free launch. Do not use `docs/legal/README.md` steps 1–6 or the "Google Sites / Gmail / workers.dev" lines anywhere (B3).
 
 ---
 
@@ -194,7 +196,7 @@ Grouped by area. Items marked **(cheap, do before iOS)** take an hour or less.
 | ID | What | Why (rule) | Exact fix | Who |
 |---|---|---|---|---|
 | F1 | No way to report an inappropriate ad **(cheap, do before iOS)** | Apple 2.5.18: apps with ads "must also include the ability for users to report any inappropriate or age-inappropriate ads". https://developer.apple.com/app-store/review/guidelines/#software-requirements | Add a "Report an ad" row in Profile next to Help & feedback, opening `supportMailto(subject: 'Report an ad')`. Optionally add a small "Report" text button beside the SPONSORED label on the native cards, kept outside the ad view. Add one line to `/support`. Mention it in the review notes (section 3 already includes it). | code |
-| F2 | No maximum ad content rating. AdMob's default allows MA ads, but the Play IARC rating will be about Teen | Play Ads policy: ads must suit the app's content rating. https://support.google.com/googleplay/android-developer/answer/9857753 | AdMob › Blocking controls › Max ad content rating = **T**. Block dating, gambling, sexual-health and get-rich-quick categories. Optional code: `RequestConfiguration(maxAdContentRating: MaxAdContentRating.t)` before `initialize()`. Do **not** set any child-directed tags. | owner |
+| F2 | Ad suitability for viewers aged 13 and over | [Google Play ads](https://support.google.com/googleplay/android-developer/answer/9857753) | All ad formats now request teen protections and non-personalised ads. Set the creative cap to T or stricter in AdMob and check sensitive categories, ad partners and applicable Families rules. Recheck the final rating. | owner |
 | F3 | The unlock is celebrated before the server confirms it, with only about 3 s of retries | AdMob rewarded policy (deliver the reward) https://support.google.com/admob/answer/7313578 | For the episode the ad was watched for, retry with backoff for about 15 s (1, 2, 3, 4, 5 s) and show "Confirming your unlock…" instead of "locked". If there is no Supabase uid, create the session before showing a rewarded ad. | code |
 | F4 | If AdMob has no ad, parts 3+ can't be unlocked at all (Android has no other way) | Product risk; AdMob and Play only if a reviewer reads it as broken | Add a server-capped "No ad right now: watch this part free" pass: 1 part, 2 per day, flag `NOFILL_PASS_ENABLED`, logged as `source='nofill'`. **Status:** server pass shipped (off); the app does not send `no_fill` yet. **Deferred to the next app update** (owner: app lane): the unlock sheet offers it when the rewarded ad reports no fill, then turn `NOFILL_PASS_ENABLED=true`. Until then keep it off. | code |
 | F5 | The Shorts native ad is clipped by `ClipRRect` (14 dp), which can trim the AdChoices corner | AdMob native guidelines https://support.google.com/admob/answer/6329638 | Put the rounding on an outer padded container, as `ad_break_screen.dart` does. Fix the wrong "template rounds itself" comments. | code |
@@ -205,7 +207,7 @@ Grouped by area. Items marked **(cheap, do before iOS)** take an hour or less.
 | ID | What | Why (rule) | Exact fix | Who |
 |---|---|---|---|---|
 | F7 | Live `/privacy`, `/terms`, `/support` and `/delete-account` describe Google Play Billing and Android Premium | Play Data safety accuracy https://support.google.com/googleplay/android-developer/answer/10787469 | Add "currently iPhone only" qualifiers. Privacy :25 "Premium is currently sold only in the iPhone app…". :170 "Google Play Billing (only once Premium is offered on Android)". ToS §7 opening line. support.md and delete-account.md:50. Run `npm run build:legal` and redeploy. Do it **before the Play production rollout**. | code (legal-docs owner) |
-| F8 | The policy says analytics and crash reports are "based on your consent… by continuing", but they start before the notice. `acceptOnLeave` counts leaving the screen as acceptance. "Share usage data" is on by default | Apple 5.1.1(ii) https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage; DPDP Act s.6 (enforceable around May 2027) | **Now (text only):** rewrite privacy-policy.md:141 as "Usage statistics and crash reports start on first launch and are on by default; turn them off any time in Profile › Share usage data." Extend `consentNotice` with "We collect usage stats and crash reports to improve Kahani (turn off in Profile)." **v1.1:** keep analytics, Crashlytics and `ads.init()` off until `legalAccepted`. Replace `acceptOnLeave` with acceptance on an explicit Play tap. | code |
+| F8 | Optional reporting and agreement | [Apple privacy](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) | The app now asks for explicit agreement to the 13-or-older notice. Optional reporting starts off. Verify the live wording, signed builds and provider behavior. | owner / code |
 | F9 | Turning off "Share usage data" doesn't delete the `analytics_users` row, but privacy-policy.md:149 implies it does | DPDP s.8(7) (around May 2027) | **Now:** reword line 149 (the switch stops collection; the record is deleted with the account or within 30 days on e-mail request). **Later:** add an `analytics_forget()` RPC called when the switch goes off. | code |
 | F10 | Retention promises aren't enforced: `rate_limits` view rows ("about 2 days") and Auth audit logs ("up to 90 days") | Accuracy of the privacy policy; DPDP retention | Add `delete from public.rate_limits where window_start < now() - interval '2 days'` to `retention_cleanup()`. Turn off the Auth audit-log table in Supabase, or prune it inside an exception block. **Never** add an audit-log delete to the user-delete trigger without a guard, because a permission error there would break all account deletion. | code / owner |
 | F11 | Small policy mismatches with the code: queue "500" (code says 1000); "an app code searched for" (no code is sent); "watch history not sent" (view counters are sent); Crashlytics "only if it crashes" (Firebase Sessions sends session events) | Apple 5.1.1(i); Play User Data https://support.google.com/googleplay/android-developer/answer/10144311 | Make the four wording fixes in privacy-policy.md:80, 90, 111 and 188. Test that with Share usage data OFF, no firebase-sessions traffic is sent. | code |
@@ -239,16 +241,16 @@ Grouped by area. Items marked **(cheap, do before iOS)** take an hour or less.
 
 | ID | What | Why (rule) | Exact fix | Who |
 |---|---|---|---|---|
-| L1 | US states (Utah from May 2026, Louisiana from Jul 2026) require store age signals. Android has no Play Age Signals and iOS has no Declared Age Range | State App Store Accountability Acts; https://developer.apple.com/support/age-assurance | Either leave the US out for v1, or add Declared Age Range (iOS) and Play Age Signals (Android) and block unverified minors in covered states. Get a legal check. | owner / code |
+| L1 | Store age signals and local age rules vary by territory | [Apple age assurance](https://developer.apple.com/support/age-assurance/) | Review applicable mechanisms before offering access in each market. The current notice is a viewer declaration only. | owner / code |
 | L2 | India IT Rules 2021 Part III: Kahani is probably a "publisher of online curated content" | IT Rules 2021 Rules 11, 18, 19 and the Appendix Code of Ethics | Within 30 days of launch, send MIB the Rule 18 publisher information. Publish a monthly grievance count on `/support`, even when it is zero. Add a per-series rating (U/UA7/UA13/UA16) with descriptors, shown on the series page and briefly at the start of each part. Get a lawyer's view. | owner / code |
 | L3 | Mythology and Devotional sit next to Horror, and Hermes agents with `review.write` can publish with no human review | BNS s.298/299; IT Rules Code of Ethics; Apple 1.1.1 | Give `review.write` to human editors only. Add a short pre-publish checklist for religious content (no horror framing of deities, no mockery, sources for "untold" claims). | owner |
 | L4 | No policy on labelling AI-generated or dramatised content | IT Rules 2026 amendment on synthetic content; Play Deceptive Behavior | Decide a policy. Add a "Dramatisation" or "AI-generated visuals" field shown in the player. Ban synthetic depictions of real living people in Facts and History. | owner / code |
-| L5 | DPDP rights: guests need an identifier (Rule 14). Notice and age gate (Rules 3 and 10) from about 13 May 2027 | DPDP Rules 2025 https://dpdpa.com/DPDP_Rules_2025_English_only.pdf | A2 (Kahani ID) covers Rule 14. Before May 2027, add a standalone itemised notice, a neutral birth-year screen and an unticked analytics choice. | code |
+| L5 | Indian privacy obligations for teen viewers | [DPDP Act](https://www.meity.gov.in/static/uploads/2024/02/Digital-Personal-Data-Protection-Act-2023.pdf) and [commencement](https://www.meity.gov.in/static/uploads/2025/11/c56ceae6c383460ca69577428d36828b.pdf#page=2) | Review the timing and scope of parental consent, tracking and advertising restrictions with qualified counsel. Review guest IDs and account activity too. A self-declaration cannot establish parental permission. | owner / code |
 | L6 | Google Play trader status for the personal account; ad income counts as trading | https://support.google.com/googleplay/android-developer/answer/17594752 | Decide before **1 Feb 2027**. Options: declare as a trader with a business address and phone; move to an organisation account; or leave out EEA and UK and declare non-trader. Never declare non-trader while distributing in the EEA or UK. Confirm `com.kahani.kahani` shows "Registered". | owner |
 
 ---
 
-## 3. Owner console answers (consistent with the code as of today)
+## 3. Owner console answers for the monetized build (historical, do not use for the free launch)
 
 Source: `docs/store/forms.md`, corrected where this audit found problems. Corrections are marked ⚠.
 
@@ -300,13 +302,13 @@ Source: `docs/store/forms.md`, corrected where this audit found problems. Correc
 Before saving, compare against Google's "Google Mobile Ads SDK: Data disclosure for Google Play's Data safety section" page and add any type it lists that is missing here.
 
 **Ads and advertising ID**
-- Contains ads: **Yes**.
-- Uses advertising ID: **Yes**. Purposes: Advertising or marketing; Analytics; Fraud prevention, security and compliance. Keep `AD_ID` in the manifest.
+- Contains ads: **Yes** (monetized build only; the free launch answers **No**, see `docs/store/forms.md`).
+- The updated Android manifest removes `AD_ID` and three AdServices permissions. Verify actual SDK use and the signed splits before answering. See [the current Google Play answers](store/forms.md#google-play) (Advertising ID).
 
 **Target audience and content**
-- Age groups: **18 and over only**.
-- Could the listing unintentionally appeal to children: **No**.
-- Don't claim age verification anywhere (the gate is a continue-to-accept notice).
+- Choose **13–15**, **16–17** and **18 and over**. Leave younger groups unselected.
+- Review the actual listing for appeal to children and check local Families obligations.
+- Describe the age confirmation as a self-declaration. No birthday or verified parental permission is collected.
 
 **Content rating (IARC)**
 
@@ -361,32 +363,11 @@ Expected result: about Teen / PEGI 12–16. Don't soften the answers.
 ### 3.3 App Store Connect (iPhone v1, with Premium)
 
 **App Privacy**
-- **Data Used to Track You: none.** Keep `ASK_IOS_TRACKING` unset.
-
-| Data type | Purposes | Linked | Tracking |
-|---|---|---|---|
-| Email address | App Functionality | Yes | No |
-| Name | App Functionality | Yes | No |
-| User ID | App Functionality; Analytics | Yes | No |
-| Device ID | App Functionality; Analytics; Third-Party Advertising | **Yes** (⚠ ignore README "No") | No |
-| Purchase history | App Functionality; Analytics | Yes | No |
-| Coarse location | Third-Party Advertising; Analytics | No | No |
-| Product interaction | Third-Party Advertising; Analytics; App Functionality | Yes | No |
-| Advertising data | Third-Party Advertising; Analytics | Yes | No |
-| Crash data | App Functionality; Analytics; Third-Party Advertising | Yes | No |
-| Performance data | Third-Party Advertising; Analytics | No | No |
-| Other diagnostic data | App Functionality; Analytics; Third-Party Advertising | Yes | No |
-| Search history, browsing, contacts, user content, photos/videos, audio, health, sensitive, phone, precise location, financial info | Not collected | | |
-
-Before saving, run Xcode › Archive › Generate Privacy Report and make sure the label covers everything it lists.
+Use [the current App Privacy worksheet](store/forms.md#apple-app-privacy) and the signed Xcode archive. The earlier table assumed the absence of an iOS prompt established the tracking answer. Verify SDK behavior and processor terms across identifiers, ad data, approximate location, product interaction and diagnostics. Keep `ASK_IOS_TRACKING` off.
 
 **Age rating**
-- Parental controls: No. Age assurance: No. Unrestricted web: No. UGC: No. Messaging: No. Advertising: **Yes**.
-- Cartoon/fantasy violence: Infrequent/Mild. Realistic violence: Infrequent/Mild. Prolonged graphic violence: None.
-- Horror/fear: **Frequent/Intense**.
-- Mature/suggestive themes: Infrequent/Mild.
-- Profanity, sexual content, drugs, medical, gambling, contests, loot boxes: None.
-- Then set the **age rating override to 18+**. Note that Apple blocks 18+ downloads in Australia, Brazil and Singapore for users who haven't verified their age. That's expected.
+- Rate the actual stories, features and ads. The demo catalogue cannot establish the final result.
+- The viewer declares they are 13 or older. The app has no independent verification. If Apple's calculated result is below the Terms minimum, use the appropriate higher rating. Retain a higher result.
 
 **Export compliance**
 - `ITSAppUsesNonExemptEncryption=false` is already in Info.plist, so the per-build question won't appear. If asked: uses encryption **Yes**, exempt **Yes**.
@@ -435,7 +416,7 @@ Account deletion: signed-in users: Profile tab > Delete account (bottom of the p
 
 Reporting ads: Profile > Report an ad (e-mails hello@tracksync.dev), or the AdChoices "Report this ad" option on every ad.
 
-Kahani is for users 18+. Ads use Google AdMob without App Tracking Transparency; the app never requests tracking permission.
+Kahani is intended for teens and adults aged 13 or older. The release configuration requests non-personalised ads with teen protections for everyone and disables the iOS tracking prompt.
 
 Contact: hello@tracksync.dev
 ```
@@ -446,16 +427,16 @@ Keep the "Delete my data" and "Report an ad" sentences only if A2 and F1 ship in
 ## 4. Checked and already compliant
 
 - **Android Premium gating.** No RevenueCat Android key. `PremiumService.available=false` hides the Home pill, unlock-sheet Premium, ad break, Profile card and login benefit. Exclusive series are hidden. BILLING is removed with `tools:node="remove"`, and `build_release.sh` enforces the pairing. This matches Data safety "Purchase history: No" and IARC "Digital purchases: No".
-- **Android build.** The current release APK has targetSdk 36 and minSdk 24, passes the 16 KB `zipalign -P 16` check, and declares only non-restricted permissions (no restricted-permission forms needed). AD_ID is present, matching the "Yes" answer. ⚠ Re-check 16 KB alignment and the merged manifest on the final **AAB**; none has been built yet.
+- **Android build.** The inspected APK targeted API 36 with minimum API 24 and passed the 16 KB alignment check. The updated merged manifests omit the advertising ID and three AdServices permissions. Repeat both checks on the signed bundle and verify actual SDK data transfers before filing.
 - **Release guards.** The demo feed is refused in release (`ALLOW_DEMO_FEED`), test ad units are refused in release, the debug banner is off, the QA gallery is compiled out, and `flutter analyze` and `flutter test` pass. `app/config/prod.json` has the correct live URLs, support e-mail and share host.
-- **Legal pages live.** `/privacy`, `/terms`, `/delete-account` and `/support` all return 200, name the developer and give hello@tracksync.dev. The in-app Terms and Privacy links match the console URLs.
+- **Legal pages.** On 15 December 2026 the four approved pages were published. All four matched the generated HTML. See the [verification record](store/independent-audit/verification-2026-12-15.md).
 - **Sign in with Apple.** Present and required (Guideline 4.8), with entitlement, nonce and iOS-only button. Signed-in account deletion exists in the app, is subscription-aware and revokes Apple tokens once the secrets are set.
-- **Tracking.** No ATT prompt, ATT code compiled out, IDFA all zeros. Google's own SDK privacy manifest marks only the IDFA as tracking, so "Data Used to Track You: none" is correct. UMP consent gates ad requests. SKAdNetwork IDs are not tracking.
-- **Rewarded-ad user ID to Google (SSV).** This is service-provider use, so "User IDs shared: No" is defensible on Play.
-- **Encryption and export.** All traffic is HTTPS (ATS allows only localhost for offline playback). The exemption claim is correct.
+- **Tracking.** Cross-app tracking requires separate verification. Keep the release prompt off and ensure the app and SDKs avoid tracking under Apple’s definition.
+- **Reward verification.** Check the processor agreement and disclosures for the Kahani user ID and episode ID sent for verification.
+- **Encryption and export.** Confirm the classification for TLS, offline playback and third-party frameworks before filing.
 - **Paywall disclosures (3.1.2).** Price per period, trial and billing note, auto-renew text, Restore, and Terms and Privacy links are all present.
 - **Ad placement.** Interstitials come only between episodes, every 3 or more completed parts and at least 3 minutes apart, never mid-story or on launch or exit, and never for Premium. The ad-break fallback has a 5 s skip (Play bans only ads that can't be closed after 15 s). Shorts pre-building the next ad page doesn't create fake impressions, since AdMob counts on first visible pixel.
-- **Rating answers.** The IARC and Apple answers are honest and on the strict side (horror frightening or intense), and Apple gets the 18+ override.
+- **Rating answers.** Confirm the final catalogue, actual frequency and intensity of frightening scenes, ad settings and regional ratings before completing either form.
 - **Play store text.** `docs/store/play-listing.md` has no Premium, ad-free or exclusive wording, uses Instagram only as descriptive text, and forbids the Instagram logo.
 - **Hermes agent API.** It is operator-only, scoped, and returns no personal data by default. Not a store issue.
 - **Content safety.** The current posters and screenshots show respectful, abstract devotional art with no deity gore. Religious content rules exist in `VIDEO_BOT_BRIEF.md`, and uploads land as `pending_review` (but see L3 about agent approval rights).

@@ -10,6 +10,7 @@ import { Alert, Empty, Field, PageHead, Seg, SkeletonRows, Spinner, StatusBadge 
 import { formatIst, istLocalToIso, isoToIstLocal } from '../lib/ist';
 import { mergePackaged } from '../lib/saveRows';
 import { useAsync } from '../lib/useAsync';
+import { launchIssue } from '../lib/access';
 import { isValidId, slugify, validateShort, type Errors } from '../lib/validation';
 
 export default function ShortEdit() {
@@ -56,6 +57,16 @@ export default function ShortEdit() {
 
   const save = async (statusOverride?: Status) => {
     const row = { ...s, status: statusOverride ?? s.status };
+    if (row.status === 'published') {
+      const issue = launchIssue(series.data?.find((x) => x.id === row.series_id));
+      if (issue) return setErr(issue);
+      if (row.episode_id) {
+        const part = episodes.data?.find((x) => x.id === row.episode_id && x.series_id === row.series_id);
+        if (!part || part.access !== 'free' || part.status !== 'published') {
+          return setErr('Link this Short to a published free episode in the same series.');
+        }
+      }
+    }
     const e = validateShort({ ...row, publish_at_local: publishLocal });
     setErrors(e);
     if (Object.keys(e).length) return setErr('Please fix the highlighted fields.');

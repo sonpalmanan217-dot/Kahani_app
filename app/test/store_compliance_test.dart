@@ -1,11 +1,7 @@
-// Store-compliance guards: platform store wording, stale ads, SSV user id,
-// release demo-feed guard, hidden reminder, no placeholder trial, no invite
-// reward, first-run Terms & Privacy notice, usage-data opt-out, configured
-// legal links only.
+// Store guards for the free launch, privacy controls, access and legal links.
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -16,12 +12,10 @@ import 'package:kahani/config.dart';
 import 'package:kahani/data/content_repository.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/insta/from_insta_screen.dart';
-import 'package:kahani/screens/money/premium_screen.dart';
 import 'package:kahani/screens/onboarding/interests_screen.dart';
 import 'package:kahani/screens/onboarding/splash_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
 import 'package:kahani/screens/series/series_screen.dart';
-import 'package:kahani/services/ad_service.dart';
 import 'package:kahani/services/analytics.dart';
 import 'package:kahani/services/crash_reporting.dart';
 import 'package:kahani/state/catalog.dart';
@@ -33,61 +27,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'test_app.dart';
 
 void main() {
-  group('store names follow the platform', () {
-    tearDown(() => debugDefaultTargetPlatformOverride = null);
-
-    for (final s in [S.en, S.hi]) {
-      test('iPhone (${s.lang}): Apple wording, never Play Store', () {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        final texts = [s.autoRenewNote, s.thenPrice('₹999/yr'), s.deleteAccountBody];
-        for (final t in texts) {
-          expect(t, isNot(contains('Play')));
-          expect(t, contains('App Store'));
-        }
-        expect(s.autoRenewNote, contains('Apple ID'));
-        if (s == S.en) expect(s.autoRenewNote, startsWith('Payment will be charged to your Apple ID account'));
-      });
-
-      test('Android (${s.lang}): Google Play, never App Store', () {
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        for (final t in [s.autoRenewNote, s.thenPrice('₹999/yr'), s.deleteAccountBody]) {
-          expect(t, isNot(contains('App Store')));
-          expect(t, isNot(contains('Apple')));
-          expect(t, contains('Google Play'));
-        }
-      });
-    }
-  });
-
-  group('ads', () {
-    test('cached ads expire after 55 minutes', () {
-      final t0 = DateTime(2026, 1, 1, 12);
-      expect(AdService.maxAdAge, const Duration(minutes: 55));
-      expect(AdService.isStale(t0, t0.add(const Duration(minutes: 54, seconds: 59))), isFalse);
-      expect(AdService.isStale(t0, t0.add(const Duration(minutes: 55))), isTrue);
-      expect(AdService.isStale(t0, t0.add(const Duration(hours: 3))), isTrue);
+  for (final s in [S.en, S.hi]) {
+    test('deletion copy is accurate for free viewers in ${s.lang}', () {
+      for (final text in [s.deleteAccountBody, s.deleteMyDataBody]) {
+        expect(
+          text,
+          isNot(
+            matches(RegExp('Premium|Apple ID|App Store|Google Play|अनलॉक|unlock|subscription', caseSensitive: false)),
+          ),
+        );
+      }
     });
-
-    test('the release test-unit guard covers the banner too', () {
-      expect(AppConfig.bannerUnitId, startsWith(AppConfig.testAdPublisher));
-      expect(AppConfig.usesTestAdUnits, isTrue);
-    });
-
-    test('no NextUp ad or rewarded ad before the SDK is ready', () {
-      final ads = AdService(isPremium: () => false, userId: () => null);
-      ads.preloadNextUpAd(); // ads off: no-op, no crash
-      expect(ads.takeNextUpAd(), isNull);
-      expect(ads.rewardedReady, isFalse);
-      // No server-checked playback in tests (no backend): no user id needed.
-      expect(AppConfig.securePlayback, isFalse);
-      expect(ads.ssvUserReady, isTrue);
-      var notified = 0;
-      ads.addListener(() => notified++);
-      ads.userChanged();
-      expect(notified, 1);
-      ads.dispose();
-    });
-  });
+  }
 
   group('content', () {
     test('release builds refuse the demo feed unless allowed', () {
@@ -123,14 +74,13 @@ void main() {
     expect(UserPrefs.remindersAvailable, isFalse);
   });
 
-  testWidgets('paywall without a store package never promises a free trial', (tester) async {
+  testWidgets('Profile offers no subscription, restore or ad settings', (tester) async {
     await bootApp(tester, storage: returningViewer);
     await passSplash(tester);
-    unawaited(AppNav.navigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const PremiumScreen())));
-    await advance(tester);
-    expect(find.byType(PremiumScreen), findsOneWidget);
-    expect(find.textContaining('free trial'), findsNothing);
-    expect(find.text(S.en.subscribe), findsOneWidget);
+    await goToTab(tester, AppTab.profile);
+    for (final text in [S.en.goPremium, S.en.subscribe, S.en.tryFree, S.en.privacySettings, S.en.reportAd]) {
+      expect(find.text(text), findsNothing);
+    }
     expectNoErrors(tester);
     await shutDown(tester);
   });
@@ -236,17 +186,6 @@ void main() {
       expectNoErrors(tester);
       await shutDown(tester);
     });
-
-    testWidgets('paywall: no Terms / Privacy links when not configured', (tester) async {
-      await bootApp(tester, storage: returningViewer);
-      await passSplash(tester);
-      unawaited(AppNav.navigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const PremiumScreen())));
-      await advance(tester);
-      expect(find.text(S.en.termsShort), findsNothing);
-      expect(find.text(S.en.privacyShort), findsNothing);
-      expectNoErrors(tester);
-      await shutDown(tester);
-    });
   });
 
   // ---------------------------------------------------------------- consent notice
@@ -254,22 +193,31 @@ void main() {
   group('first-run Terms & Privacy notice', () {
     tearDown(_clearLegalOverrides);
 
-    testWidgets('new viewer: Interests shows it with tappable links; Skip records acceptance', (tester) async {
+    testWidgets('new viewer: Skip presents tappable legal links and requires explicit agreement', (tester) async {
       _setLegalOverrides();
       final prefs = await bootApp(tester);
       await passSplash(tester);
       expect(find.byType(InterestsScreen), findsOneWidget);
       expect(prefs.legalAccepted, isFalse);
+      await tester.tap(find.text(S.en.skip));
+      await advance(tester);
+      expect(prefs.onboardingDone, isFalse);
+      expect(prefs.legalAccepted, isFalse);
       final notice = find.byKey(const ValueKey('legal-notice'));
       expect(notice, findsOneWidget);
       expect(_noticeText(tester), S.en.consentNotice.replaceAll('Privacy Policy', 'Privacy Policy'));
-      expect(S.en.consentNotice, contains('18 or older'));
+      expect(_noticeText(tester), contains('13 or older'));
+      expect(_noticeText(tester), isNot(contains('18')));
       final links = _linkSpans(tester);
       expect(links.keys, containsAll([S.en.terms, 'Privacy Policy']));
+      for (final label in [S.en.agreeAndContinue, S.en.cancel]) {
+        expect(find.bySemanticsLabel(label), findsOneWidget, reason: 'Announce "$label" only once');
+      }
 
-      await tester.tap(find.text(S.en.skip));
-      await advance(tester, const Duration(seconds: 2));
+      await agreeToNotice(tester);
       expect(prefs.legalAccepted, isTrue);
+      expect(prefs.onboardingDone, isTrue);
+      expect(prefs.shareUsageData, isFalse);
       expect(prefs.legalAcceptedAt, isNotNull);
       expect(tester.takeException(), isNull);
       await shutDown(tester);
@@ -278,6 +226,8 @@ void main() {
     testWidgets('links not configured: the notice is plain text (no dead links)', (tester) async {
       await bootApp(tester);
       await passSplash(tester);
+      await tester.tap(find.text(S.en.skip));
+      await advance(tester);
       expect(find.byKey(const ValueKey('legal-notice')), findsOneWidget);
       expect(_linkSpans(tester), isEmpty);
       expectNoErrors(tester);
@@ -293,37 +243,48 @@ void main() {
       await shutDown(tester);
     });
 
-    testWidgets('first open from an Instagram link: FromInsta shows it; leaving accepts', (tester) async {
+    testWidgets('closing a first-run code link never accepts terms or completes setup', (tester) async {
       final prefs = await bootApp(tester);
       tester.element(find.byType(SplashScreen)).read<DeepLinkController>().handle(Uri.parse('kahani://code/K482'));
       await passSplash(tester);
-      expect(find.byType(FromInstaScreen), findsOneWidget);
+      expect(find.byType(FromInstaScreen), findsNothing);
       expect(find.byKey(const ValueKey('legal-notice')), findsOneWidget);
       expect(prefs.legalAccepted, isFalse);
-
       AppNav.navigatorKey.currentState!.pop();
       await advance(tester);
-      expect(find.byType(FromInstaScreen), findsNothing);
-      expect(prefs.legalAccepted, isTrue);
-      expectNoErrors(tester);
-      await shutDown(tester);
-    });
-
-    testWidgets('first open from a link: a page pushed on top (a part) also accepts', (tester) async {
-      final prefs = await bootApp(tester);
-      tester.element(find.byType(SplashScreen)).read<DeepLinkController>().handle(Uri.parse('kahani://code/K482'));
-      await passSplash(tester);
-      expect(find.byType(FromInstaScreen), findsOneWidget);
+      expect(find.byType(InterestsScreen), findsOneWidget);
+      expect(prefs.onboardingDone, isFalse);
       expect(prefs.legalAccepted, isFalse);
+      expect(Analytics.I.held, isTrue);
+      expectNoErrors(tester);
+      await shutDown(tester);
+      expect(prefs.legalAccepted, isFalse);
+    });
 
-      unawaited(AppNav.navigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const SizedBox())));
+    testWidgets('pushing a route over the notice and cancelling leave acceptance unchanged', (tester) async {
+      final prefs = await bootApp(tester);
+      await passSplash(tester);
+      await tester.tap(find.text(S.en.skip));
       await advance(tester);
+      final nav = AppNav.navigatorKey.currentState!;
+      unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const SizedBox())));
+      await advance(tester);
+      expect(prefs.legalAccepted, isFalse);
+      nav.pop();
+      await advance(tester);
+      await tester.tap(find.text(S.en.cancel));
+      await advance(tester);
+      expect(prefs.legalAccepted, isFalse);
+      expect(prefs.onboardingDone, isFalse);
+      await tester.tap(find.text(S.en.skip));
+      await advance(tester);
+      await agreeToNotice(tester);
       expect(prefs.legalAccepted, isTrue);
       expectNoErrors(tester);
       await shutDown(tester);
     });
 
-    testWidgets('first open from a series link: Series shows it', (tester) async {
+    testWidgets('first open from a series link waits for explicit agreement', (tester) async {
       final prefs = await bootApp(tester);
       final catalog = tester.element(find.byType(SplashScreen)).read<Catalog>();
       await catalog.whenReady();
@@ -332,12 +293,57 @@ void main() {
           .read<DeepLinkController>()
           .handle(Uri.parse('kahani://series/${catalog.series.first.id}'));
       await passSplash(tester);
-      expect(find.byType(SeriesScreen), findsOneWidget);
+      expect(find.byType(SeriesScreen), findsNothing);
       expect(find.byKey(const ValueKey('legal-notice')), findsOneWidget);
       expect(prefs.legalAccepted, isFalse);
+      await agreeToNotice(tester);
+      expect(find.byType(SeriesScreen), findsOneWidget);
+      expect(prefs.legalAccepted, isTrue);
       expectNoErrors(tester);
       await shutDown(tester);
+    });
+
+    testWidgets('a v1 dismissal cannot count as affirmative consent on upgrade', (tester) async {
+      final prefs = await bootApp(
+        tester,
+        storage: {'onboarding_done_v3': true, 'legal_accepted_v1': '2026-12-01T10:00:00.000Z', 'share_usage_v1': true},
+      );
+      await passSplash(tester);
+      expect(prefs.legalAccepted, isFalse);
+      expect(prefs.shareUsageData, isFalse);
+      await agreeToNotice(tester);
       expect(prefs.legalAccepted, isTrue);
+      expect(prefs.shareUsageData, isFalse);
+      expect(Analytics.I.allowed, isFalse);
+      expectNoErrors(tester);
+      await shutDown(tester);
+    });
+
+    testWidgets('the previous adult notice cannot skip the teen terms or carry over optional reporting', (
+      tester,
+    ) async {
+      final prefs = await bootApp(
+        tester,
+        storage: {
+          'onboarding_done_v3': true,
+          'legal_accepted_v2': '2026-12-01T10:00:00.000Z',
+          'share_usage_opt_in_v2': true,
+          'my_list_v3': <String>['saved-story'],
+        },
+      );
+      await passSplash(tester);
+      expect(_noticeText(tester), contains('13 or older'));
+      expect(prefs.legalAccepted, isFalse);
+      expect(Analytics.I.held, isTrue);
+      expect(Analytics.I.allowed, isFalse);
+      await agreeToNotice(tester);
+      expect(prefs.legalAccepted, isTrue);
+      expect(prefs.myList, contains('saved-story'));
+      expect(prefs.shareUsageData, isFalse);
+      expect(Analytics.I.allowed, isFalse);
+      expect(UserPrefs(prefs.raw).legalAccepted, isTrue);
+      expectNoErrors(tester);
+      await shutDown(tester);
     });
 
     test('acceptance keeps the first time', () async {
@@ -360,9 +366,8 @@ void main() {
     test('Crashlytics is off natively until the Dart side turns it on (after the notice)', () {
       final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
       expect(
-        RegExp(
-          r'<meta-data\s+android:name="firebase_crashlytics_collection_enabled"\s+android:value="false"\s*/>',
-        ).hasMatch(manifest),
+        RegExp(r'<meta-data\s+android:name="firebase_crashlytics_collection_enabled"\s+android:value="false"\s*/>')
+            .hasMatch(manifest),
         isTrue,
         reason: 'AndroidManifest.xml must default Crashlytics collection to off',
       );
@@ -374,11 +379,13 @@ void main() {
       );
     });
 
-    test('on by default, saved', () async {
-      SharedPreferences.setMockInitialValues({});
+    test('usage sharing requires explicit opt-in, even for a legacy default', () async {
+      SharedPreferences.setMockInitialValues({'share_usage_v1': true});
       final sp = await SharedPreferences.getInstance();
       final prefs = UserPrefs(sp);
-      expect(prefs.shareUsageData, isTrue);
+      expect(prefs.shareUsageData, isFalse);
+      await prefs.setShareUsageData(true);
+      expect(UserPrefs(sp).shareUsageData, isTrue);
       await prefs.setShareUsageData(false);
       expect(UserPrefs(sp).shareUsageData, isFalse);
     });
@@ -536,7 +543,11 @@ void main() {
     testWidgets('Profile switch turns analytics and crash reports off and on', (tester) async {
       final prefs = await bootApp(
         tester,
-        storage: {...returningViewer, UserPrefs.kLegalAccepted: '2026-12-01T10:00:00.000Z'},
+        storage: {
+          ...returningViewer,
+          UserPrefs.kShareUsage: true,
+          UserPrefs.kLegalAccepted: '2026-12-01T10:00:00.000Z',
+        },
       );
       await passSplash(tester);
       expect(Analytics.I.allowed, isTrue);
@@ -559,22 +570,20 @@ void main() {
     });
 
     testWidgets('crash reports stay off until the first-run notice is accepted', (tester) async {
-      final prefs = await bootApp(tester, storage: returningViewer);
+      final prefs = await bootApp(tester);
       await passSplash(tester);
       expect(prefs.legalAccepted, isFalse);
-      expect(Analytics.I.held, isTrue, reason: 'events only in memory');
-      await goToTab(tester, AppTab.profile);
-      await _scrollProfileToEnd(tester);
-      await tester.tap(find.text(S.en.shareUsageData));
+      expect(Analytics.I.held, isTrue);
+      await prefs.setShareUsageData(true);
       await advance(tester);
-      await tester.tap(find.text(S.en.shareUsageData));
-      await advance(tester);
-      expect(prefs.shareUsageData, isTrue);
       expect(CrashReporting.collecting, isFalse, reason: 'switch on, notice not accepted yet');
-      await prefs.acceptLegal();
+      await tester.tap(find.text(S.en.skip));
       await advance(tester);
+      await agreeToNotice(tester);
       expect(CrashReporting.collecting, isTrue);
       expect(Analytics.I.held, isFalse);
+      await prefs.setShareUsageData(false);
+      expect(CrashReporting.collecting, isFalse);
       expectNoErrors(tester);
       await shutDown(tester);
     });

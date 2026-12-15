@@ -140,6 +140,12 @@ class OfflineKeyVault {
   final Future<Directory> Function() _baseDir;
   Uint8List? _secret;
 
+  Future<void> erase() async {
+    _secret = null;
+    final file = File('${(await _baseDir()).path}/secure/offline.key');
+    if (await file.exists()) await file.delete();
+  }
+
   Future<Uint8List> _loadSecret() async {
     final cached = _secret;
     if (cached != null) return cached;
@@ -188,14 +194,15 @@ class OfflineKeyVault {
 ///   episode folder are served; anything else (`..`, other files) is 404.
 /// * `key.bin` is decrypted in memory from `key.sealed` ([OfflineKeyVault]).
 class OfflineHlsServer {
-  OfflineHlsServer({required this.root, required this.vault, String? token}) : token = token ?? _newToken();
+  OfflineHlsServer({required this.root, required this.vault, String? token}) : _token = token ?? _newToken();
 
   /// Folder holding one sub-folder per downloaded episode.
   final Future<Directory> Function() root;
   final OfflineKeyVault vault;
 
   /// Per-session secret path segment.
-  final String token;
+  String _token;
+  String get token => _token;
 
   HttpServer? _server;
   Future<HttpServer>? _starting;
@@ -224,9 +231,20 @@ class OfflineHlsServer {
   }
 
   Future<void> close() async {
+    // A URL request can be waiting for bind(). Drain it before removing
+    // the previous viewer's files and use a fresh capability on restart.
+    final starting = _starting;
+    if (starting != null) {
+      try {
+        await starting;
+      } catch (_) {
+        // A failed bind has no server to close.
+      }
+    }
     final s = _server;
     _server = null;
     _starting = null;
+    _token = _newToken();
     await s?.close(force: true);
   }
 

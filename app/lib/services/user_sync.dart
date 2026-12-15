@@ -14,9 +14,9 @@ import 'supabase_headers.dart';
 ///
 /// * Only when signed in (Google, Apple or phone; not anonymous, not demo).
 ///   A sign-in that switches to an existing account (new user id) pulls that
-///   account and merges it with what is on this phone.
+///   account and can merge only the current guest's data.
 /// * On sign-in: pulls `user_list`, `user_likes`, `user_progress` and merges
-///   them into [UserPrefs] (never deletes local data), then uploads whatever
+///   them into this viewer's [UserPrefs], then uploads whatever
 ///   the server is missing.
 /// * Afterwards changes are batched: at most one upload every [interval]
 ///   (30 s) while things change, plus [flushNow] when the app goes to the
@@ -35,6 +35,7 @@ class UserSyncService {
     http.Client? client,
     bool? enabled,
     this.interval = const Duration(seconds: 30),
+    this.onViewerCleared,
     String? Function(String id)? kindOf,
   }) : _client = client ?? http.Client(),
        _enabled = enabled ?? AppConfig.hasBackend,
@@ -45,6 +46,12 @@ class UserSyncService {
   final http.Client _client;
   final bool _enabled;
   final Duration interval;
+  final void Function()? onViewerCleared;
+  static const _ownerKey = 'local_viewer_owner_v1';
+  String? _viewer;
+  bool _wasGuest = false;
+  int _epoch = 0;
+  int _jobEpoch = 0;
 
   /// 'episode', 'short' or null (unknown id: not synced). Likes hold both kinds.
   String? Function(String id) _kindOf;
@@ -74,16 +81,37 @@ class UserSyncService {
   }
 
   void _onAuth() {
-    if (!active) {
-      _syncedUser = null;
-      _timer?.cancel();
-      _timer = null;
-      return;
-    }
     final uid = auth.userId;
-    if (uid == _syncedUser) return;
-    _syncedUser = uid;
-    unawaited(_serial(_pullAndMerge));
+    final target = active ? uid : null;
+    final previous = _viewer ?? prefs.raw.getString(_ownerKey);
+    // start() runs after local session restoration. An older owner's marker
+    // without a restored session must also be cleared when offline.
+    if (previous == uid && _viewer == uid && target == _syncedUser) return;
+    // Only a live guest upgraded in this session can contribute guest data.
+    // A different stored ID on cold start is never implicitly merged.
+    final upgrading = _wasGuest && _viewer != null && target != null;
+    _epoch++;
+    _viewer = uid;
+    _wasGuest = auth.isServerGuest;
+    _syncedUser = null;
+    _timer?.cancel();
+    _timer = null;
+    _list = {};
+    _likes = {};
+    _progress = {};
+    _completed = {};
+    _viewed.clear();
+    if (previous != null && previous != uid && !upgrading) {
+      onViewerCleared?.call();
+      prefs.clearViewer();
+    }
+    if (uid == null) {
+      unawaited(prefs.raw.remove(_ownerKey));
+    } else {
+      unawaited(prefs.raw.setString(_ownerKey, uid));
+    }
+    _syncedUser = target;
+    if (target != null) unawaited(_serial(_pullAndMerge));
   }
 
   void _onPrefs() {
@@ -104,7 +132,16 @@ class UserSyncService {
 
   Future<void> _serial(Future<void> Function() job) {
     final prev = _running ?? Future<void>.value();
-    final next = prev.then((_) => job()).catchError((Object e) => debugPrint('Sync failed: ${e.runtimeType}'));
+    final epoch = _epoch;
+    final next = prev
+        .then<void>((_) async {
+          if (epoch != _epoch || !active) return;
+          _jobEpoch = epoch;
+          await job();
+        })
+        .catchError((Object e) {
+          if (epoch == _epoch) debugPrint('Sync failed: ${e.runtimeType}');
+        });
     _running = next;
     return next;
   }
@@ -118,8 +155,11 @@ class UserSyncService {
     Object? body,
     String? prefer,
   }) async {
+    final epoch = path == 'rpc/bump_view' ? _epoch : _jobEpoch;
+    if (epoch != _epoch) throw StateError('viewer changed');
     final jwt = await auth.validAccessToken();
     if (jwt == null) throw StateError('no session');
+    if (epoch != _epoch) throw StateError('viewer changed');
     final uri = Uri.parse('${AppConfig.supabaseUrl}/rest/v1/$path').replace(queryParameters: query);
     final req = http.Request(method, uri)
       ..headers.addAll({
@@ -129,6 +169,7 @@ class UserSyncService {
       });
     if (body != null) req.body = jsonEncode(body);
     final res = await http.Response.fromStream(await _client.send(req).timeout(const Duration(seconds: 20)));
+    if (epoch != _epoch) throw StateError('viewer changed');
     if (res.statusCode >= 300) throw http.ClientException('$method $path: HTTP ${res.statusCode}');
     return res;
   }
@@ -145,6 +186,7 @@ class UserSyncService {
     final list = await _select('user_list', 'series_id');
     final likes = await _select('user_likes', 'episode_id,kind');
     final progress = await _select('user_progress', 'episode_id,position_sec,completed');
+    if (_jobEpoch != _epoch) return;
     _list = {for (final r in list) '${r['series_id']}'};
     _likes = {for (final r in likes) '${r['episode_id']}'};
     _progress = {};
@@ -165,7 +207,7 @@ class UserSyncService {
 
   Future<void> _push() async {
     final uid = auth.userId;
-    if (uid == null || !active) return;
+    if (_jobEpoch != _epoch || uid == null || !active) return;
 
     // My List.
     final list = prefs.myList;
@@ -231,6 +273,7 @@ class UserSyncService {
     final known = _likes.where((id) => _kindOf(id) != null).toSet();
     var failures = 0;
     for (final id in likes.difference(known).followedBy(known.difference(likes)).toList()) {
+      if (_jobEpoch != _epoch) return;
       final want = likes.contains(id);
       try {
         var liked = await _toggleLike(id);
@@ -268,6 +311,7 @@ class UserSyncService {
   /// [kind] is 'episode' or 'short'.
   void reportView(String episodeId, {String kind = 'episode'}) {
     if (!_enabled || !_viewed.add(episodeId)) return;
+    final epoch = _epoch;
     unawaited(
       _rest(
         'POST',
@@ -277,7 +321,7 @@ class UserSyncService {
       ).then<void>(
         (_) {},
         onError: (Object e) {
-          _viewed.remove(episodeId); // try again on the next play
+          if (epoch == _epoch) _viewed.remove(episodeId); // try again on the next play
           debugPrint('bump_view failed: ${e.runtimeType}');
         },
       ),
@@ -288,6 +332,7 @@ class UserSyncService {
   bool viewedThisSession(String episodeId) => _viewed.contains(episodeId);
 
   void dispose() {
+    _epoch++;
     _timer?.cancel();
     if (_started) {
       auth.removeListener(_onAuth);

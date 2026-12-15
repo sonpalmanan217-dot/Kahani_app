@@ -25,6 +25,7 @@ const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0)";
 const CATALOG: Catalog = {
   series: [
     { id: "s1", title: "महाभारत अनकही", title_en: "Mahabharat Untold", poster_url: "https://media.example.com/p/series/s1/a.webp" },
+    { id: "vip", title: "वीआईपी", title_en: "VIP", exclusive: true },
   ],
   episodes: [
     {
@@ -34,8 +35,15 @@ const CATALOG: Catalog = {
       part_label: "भाग 2",
       part_label_en: "Part 2",
       poster_url: "https://media.example.com/p/episode/ep-2/b.webp",
+      access: "free",
     },
-    { id: "ep-3", series_id: "s1", title: "<script>alert(1)</script>", part_label_en: "Part 3" },
+    { id: "ep-3", series_id: "s1", title: "<script>alert(1)</script>", part_label_en: "Part 3", access: "free" },
+    // What an older catalog could still list: the free launch app cannot open these.
+    { id: "ep-ad", series_id: "s1", app_code: "K483", part_label_en: "Part 3", access: "ad" },
+    { id: "ep-prem", series_id: "s1", app_code: "K484", access: "premium" },
+    { id: "ep-vip", series_id: "vip", app_code: "K485", access: "free" },
+    { id: "ep-orphan", series_id: "gone", app_code: "K486", access: "free" },
+    { id: "ep-old", series_id: "s1", app_code: "K487" },
   ],
 };
 
@@ -155,6 +163,11 @@ describe("links", () => {
     });
     expect(findStory(CATALOG, { kind: "episode", id: "ep-3" })?.code).toBeNull();
     expect(findStory(CATALOG, { kind: "code", code: "K999" })).toBeNull();
+    // Restricted, exclusive, orphaned or unlabelled parts are "not found" in the free launch.
+    for (const code of ["K483", "K484", "K485", "K486", "K487"]) {
+      expect(findStory(CATALOG, { kind: "code", code })).toBeNull();
+    }
+    for (const id of ["ep-ad", "ep-prem", "ep-vip"]) expect(findStory(CATALOG, { kind: "episode", id })).toBeNull();
     expect(findStory(null, { kind: "code", code: "K482" })).toBeNull();
     expect(findStory({ episodes: "nope" } as unknown as Catalog, { kind: "code", code: "K482" })).toBeNull();
   });
@@ -185,7 +198,9 @@ describe("worker", () => {
     expect(html).toContain(
       'id="ios-install" href="https://apps.apple.com/app/id1234567890" data-copy="https://kahani.app/k482"',
     );
-    expect(html).toContain("open your story right after install");
+    expect(html).toContain("Copy link and get the app");
+    expect(html).toContain("paste the link");
+    expect(html).not.toContain("open your story right after install");
     expect(html).toContain('href="kahani://code/K482"');
   });
 
@@ -211,6 +226,10 @@ describe("worker", () => {
 
     const unknown = await (await get("/k999")).text();
     expect(unknown).toContain("Watch the next part in the app");
+    // A restricted part in an older catalog gets the same generic page, never its title.
+    const restricted = await (await get("/k483")).text();
+    expect(restricted).toContain("Watch the next part in the app");
+    expect(restricted).not.toContain("Mahabharat Untold");
 
     const bad = await get("/k482", ANDROID_UA, catalogEnv, fakeFetch({}, 500).fetch);
     expect(bad.status).toBe(200);

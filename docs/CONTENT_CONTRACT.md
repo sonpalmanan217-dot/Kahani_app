@@ -1,6 +1,8 @@
 # Content contract: how content gets into the app (v4)
 
-The app shows whatever is in four Supabase tables: `genres`, `series`,
+For the free launch, use only non-exclusive series and explicit `free` access for all released episodes. The app hides restricted rows from cached and fresh catalogs. Server entitlement rules and monetization endpoints below describe backend compatibility with other clients. Do not use them in this launch.
+
+The app reads content from four Supabase tables, `genres`, `series`,
 `episodes` and `shorts` (schema: `backend/supabase/schema.sql`, demo rows:
 `backend/supabase/seed.sql`). Every episode is one 1–2 minute **vertical
 video**. Every short is a short clip that sends viewers to a series ("Watch
@@ -67,9 +69,9 @@ These rules apply to every episode, short, poster and Part 1 reel, whoever makes
 - **Only a person approves and publishes.** Never give a Hermes agent key the **"Review and edit live content"** permission (`review.write`). With it, an agent can approve and publish episodes with nobody looking at them. Agent keys keep the default permissions: Read catalog, Prepare drafts, Upload media.
 - Episodes in **Mythology**, **Devotional**, **Facts**, **History** and **Explained** (id `news`) need the checklists below. If you are unsure, don't approve: ask a second person.
 
-### Premium-only content
+### Free release eligibility
 
-- While Android has no Premium, Premium-only content goes **only in an Exclusive series** (`exclusive = true`; Android v1 hides these). Never set `access = premium` on a part of a normal series: the server never opens such a part with an ad, so on Android (no Premium) it is just a hole in the story. The admin panel, Hermes and a database trigger now refuse it (lifted later with `PREMIUM_PARTS_ALLOWED=true` and `kahani.premium_parts_allowed = 'on'` once every platform sells Premium).
+- Verify the right to distribute each episode for free. Do not change a restricted draft merely to make it appear. Shorts must lead to a released series and any referenced episode must belong to that series.
 
 ### Mythology and Devotional (religious sensitivity)
 
@@ -123,7 +125,7 @@ Starter genres: mythology, suspense, romance, facts, news (labelled "Explained /
 | `tags` | `["karna","krishna"]` | Extra Hinglish search words. |
 | `sort_order` | `1` | |
 | `hidden` | `false` | v4. `true` = only admins see it (prepare a series before launch). |
-| `exclusive` | `false` | `true` = Premium-only series: every episode needs Premium whatever its `access`; ads never unlock it. Gold "EXCLUSIVE" badge in the app. |
+| `exclusive` | `false` | Keep false for both mobile platforms. |
 
 ## Episodes (`episodes`, `episode.json`)
 
@@ -140,7 +142,7 @@ Starter genres: mythology, suspense, romance, facts, news (labelled "Explained /
 | `instagram_part2` | no | `true` | v4. Show in Home › "From Instagram · Part 2s". |
 | `featured` | no | `false` | v4. Promote on Home. |
 | `todays_pick_date` | no | `2026-12-06` | v4. Home "Today's pick" for that **IST** date (one per date). |
-| `access` | no | `free` (admin panel: parts 1–2 `free`, 3+ `ad`) | `free`, `ad` (a rewarded ad unlocks it, or Premium; one ad opens the next `AD_UNLOCK_EPISODES` (3) `ad` parts of the series) or `premium` (Premium only; watermarked; never opened by an ad). While Android has no Premium, don't use `premium` in a normal series: put Premium-only content in an Exclusive series (see "Content rules"). |
+| `access` | yes for launch | `free` | Set explicitly for every episode. Check the saved value before publishing, particularly with older upload tools. |
 | `likes` / `views` | no | `12000` | Starting counts; the app increments them. |
 | `duration_sec` | yes | `108` | Filled by the packager when you upload through the admin panel. |
 | `aspect_ratio` | no | `0.5625` | width / height. |

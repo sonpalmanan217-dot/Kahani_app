@@ -1,11 +1,12 @@
 import type { Access } from '../api/types';
 
-/** Parts that are free by default; later parts default to ad unlock. */
-export const FREE_PARTS_DEFAULT = 2;
-
-/** Default access for a NEW episode: parts 1–2 free, 3 onwards ad unlock. Never applied to saved episodes. */
-export function defaultAccessFor(episodeNumber: number): Access {
-  return episodeNumber <= FREE_PARTS_DEFAULT ? 'free' : 'ad';
+// The release app never promotes restricted content to free. Avoid approving
+// a draft (including older imports) that the app would have to discard.
+export function launchIssue(series: { exclusive?: boolean } | undefined, access: Access = 'free'): string | null {
+  if (!series) return 'Check the series before publishing.';
+  if (series.exclusive) return 'This series is exclusive. Choose a non-exclusive series for the free launch.';
+  if (access !== 'free') return 'This episode is restricted. Review its rights and set access to Free before publishing.';
+  return null;
 }
 
 /** What viewers really get: every episode of an exclusive series is Premium only (same rule as the app and video-token). */

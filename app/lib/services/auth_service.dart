@@ -81,12 +81,14 @@ class AuthService extends ChangeNotifier {
     Future<Directory> Function()? baseDir,
     DateTime Function()? clock,
     bool? backend,
+    bool persistSession = true,
     SocialSignIn? social,
     bool? release,
     String? functionsUrl,
   }) : _client = client ?? http.Client(),
        _social = social ?? NativeSocialSignIn(),
        _baseDir = baseDir ?? getApplicationSupportDirectory,
+       _persistSession = persistSession && !kIsWeb,
        _clock = clock ?? DateTime.now,
        _backend = backend ?? AppConfig.hasBackend,
        _release = release ?? kReleaseMode,
@@ -111,6 +113,7 @@ class AuthService extends ChangeNotifier {
   final Future<Directory> Function() _baseDir;
   final DateTime Function() _clock;
   final bool _backend;
+  final bool _persistSession;
   final bool _release;
   final String _functionsUrl;
   final SocialSignIn _social;
@@ -133,6 +136,17 @@ class AuthService extends ChangeNotifier {
 
   Future<String?>? _refreshing;
   Future<void>? _ensuring;
+  int _sessionVersion = 0;
+  int _loginAttempt = 0;
+  Future<void> _storage = Future<void>.value();
+
+  // A different session must neither wait for nor take the result of an
+  // earlier refresh. This also covers signing back into the same account.
+  void _endSessionRequests() {
+    _sessionVersion++;
+    _refreshing = null;
+    _ensuring = null;
+  }
 
   /// Supabase access token (null in demo mode or when there is no session).
   /// May be close to expiry: prefer [validAccessToken] for requests.
@@ -157,8 +171,8 @@ class AuthService extends ChangeNotifier {
   /// Reads the saved session (and migrates one from older builds).
   Future<void> load() async {
     unawaited(_prepareSocial());
-    // Web (design QA build): no app-private files; the session stays in memory.
-    if (kIsWeb) return;
+    // Web previews and widget tests have no app-private files.
+    if (!_persistSession) return;
     try {
       final f = await _sessionFile();
       if (_prefs.containsKey(_kPhone)) {
@@ -300,10 +314,13 @@ class AuthService extends ChangeNotifier {
   /// launch). No-op in demo mode or when a session exists. Never throws.
   Future<void> ensureSession() {
     if (isDemo || _access != null) return Future.value();
-    return _ensuring ??= _signInAnonymously().whenComplete(() => _ensuring = null);
+    final version = _sessionVersion;
+    return _ensuring ??= _signInAnonymously(version).whenComplete(() {
+      if (version == _sessionVersion) _ensuring = null;
+    });
   }
 
-  Future<void> _signInAnonymously() async {
+  Future<void> _signInAnonymously(int version) async {
     try {
       final res = await _client
           .post(_auth('signup'), headers: _headers(), body: jsonEncode({'data': <String, Object>{}}))
@@ -312,9 +329,10 @@ class AuthService extends ChangeNotifier {
         debugPrint('Anonymous sign-in failed: HTTP ${res.statusCode}');
         return;
       }
+      if (version != _sessionVersion || _access != null) return;
       _applySession(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
       notifyListeners();
-      unawaited(_persist());
+      await _persist();
     } catch (e) {
       debugPrint('Anonymous sign-in failed: ${e.runtimeType}');
     }
@@ -331,7 +349,11 @@ class AuthService extends ChangeNotifier {
     final exp = _expiresAt ?? _jwtExpiry(access);
     final fresh = exp != null && exp.isAfter(_clock().toUtc().add(const Duration(seconds: 60)));
     if (fresh && !forceRefresh) return access;
-    return (await _refreshSession()) ?? (fresh ? access : null);
+    final owner = _userId;
+    final version = _sessionVersion;
+    final renewed = await _refreshSession();
+    if (version != _sessionVersion || owner != _userId) return null;
+    return renewed ?? (fresh && access == _access ? access : null);
   }
 
   static DateTime? _jwtExpiry(String jwt) {
@@ -339,9 +361,15 @@ class AuthService extends ChangeNotifier {
     return exp is num ? DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true) : null;
   }
 
-  Future<String?> _refreshSession() => _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+  Future<String?> _refreshSession() {
+    final version = _sessionVersion;
+    return _refreshing ??= _doRefresh(version).whenComplete(() {
+      if (version == _sessionVersion) _refreshing = null;
+    });
+  }
 
-  Future<String?> _doRefresh() async {
+  Future<String?> _doRefresh(int version) async {
+    final owner = _userId;
     final token = _refresh;
     if (token == null) return null;
     try {
@@ -352,10 +380,13 @@ class AuthService extends ChangeNotifier {
             body: jsonEncode({'refresh_token': token}),
           )
           .timeout(const Duration(seconds: 15));
+      // A refresh started by the previous viewer cannot restore that
+      // session or evict a new one if it finishes after an account change.
+      if (version != _sessionVersion || owner != _userId || token != _refresh) return null;
       if (res.statusCode == 200) {
         _applySession(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
         notifyListeners();
-        unawaited(_persist());
+        await _persist();
         return _access;
       }
       if (res.statusCode == 400 || res.statusCode == 401) {
@@ -453,20 +484,23 @@ class AuthService extends ChangeNotifier {
   Future<OtpVerifyResult> verifyOtp(String rawPhone, String code) async {
     final phone = normalizeIndianPhone(rawPhone);
     if (phone == null) return OtpVerifyResult.failed;
+    final attempt = ++_loginAttempt;
     final token = code.trim();
     if (isDemo) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (attempt != _loginAttempt) return OtpVerifyResult.failed;
       if (token != AppConfig.demoOtpCode) return OtpVerifyResult.wrongCode;
       _phone = phone;
       notifyListeners();
-      unawaited(_persist());
-      return OtpVerifyResult.ok;
+      await _persist();
+      return attempt == _loginAttempt ? OtpVerifyResult.ok : OtpVerifyResult.failed;
     }
     final type = _otpType[phone] ?? 'sms';
     // SMS sign-in to an existing account leaves this guest behind.
     final guest = type == 'sms' && _anonymous ? _access : null;
     try {
       final bearer = type == 'phone_change' ? await validAccessToken() : null;
+      if (attempt != _loginAttempt) return OtpVerifyResult.failed;
       final res = await _client
           .post(
             _auth('verify'),
@@ -474,20 +508,23 @@ class AuthService extends ChangeNotifier {
             body: jsonEncode({'type': type, 'phone': phone, 'token': token}),
           )
           .timeout(const Duration(seconds: 20));
+      if (attempt != _loginAttempt) return OtpVerifyResult.failed;
       if (res.statusCode == 200) {
         final j = jsonDecode(utf8.decode(res.bodyBytes));
         if (j is Map<String, dynamic> && j['access_token'] != null) {
+          _endSessionRequests();
           _applySession(j);
         } else {
           // phone_change may answer with the user only: refresh for a JWT
           // that no longer says is_anonymous.
-          await _refreshSession();
+          if (type != 'phone_change' || await _refreshSession() == null) return OtpVerifyResult.failed;
         }
-        _anonymous = false;
+        if (attempt != _loginAttempt || _anonymous || _access == null) return OtpVerifyResult.failed;
         _phone = phone;
         _otpType.remove(phone);
         notifyListeners();
-        unawaited(_persist());
+        await _persist();
+        if (attempt != _loginAttempt) return OtpVerifyResult.failed;
         if (guest != null) unawaited(_mergeGuest(guest));
         return OtpVerifyResult.ok;
       }
@@ -517,21 +554,23 @@ class AuthService extends ChangeNotifier {
   /// Apple is always simulated in the demo (its sheet needs a paid team's
   /// provisioning). A release build without a backend refuses (unavailable).
   Future<SocialSignInResult> signInWith(SocialProvider provider) async {
+    final attempt = ++_loginAttempt;
     try {
       if (isDemo && _release) return SocialSignInResult.unavailable;
       if (isDemo && provider == SocialProvider.google) await _social.prepare();
       if (isDemo && !(provider == SocialProvider.google && _social.googleReady)) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
-        _signedInLocally(provider, name: demoName, email: demoEmail);
-        return SocialSignInResult.ok;
+        if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
+        await _signedInLocally(provider, name: demoName, email: demoEmail);
+        return attempt == _loginAttempt ? SocialSignInResult.ok : SocialSignInResult.cancelled;
       }
       final cred = provider == SocialProvider.google ? await _social.google() : await _social.apple();
-      if (cred == null) return SocialSignInResult.cancelled;
+      if (cred == null || attempt != _loginAttempt) return SocialSignInResult.cancelled;
       if (isDemo) {
-        _signedInLocally(provider, name: cred.name ?? demoName, email: cred.email ?? demoEmail);
-        return SocialSignInResult.ok;
+        await _signedInLocally(provider, name: cred.name ?? demoName, email: cred.email ?? demoEmail);
+        return attempt == _loginAttempt ? SocialSignInResult.ok : SocialSignInResult.cancelled;
       }
-      return await _exchangeIdToken(cred);
+      return await _exchangeIdToken(cred, attempt);
     } on SocialSignInUnavailable catch (e) {
       debugPrint('Sign-in unavailable: ${e.reason}');
       return SocialSignInResult.unavailable;
@@ -545,12 +584,12 @@ class AuthService extends ChangeNotifier {
   static const demoName = 'Demo viewer';
   static const demoEmail = 'demo.viewer@example.com';
 
-  void _signedInLocally(SocialProvider provider, {required String name, required String email}) {
+  Future<void> _signedInLocally(SocialProvider provider, {required String name, required String email}) async {
     _provider = provider;
     _name = name;
     _email = email;
     notifyListeners();
-    unawaited(_persist());
+    await _persist();
   }
 
   Future<http.Response> _idTokenGrant(Map<String, Object> body, {String? bearer}) => _client
@@ -561,7 +600,7 @@ class AuthService extends ChangeNotifier {
       )
       .timeout(const Duration(seconds: 20));
 
-  Future<SocialSignInResult> _exchangeIdToken(SocialCredential cred) async {
+  Future<SocialSignInResult> _exchangeIdToken(SocialCredential cred, int attempt) async {
     final body = <String, Object>{
       'provider': cred.provider.id,
       'id_token': cred.idToken,
@@ -569,13 +608,16 @@ class AuthService extends ChangeNotifier {
       'access_token': ?cred.accessToken,
     };
     await ensureSession();
+    if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
     http.Response? res;
     String? guest;
     // 1. Link to the anonymous user (keeps the id and everything on it).
     if (_anonymous) {
       final bearer = await validAccessToken();
       if (bearer != null) {
+        if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
         final linked = await _idTokenGrant({...body, 'link_identity': true}, bearer: bearer);
+        if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
         if (linked.statusCode == 200) {
           res = linked;
         } else {
@@ -594,7 +636,9 @@ class AuthService extends ChangeNotifier {
       }
     }
     // 2. Plain sign-in (creates the account or opens the existing one).
+    if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
     res ??= await _idTokenGrant(body);
+    if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
     if (res.statusCode != 200) {
       debugPrint('id_token sign-in failed: HTTP ${res.statusCode}');
       return SocialSignInResult.failed;
@@ -604,13 +648,14 @@ class AuthService extends ChangeNotifier {
     _name = null;
     _email = null;
     _phone = null;
+    _endSessionRequests();
     _applySession(j);
     if (_anonymous) {
       // The server did not turn this into an account (e.g. an unverified
       // e-mail waiting for confirmation): still a guest.
       debugPrint('Sign-in answered with an anonymous session');
       notifyListeners();
-      unawaited(_persist());
+      await _persist();
       return SocialSignInResult.failed;
     }
     _provider = cred.provider;
@@ -622,7 +667,10 @@ class AuthService extends ChangeNotifier {
       unawaited(_saveName(cred.name!));
     }
     notifyListeners();
-    unawaited(_persist());
+    // Do not tell the sign-in screen it can finish while a cold start
+    // would still read the anonymous session.
+    await _persist();
+    if (attempt != _loginAttempt) return SocialSignInResult.cancelled;
     if (guest != null && jwtSubject(guest) != _userId) unawaited(_mergeGuest(guest));
     return SocialSignInResult.ok;
   }
@@ -677,7 +725,7 @@ class AuthService extends ChangeNotifier {
   Future<DeleteAccountResult> deleteAccount() async {
     final guest = isServerGuest;
     if (!isSignedIn && !guest) return DeleteAccountResult.failed;
-    final guestId = guest ? _userId : null;
+    final targetId = _userId;
     if (isDemo) {
       await Future<void>.delayed(const Duration(milliseconds: 400));
       await signOut();
@@ -699,7 +747,7 @@ class AuthService extends ChangeNotifier {
       if (bearer == null) return DeleteAccountResult.failed;
       // The session changed under us (an account's session expired and a new
       // guest started, or another guest ID): never delete the wrong user.
-      if (guest ? _userId != guestId : _anonymous) return DeleteAccountResult.failed;
+      if (targetId == null || _userId != targetId || guest != isServerGuest) return DeleteAccountResult.failed;
       final res = await _client
           .post(
             _function('delete-account'),
@@ -715,6 +763,7 @@ class AuthService extends ChangeNotifier {
       debugPrint('Account deletion failed: ${e.runtimeType}');
       return DeleteAccountResult.failed;
     }
+    if (_userId != targetId) return DeleteAccountResult.deleted;
     if (_provider == SocialProvider.google) unawaited(_social.signOut());
     await _clearSession();
     unawaited(ensureSession());
@@ -739,17 +788,26 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Future<void> _persist() async {
-    if (kIsWeb) return;
-    try {
-      await _writeSession(await _sessionFile());
-    } catch (e) {
-      // Kept in memory for this run; the viewer signs in again next time.
-      debugPrint('Auth session save failed: ${e.runtimeType}');
-    }
+  // Keep file operations in session order. A delayed save must never recreate
+  // a signed-out account, or race the file deletion following a new login.
+  Future<void> _persist() {
+    if (!_persistSession) return Future.value();
+    final version = _sessionVersion;
+    return _storage = _storage.then((_) async {
+      try {
+        final file = await _sessionFile();
+        if (version == _sessionVersion) await _writeSession(file);
+      } catch (e) {
+        // Kept in memory for this run; the viewer signs in again next time.
+        debugPrint('Auth session save failed: ${e.runtimeType}');
+      }
+    });
   }
 
   Future<void> _clearSession() async {
+    _endSessionRequests();
+    _loginAttempt++;
+    _otpType.clear();
     _phone = null;
     _name = null;
     _email = null;
@@ -759,11 +817,16 @@ class AuthService extends ChangeNotifier {
     _userId = null;
     _anonymous = false;
     _expiresAt = null;
+    final removal = _storage = _storage.then((_) => _deleteSavedSession());
     notifyListeners();
+    await removal;
+  }
+
+  Future<void> _deleteSavedSession() async {
     for (final k in [_kPhone, _kName, _kAccess, _kRefresh]) {
       await _prefs.remove(k);
     }
-    if (kIsWeb) return;
+    if (!_persistSession) return;
     try {
       final f = await _sessionFile();
       if (await f.exists()) await f.delete();

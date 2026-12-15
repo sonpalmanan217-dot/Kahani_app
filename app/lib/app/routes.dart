@@ -13,18 +13,15 @@ import '../design/motion.dart';
 import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../screens/insta/from_insta_screen.dart';
-import '../screens/money/premium_screen.dart';
-import '../screens/money/unlock_sheet.dart' as unlock;
 import '../screens/onboarding/interests_screen.dart';
+import '../screens/onboarding/legal_notice.dart';
 import '../screens/onboarding/login_screen.dart';
 import '../screens/onboarding/splash_screen.dart';
-import '../screens/player/ad_break_screen.dart';
 import '../screens/player/player_screen.dart';
 import '../screens/search/search_screen.dart';
 import '../screens/series/series_screen.dart';
 import '../screens/share/share_sheet.dart' as share;
 import '../services/analytics.dart';
-import '../services/premium_service.dart';
 import '../state/access.dart';
 import '../state/catalog.dart';
 import '../state/user_prefs.dart';
@@ -41,9 +38,7 @@ class Routes {
   static const series = '/series';
   static const player = '/player';
   static const search = '/search';
-  static const premium = '/premium';
   static const fromInsta = '/from-insta';
-  static const adBreak = '/ad-break';
 }
 
 /// Arguments for [Routes.search].
@@ -96,17 +91,10 @@ Route<dynamic>? onGenerateRoute(RouteSettings s) {
         settings: s,
         builder: (_) => SearchScreen(initialQuery: args.query, genreId: args.genreId),
       );
-    case Routes.premium:
-      return MaterialPageRoute(settings: s, fullscreenDialog: true, builder: (_) => const PremiumScreen());
     case Routes.fromInsta:
       return KFadeRoute(
         settings: s,
         builder: (_) => FromInstaScreen(episodeId: a as String),
-      );
-    case Routes.adBreak:
-      return KFadeRoute(
-        settings: s,
-        builder: (_) => AdBreakScreen(nextEpisodeId: a as String),
       );
   }
   return null;
@@ -139,8 +127,19 @@ class AppNav {
     final catalog = context.read<Catalog>();
     final links = context.read<DeepLinkController>();
     final nav = _nav(context);
-    // A new install may bring its link via the install referrer / clipboard.
+    // A new install may bring its link via the Play Install Referrer.
     await Future.wait([catalog.whenReady(), links.startupChecks]);
+    if (!context.mounted) return;
+    // Hold subsequent links until the viewer decides. Dismissing returns to
+    // setup without completing it or starting a linked video.
+    if ((links.pending != null || prefs.onboardingDone) && !await confirmLegal(context)) {
+      if (!nav.mounted) return;
+      links.take();
+      links.splashDone = true;
+      unawaited(nav.pushReplacementNamed(Routes.interests));
+      return;
+    }
+    if (!nav.mounted) return;
     links.splashDone = true;
     final target = links.pending;
     // The cached catalog may predate the linked episode/series (Part 2 is
@@ -167,7 +166,7 @@ class AppNav {
     unawaited(nav.pushReplacementNamed(Routes.shell));
   }
 
-  /// Interests → Login (step 1 → 2). Also used by "Skip".
+  /// Interests → Login (step 1 → 2).
   static void afterInterests(BuildContext context) =>
       _nav(context).pushNamed(Routes.login, arguments: const LoginArgs(onboarding: true));
 
@@ -202,27 +201,16 @@ class AppNav {
     arguments: SearchArgs(query: query, genreId: genreId),
   );
 
-  /// Opens the vertical player on [episodeId]. If the episode is locked,
-  /// shows the Unlock sheet first and only plays if it gets unlocked.
+  /// Opens a released, playable episode from the current catalog.
   /// [replace] swaps the current route (e.g. FromInsta → Player).
   static Future<void> openPlayer(BuildContext context, String episodeId, {bool replace = false}) async {
     final nav = _nav(context);
     final catalog = context.read<Catalog>();
     final access = context.read<AccessController>();
     final ep = catalog.episodeById(episodeId);
-    if (ep == null) {
+    if (ep == null || !access.canPlay(ep)) {
       toast(context, S.of(context).episodeNotFound);
       return;
-    }
-    final gate = access.gate(ep);
-    if (gate == Gate.hidden) {
-      // Not watchable here at all (e.g. a Premium exclusive without Premium).
-      toast(context, S.of(context).episodeNotFound);
-      return;
-    }
-    if (gate != Gate.open) {
-      final ok = await showUnlockSheet(context, episodeId);
-      if (!ok) return;
     }
     if (replace) {
       await nav.pushReplacementNamed(Routes.player, arguments: episodeId);
@@ -268,7 +256,7 @@ class AppNav {
       await catalog.refresh().timeout(const Duration(seconds: 6), onTimeout: () {});
       ep = catalog.byCode(code);
     }
-    if (ep == null) return false;
+    if (ep == null || !context.mounted || !await confirmLegal(context) || !nav.mounted) return false;
     Analytics.I
       ..searchCodeUsed()
       ..fromInstaOpen('code');
@@ -287,6 +275,13 @@ class AppNav {
   static Future<bool> openLink(BuildContext context, LinkTarget target) async {
     final catalog = context.read<Catalog>();
     final nav = _nav(context);
+    final prefs = context.read<UserPrefs>();
+    if (!await confirmLegal(context) || !nav.mounted) return false;
+    if (!prefs.onboardingDone) {
+      await prefs.completeOnboarding();
+      if (!nav.mounted) return false;
+      unawaited(nav.pushNamedAndRemoveUntil(Routes.shell, (_) => false));
+    }
     if (target.seriesId != null) {
       final id = await _resolveSeries(catalog, target.seriesId!);
       if (id == null) return false;
@@ -326,27 +321,6 @@ class AppNav {
     }
     return null;
   }
-
-  // ------------------------------------------------------------ money
-
-  /// Paywall. Completes with true if the viewer is Premium afterwards.
-  /// A no-op when Premium cannot be bought on this platform (Android v1).
-  static Future<bool> openPremium(BuildContext context) async {
-    final premium = context.read<PremiumService>();
-    if (!premium.available) return premium.isPremium;
-    final r = await _nav(context).pushNamed<bool>(Routes.premium);
-    return r ?? false;
-  }
-
-  /// Locked-episode sheet (watch an ad / get Premium).
-  /// Completes with true if the episode is now playable.
-  static Future<bool> showUnlockSheet(BuildContext context, String episodeId) =>
-      unlock.showUnlockSheet(context, episodeId: episodeId);
-
-  /// Ad break between episodes (screen 09). Completes when the viewer may
-  /// continue. Call only when `AdService.breakDue` is true.
-  static Future<void> openAdBreak(BuildContext context, String nextEpisodeId) =>
-      _nav(context).pushNamed(Routes.adBreak, arguments: nextEpisodeId);
 
   // ------------------------------------------------------------ share
 

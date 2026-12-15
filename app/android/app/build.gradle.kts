@@ -19,14 +19,7 @@ val releaseStoreFile: File? = keyProps.getProperty("storeFile")?.trim()?.takeIf 
 }
 val hasReleaseSigning = keyPropsFile.exists() && missingSigningKeys.isEmpty() && releaseStoreFile?.isFile == true
 
-// AdMob APP id (with "~", not an ad unit id) from android/gradle.properties or -PADMOB_APP_ID.
-val testAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
-val admobAppId: String? = (project.findProperty("ADMOB_APP_ID") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-
-// Store builds must have a real signing key and AdMob app id. For a local
-// test build without them pass -PALLOW_DEBUG_RELEASE=true (or put
-// ALLOW_DEBUG_RELEASE=true in android/gradle.properties): it then signs with
-// the debug key and uses Google's TEST AdMob app id.
+// Only local device tests may opt in to debug signing. Store builds require the upload key.
 val allowDebugRelease = (project.findProperty("ALLOW_DEBUG_RELEASE") as String?)?.toBoolean() == true
 gradle.taskGraph.whenReady {
     val releasing = allTasks.any { t ->
@@ -46,15 +39,6 @@ gradle.taskGraph.whenReady {
                 problems += "storeFile does not exist: ${releaseStoreFile.path} " +
                     "(use an absolute path; a relative path is resolved from android/, not android/app)"
             }
-        }
-        when {
-            admobAppId == null ->
-                problems += "ADMOB_APP_ID missing: add ADMOB_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY " +
-                    "to android/gradle.properties (AdMob > Apps > Kahani (Android) > App settings > App ID)"
-            admobAppId.startsWith("ca-app-pub-3940256099942544") ->
-                problems += "ADMOB_APP_ID is Google's TEST app id; use Kahani's real Android AdMob app id"
-            !admobAppId.contains("~") ->
-                problems += "ADMOB_APP_ID=$admobAppId looks like an ad UNIT id; the APP id contains \"~\""
         }
         if (problems.isNotEmpty()) {
             throw GradleException(
@@ -114,7 +98,6 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["admobAppId"] = admobAppId ?: testAdmobAppId
     }
 
     signingConfigs {

@@ -93,6 +93,7 @@ void main() {
     await advance(tester, const Duration(milliseconds: 400));
     await tester.tap(find.text(s.continueSelected(1)));
     await advance(tester);
+    await agreeToNotice(tester);
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.text(s.loginTitle), findsOneWidget);
     expectNoErrors(tester);

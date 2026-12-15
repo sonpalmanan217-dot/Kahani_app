@@ -73,6 +73,8 @@ class VideoPool {
   /// Bumped on every [release]: a creation that was still waiting for its
   /// token / local file sees the change and gives up.
   final Map<String, int> _gen = {};
+  int _nextGen = 0;
+  int _baseGen = 0;
   final Set<String> _pinned = {};
   final Map<String, int> _failStreak = {};
 
@@ -212,7 +214,7 @@ class VideoPool {
   void holdLoop(String key) => _slots[key]?.holdLoop();
 
   void release(String key) {
-    _gen[key] = _genOf(key) + 1;
+    _gen[key] = ++_nextGen;
     _pinned.remove(key);
     final s = _slots.remove(key);
     _lru.remove(key);
@@ -230,6 +232,11 @@ class VideoPool {
     for (final k in _slots.keys.toList()) {
       release(k);
     }
+    // Pending local lookups may not have a slot yet.
+    _baseGen = ++_nextGen;
+    _gen.clear();
+    _pinned.clear();
+    _failStreak.clear();
   }
 
   /// A refused / expired token must not be reused; a plain network drop
@@ -248,7 +255,7 @@ class VideoPool {
   /// AVPlayer "HTTP 403: Forbidden").
   static bool isAuthError(String text) => RegExp(r'(^|\D)40[13](\D|$)').hasMatch(text);
 
-  int _genOf(String key) => _gen[key] ?? 0;
+  int _genOf(String key) => _gen[key] ?? _baseGen;
 
   void _checkGen(String key, int gen) {
     if (_genOf(key) != gen) throw const VideoReleased();

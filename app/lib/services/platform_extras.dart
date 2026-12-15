@@ -14,17 +14,6 @@ class PlatformExtras {
 
   static bool get _isIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-  /// Shows Apple's App Tracking Transparency prompt once (no-op if already
-  /// answered). Call after the consent (UMP) form and before ads initialise.
-  static Future<void> requestTracking() async {
-    if (!_isIos) return;
-    try {
-      await _channel.invokeMethod<int>('requestTracking');
-    } catch (e) {
-      debugPrint('ATT request failed: $e');
-    }
-  }
-
   /// Marks a file or folder as "do not back up" (iCloud). Use for content that
   /// can be downloaded again and for private session files.
   static Future<void> excludeFromBackup(String path) async {
@@ -49,19 +38,6 @@ class PlatformExtras {
     } catch (e) {
       debugPrint('googleClientId failed: $e');
       return null;
-    }
-  }
-
-  /// True on a Firebase Test Lab device, which is also where Google Play's
-  /// pre-launch report robots run (Android system setting
-  /// `firebase.test.lab`). Ads stay off there so robots never load or tap
-  /// live ads. Always false off Android or when the check fails.
-  static Future<bool> isTestLab() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
-    try {
-      return await _channel.invokeMethod<bool>('isTestLab').timeout(const Duration(seconds: 2)) ?? false;
-    } catch (_) {
-      return false;
     }
   }
 

@@ -1,5 +1,7 @@
 # Supabase Cloud setup for Kahani (detailed)
 
+> **Free launch update, 15 December 2026.** The advertising, subscriptions, paid content and related store steps below describe the previous plan. Do not configure them for this version. The linked checklist supersedes conflicting setup and submission advice. See the [current release checklist](store/independent-audit/owner-checklist.md) and follow it for this release.
+
 Three parts, in this order:
 - **Part A (now, ~25 min):** project, extensions, database, sign-in settings, keys.
 - **Part B (after Cloudflare R2 + media Worker exist, ~15 min):** server functions + secrets, catalog timer, daily cleanup. Claude runs the commands; you only paste secrets into one file.

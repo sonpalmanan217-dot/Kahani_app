@@ -15,14 +15,12 @@ import 'data/content_repository.dart';
 import 'design/perf.dart';
 import 'design/theme.dart';
 import 'l10n/strings.dart';
-import 'services/ad_service.dart';
 import 'services/analytics.dart';
 import 'services/auth_service.dart';
 import 'services/crash_reporting.dart';
 import 'services/download_service.dart';
 import 'services/install_handoff.dart';
 import 'services/platform_extras.dart';
-import 'services/premium_service.dart';
 import 'services/screen_security.dart';
 import 'services/share_service.dart';
 import 'services/user_sync.dart';
@@ -45,7 +43,7 @@ Future<void> main() async {
   );
   // Crashlytics only when the Firebase files are in the build; never blocks
   // start-up. Nothing is collected before the viewer continues past the
-  // first-run 18+/Terms notice, and the "Share usage data" choice applies
+  // first-run Terms notice, and the "Share usage data" choice applies
   // before anything is collected.
   unawaited(CrashReporting.init(collect: prefs.shareUsageData && prefs.legalAccepted));
   // Missing legal pages are hidden in the app; say so loudly in the logs.
@@ -57,8 +55,8 @@ Future<void> main() async {
 
 /// Root widget: creates every service, provides them, and runs the Navigator.
 ///
-/// [platformServices] = false skips ads, store, deep-link plugins (tests).
-/// [installHandoff] replaces the first-launch referrer/clipboard check (tests).
+/// [platformServices] = false skips platform plugins in widget tests.
+/// [installHandoff] replaces the first-launch referrer check (tests).
 class KahaniApp extends StatefulWidget {
   const KahaniApp({
     super.key,
@@ -79,40 +77,29 @@ class KahaniApp extends StatefulWidget {
 
 class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   late final UserPrefs prefs = widget.prefs;
-  late final PremiumService premium = PremiumService(prefs);
-  late final AuthService auth = AuthService(prefs.raw);
-  late final AdService ads = AdService(isPremium: () => premium.isPremium, userId: () => auth.userId);
+  late final AuthService auth = AuthService(prefs.raw, persistSession: widget.platformServices);
   late final Catalog catalog = Catalog(
     repository: widget.repository,
     cache: CatalogCache(prefs: prefs.raw),
-    // No Premium on this platform (no RevenueCat key, e.g. Android v1):
-    // exclusive series are not shown anywhere, not even by link or code.
-    hideExclusive: !premium.available,
+    // Only the backend can make content free. Never offer inaccessible
+    // episodes, even when opening a cached catalog or a shared code.
+    freeOnly: true,
   );
   late final AccessController access = AccessController(
     prefs.raw,
-    isPremium: () => premium.isPremium,
-    premiumAvailable: () => premium.available,
-    premiumChanges: premium,
-    seriesEpisodesOf: (id) {
-      final e = catalog.episodeById(id);
-      return e == null ? const [] : catalog.episodesOf(e.seriesId);
-    },
+    isPremium: () => false,
+    premiumAvailable: () => false,
+    freeOnly: true,
     exclusiveOf: (e) => catalog.seriesOf(e)?.exclusive ?? false,
-    adUnlockCount: AppConfig.adUnlockEpisodes,
   );
   late final VideoTokenService tokens = VideoTokenService(
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
-    adUnlocked: (id) => access.unlockedByAd.contains(id),
-    adWatchedFor: (id) => access.adWatchedFor(id),
-    // Just bought: a 403 retries while the server hears about it.
-    isPremium: () => premium.isPremium,
   );
   late final DownloadService downloads = DownloadService(
     prefs.raw,
-    isPremium: () => premium.isPremium,
+    isPremium: () => false,
     tokens: tokens,
-    unlockedByAd: (id) => access.unlockedByAd.contains(id),
+    freeOnly: true,
     exclusiveOf: (e) => catalog.seriesOf(e)?.exclusive ?? false,
   );
   late final ShareService share = ShareService();
@@ -122,6 +109,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     prefs: prefs,
     auth: auth,
     enabled: widget.platformServices && AppConfig.hasBackend,
+    onViewerCleared: _clearViewerServices,
     kindOf: (id) => catalog.episodeById(id) != null
         ? 'episode'
         : catalog.shortById(id) != null
@@ -129,17 +117,14 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
         : null,
   );
   String? _lastUserId;
+  bool _demoSignedIn = false;
   late final ShellController shell = ShellController();
   late final DeepLinkController links = DeepLinkController(enabled: widget.platformServices);
   late final InstallHandoff handoff =
-      widget.installHandoff ??
-      InstallHandoff(
-        prefs.raw,
-        shareBaseUrl: AppConfig.shareBaseUri?.toString() ?? '',
-        enabled: widget.platformServices && AppConfig.installHandoff,
-      );
+      widget.installHandoff ?? InstallHandoff(prefs.raw, enabled: widget.platformServices && AppConfig.installHandoff);
   late final Analytics analytics = Analytics(
     prefs.raw,
+    viewerId: () => auth.userId,
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
     enabled: widget.platformServices ? null : false,
     // Profile › "Share usage data", read before the first event.
@@ -147,42 +132,37 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     // Nothing is saved or sent before the first-run notice is accepted.
     held: !prefs.legalAccepted,
   );
-  bool _lastShareUsage = true;
+  bool _lastShareUsage = false;
   bool _lastLegal = false;
-  bool _adsScheduled = false;
+  bool _startedViewerServices = false;
+  late final Future<void> _sessionLoaded;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    catalog.addListener(_onCatalog);
     unawaited(catalog.load());
     links.addListener(_onLink);
     final newViewer = !prefs.onboardingDone;
     Analytics.install(analytics);
-    analytics
-      ..appOpen(newViewer: newViewer)
-      ..start();
+    analytics.start();
     // First open after installing from a share link: the splash waits for
-    // the install referrer / clipboard marker, then opens that part.
+    // the Play Install Referrer, then opens that part.
     links.waitFor(
       handoff.run(newViewer: newViewer).then((uri) {
         analytics.installChecked(link: uri, openedByLink: uri == null && links.pending != null);
         if (uri != null && links.pending == null) links.handle(uri);
       }),
     );
-    // New rights (Premium bought or lapsed, ad unlock) → new tokens; other
-    // account → _onAuth.
-    _lastPremium = access.isPremium;
-    _lastAdUnlocked = access.unlockedByAd;
-    access.addListener(_onAccess);
     auth.addListener(_onAuth);
     _lastShareUsage = prefs.shareUsageData;
     _lastLegal = prefs.legalAccepted;
     prefs.addListener(_onPrefs);
     if (widget.platformServices) {
-      // Every install gets a Supabase user id (anonymous) for tokens, ad
-      // unlocks and RevenueCat; phone sign-in later upgrades it.
-      unawaited(auth.load().then((_) => auth.ensureSession()));
+      // Read locally first. Account sync starts after explicit acceptance.
+      _sessionLoaded = auth.load();
+      links.waitFor(_sessionLoaded);
       links.start();
       security.start();
       // Low-RAM Android: 2 live videos instead of 3.
@@ -191,57 +171,56 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
           if (low) videos.maxAlive = 2;
         }),
       );
-      sync.start();
-      // Store and ads SDKs start after the first frame: on Android their
-      // native setup shares the UI thread, so the splash draws first. Ads
-      // wait a little longer (consent UI never blocks the splash, and nothing
-      // needs an ad while it animates).
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(premium.init());
-        // A new viewer gets no ad SDK, consent form or ad request before
-        // continuing past the 18+/Terms notice (_onPrefs starts it then).
-        if (prefs.legalAccepted) _scheduleAds();
+        if (mounted && prefs.legalAccepted) unawaited(_startViewerServices());
       });
     }
   }
 
-  void _scheduleAds() {
-    if (_adsScheduled || !widget.platformServices) return;
-    _adsScheduled = true;
-    Timer(const Duration(milliseconds: 1200), () => unawaited(ads.init()));
+  Future<void> _startViewerServices() async {
+    if (_startedViewerServices || !widget.platformServices) return;
+    _startedViewerServices = true;
+    await _sessionLoaded;
+    if (!mounted || !prefs.legalAccepted) return;
+    sync.start();
+    await auth.ensureSession();
+    if (mounted) analytics.appOpen();
   }
 
-  bool _lastPremium = false;
-  Set<String> _lastAdUnlocked = const {};
+  DateTime? _prunedFetch;
 
-  /// Access notifies often (Premium refresh, ads, unlock bookkeeping); the
-  /// token cache is only wiped when Premium really flipped. A new ad unlock
-  /// only drops those episodes' tokens.
-  void _onAccess() {
-    final premium = access.isPremium;
-    final unlocked = access.unlockedByAd;
-    if (premium != _lastPremium) {
-      tokens.invalidateAll();
-    } else {
-      for (final id in unlocked.difference(_lastAdUnlocked)) {
-        tokens.invalidate(MediaKind.episode, id);
-      }
-    }
-    _lastPremium = premium;
-    _lastAdUnlocked = unlocked;
+  /// After each successful network refresh, drop downloads the catalog no
+  /// longer offers so they do not hold download slots nobody can see.
+  void _onCatalog() {
+    final at = catalog.lastFetch;
+    if (at == null || at == _prunedFetch || catalog.loading) return;
+    _prunedFetch = at;
+    unawaited(downloads.pruneMissing(catalog));
+  }
+
+  void _clearViewerServices() {
+    analytics.clearViewer();
+    videos.dispose();
+    unawaited(access.clearViewer());
+    unawaited(downloads.clearViewer());
   }
 
   void _onAuth() {
+    if (auth.isDemo) {
+      // Demo accounts have no backend ID or sync listener.
+      if (_demoSignedIn && !auth.isSignedIn) {
+        _clearViewerServices();
+        prefs.clearViewer();
+      }
+      _demoSignedIn = auth.isSignedIn;
+      return;
+    }
     final uid = auth.userId;
     if (uid == _lastUserId) return;
-    // Signed in to an existing account (new id): bring store purchases made
-    // under the old guest id along.
-    final switched = _lastUserId != null && uid != null && auth.isSignedIn;
+    if (_lastUserId != null) tokens.clearViewer();
     _lastUserId = uid;
+    analytics.viewerChanged();
     CrashReporting.setUser(uid);
-    ads.userChanged(); // rewarded ads need the id for SSV
-    tokens.invalidateAll();
-    if (widget.platformServices) unawaited(premium.identify(uid, syncStore: switched));
   }
 
   /// Profile › "Share usage data" switched: analytics and crash reports follow.
@@ -251,19 +230,20 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (legal != _lastLegal) {
       _lastLegal = legal;
       if (legal) {
-        // Continued past the first-run notice: usage data and ads may start.
+        // The notice was accepted. Usage reporting still needs a separate opt-in.
         analytics.held = false;
         if (prefs.shareUsageData) {
           unawaited(CrashReporting.setCollectionEnabled(true));
           CrashReporting.setUser(auth.userId);
         }
-        _scheduleAds();
+        unawaited(_startViewerServices());
       }
     }
     final share = prefs.shareUsageData;
     if (share == _lastShareUsage) return;
     _lastShareUsage = share;
     analytics.allowed = share;
+    if (share && legal) analytics.appOpen();
     final collect = share && prefs.legalAccepted;
     unawaited(CrashReporting.setCollectionEnabled(collect));
     if (collect) CrashReporting.setUser(auth.userId);
@@ -306,13 +286,13 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     links.removeListener(_onLink);
-    access.removeListener(_onAccess);
+    access.dispose();
     auth.removeListener(_onAuth);
     prefs.removeListener(_onPrefs);
+    catalog.removeListener(_onCatalog);
     sync.dispose();
     links.dispose();
     videos.dispose();
-    ads.dispose();
     analytics.dispose();
     super.dispose();
   }
@@ -323,9 +303,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       providers: [
         ChangeNotifierProvider<UserPrefs>.value(value: prefs),
         ChangeNotifierProvider<Catalog>.value(value: catalog),
-        ChangeNotifierProvider<PremiumService>.value(value: premium),
         ChangeNotifierProvider<AccessController>.value(value: access),
-        ChangeNotifierProvider<AdService>.value(value: ads),
         ChangeNotifierProvider<DownloadService>.value(value: downloads),
         ChangeNotifierProvider<AuthService>.value(value: auth),
         ChangeNotifierProvider<ShellController>.value(value: shell),

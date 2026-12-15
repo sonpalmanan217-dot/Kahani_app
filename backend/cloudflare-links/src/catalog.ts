@@ -22,6 +22,7 @@ interface CatalogEpisode {
   part_label?: unknown;
   part_label_en?: unknown;
   poster_url?: unknown;
+  access?: unknown;
 }
 
 interface CatalogSeries {
@@ -29,6 +30,7 @@ interface CatalogSeries {
   title?: unknown;
   title_en?: unknown;
   poster_url?: unknown;
+  exclusive?: unknown;
 }
 
 export interface Catalog {
@@ -42,14 +44,22 @@ const httpsUrl = (v: unknown): string | null => {
   return /^https:\/\/[^\s"'<>]+$/.test(s) ? s : null;
 };
 
-/** Finds the episode for a link and its series. Null when unknown. */
+/**
+ * Finds the episode for a link and its series. Null when unknown, and also for anything
+ * the free launch app does not show (a part that is not free, or one of a missing or
+ * exclusive series), so the page never advertises a part the app cannot open.
+ */
 export function findStory(catalog: Catalog | null, t: Target): StoryInfo | null {
   if (!catalog || !Array.isArray(catalog.episodes)) return null;
-  const ep = catalog.episodes.find((e) =>
-    t.kind === "code" ? str(e.app_code).toUpperCase() === t.code : str(e.id) === t.id,
-  );
+  const allSeries = Array.isArray(catalog.series) ? catalog.series : [];
+  const seriesOf = (e: CatalogEpisode) => allSeries.find((s) => str(s.id) === str(e.series_id));
+  const ep = catalog.episodes.find((e) => {
+    if (t.kind === "code" ? str(e.app_code).toUpperCase() !== t.code : str(e.id) !== t.id) return false;
+    const s = seriesOf(e);
+    return e.access === "free" && s !== undefined && s.exclusive !== true;
+  });
   if (!ep) return null;
-  const series = Array.isArray(catalog.series) ? catalog.series.find((s) => str(s.id) === str(ep.series_id)) : undefined;
+  const series = seriesOf(ep);
   const titleHi = str(series?.title) || str(ep.title);
   const title = str(series?.title_en) || str(ep.title_en) || titleHi;
   return {

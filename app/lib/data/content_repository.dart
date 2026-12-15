@@ -74,18 +74,22 @@ class FallbackContentRepository implements ContentRepository {
   @override
   Future<CatalogData> fetch() async {
     Object? lastError;
+    CatalogData? empty;
     StackTrace? lastStack;
     for (final source in sources) {
       try {
         final data = await source.fetch();
         if (!data.isEmpty) return data;
-        lastError = StateError('${source.runtimeType} returned an empty catalog');
+        empty = data;
       } catch (e, st) {
         lastError = e;
         lastStack = st;
         debugPrint('Catalog source ${source.runtimeType} failed: ${e.runtimeType}');
       }
     }
+    // Two successful empty responses mean "no stories", not an outage.
+    // Keep the error path for a failed source so a stale cache can still help.
+    if (lastError == null && empty != null) return empty;
     Error.throwWithStackTrace(lastError ?? StateError('no catalog source'), lastStack ?? StackTrace.current);
   }
 }
@@ -286,13 +290,15 @@ class DemoContentRepository implements ContentRepository {
     final j = jsonDecode(raw) as Map<String, dynamic>;
     final data = CatalogData.fromJson(j);
     final anchor = DateTime.tryParse('${j['demo_anchor']}')?.toUtc();
-    if (anchor == null) return data;
-    final shift = nowUtc.difference(anchor);
+    final shift = anchor == null ? Duration.zero : nowUtc.difference(anchor);
     return CatalogData(
       genres: data.genres,
       series: data.series,
-      episodes: data.episodes.map((e) => e.copyWith(publishAt: e.publishAt.add(shift))).toList(),
+      episodes: anchor == null
+          ? data.episodes
+          : data.episodes.map((e) => e.copyWith(publishAt: e.publishAt.add(shift))).toList(),
       shorts: data.shorts,
+      fromDemo: true,
     );
   }
 }

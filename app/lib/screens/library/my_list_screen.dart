@@ -11,7 +11,6 @@ import '../../design/widgets/cinema_ticket.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/download_service.dart';
-import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 
@@ -199,7 +198,7 @@ class _ItemRow extends StatelessWidget {
   /// 0..1 while a download of this row is running (a ring replaces play).
   final double? downloading;
 
-  /// Fixed-extent lists (Saved, Downloads) keep the meta to one line.
+  /// Budget on regular rows. Compact rows grow to fit longer details.
   final int metaLines;
 
   @override
@@ -207,114 +206,117 @@ class _ItemRow extends StatelessWidget {
     final s = S.of(context);
     final c = context.colors;
     final art = KImage(image, seed: seed, cacheWidth: KImage.cacheWidthFor(context, _RowMetrics.thumbW));
+    final compact = KContentWidth.tight(context);
+    final play = downloading != null
+        ? _DownloadRing(value: downloading!)
+        : _PlayButton(onTap: onPlay ?? onTap, label: playLabel ?? s.dotJoin([s.play, title]));
+    final thumbnail = RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: _RowMetrics.thumbW,
+          height: _RowMetrics.thumbH,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              art,
+              if (progress > 0)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: EmberProgress(value: progress, height: 3, trackColor: const Color(0x8C000000)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final details = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (kicker.isNotEmpty)
+          Text(
+            kicker.toUpperCase(),
+            maxLines: compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: KText.forText(
+              KText.kickerSmall.copyWith(
+                fontSize: 13,
+                height: 18 / 13,
+                color: c.inkMuted,
+                // Devanagari is never letter-spaced.
+                letterSpacing: KText.hasDevanagari(kicker) ? 0 : null,
+              ),
+              kicker,
+              minHeight: 1.45,
+            ),
+          ),
+        const SizedBox(height: 2),
+        Text(
+          title,
+          maxLines: compact ? 3 : 2,
+          overflow: TextOverflow.ellipsis,
+          style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          meta,
+          maxLines: compact ? 3 : metaLines,
+          overflow: TextOverflow.ellipsis,
+          style: KText.forText(KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted), meta),
+        ),
+        if (isNewToday) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const EmberDot(size: 6),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  s.newEpToday,
+                  maxLines: compact ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: KText.forText(
+                    KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
+                    s.newEpToday,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+    // On a narrow row, put the play target on the poster. A separate
+    // ticket stub would leave barely a word of space for the story title.
+    final row = Padding(
+      padding: const EdgeInsets.all(8),
+      child: Row(
+        children: [
+          if (compact) Stack(alignment: Alignment.center, children: [thumbnail, play]) else thumbnail,
+          const SizedBox(width: 10),
+          Expanded(child: details),
+          if (!compact) ...[const SizedBox(width: 16), play],
+        ],
+      ),
+    );
     return Pressable(
       onTap: onTap,
       onLongPress: onLongPress,
       scale: KMotion.cardPressScale,
       semanticLabel: isNewToday ? s.dotJoin([title, s.newEpToday]) : title,
-      child: CinemaTicket(
-        stub: 64,
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Row(
-            children: [
-              RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    width: _RowMetrics.thumbW,
-                    height: _RowMetrics.thumbH,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        art,
-                        if (progress > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: EmberProgress(value: progress, height: 3, trackColor: const Color(0x8C000000)),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+      child: compact
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                color: c.isLight ? c.surfaceRaised : c.surface,
+                borderRadius: BorderRadius.circular(KRadius.lg),
+                border: Border.all(color: c.border),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (kicker.isNotEmpty)
-                      Text(
-                        kicker.toUpperCase(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: KText.forText(
-                          KText.kickerSmall.copyWith(
-                            fontSize: 13,
-                            height: 18 / 13,
-                            color: c.inkMuted,
-                            // Devanagari is never letter-spaced.
-                            letterSpacing: KText.hasDevanagari(kicker) ? 0 : null,
-                          ),
-                          kicker,
-                          minHeight: 1.45,
-                        ),
-                      ),
-                    const SizedBox(height: 2),
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      meta,
-                      maxLines: metaLines,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.forText(
-                        KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                        meta,
-                      ),
-                    ),
-                    if (isNewToday) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const EmberDot(size: 6),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              s.newEpToday,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: KText.forText(
-                                KText.caption.copyWith(fontWeight: FontWeight.w600, color: c.primary),
-                                s.newEpToday,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              if (downloading != null)
-                SizedBox(
-                  width: 48,
-                  child: Center(child: _DownloadRing(value: downloading!)),
-                )
-              else
-                _PlayButton(onTap: onPlay ?? onTap, label: playLabel ?? s.dotJoin([s.play, title])),
-            ],
-          ),
-        ),
-      ),
+              child: row,
+            )
+          : CinemaTicket(stub: 64, child: row),
     );
   }
 }
@@ -517,7 +519,7 @@ Future<void> _showRowMenu(
           ),
         ),
       );
-      return Padding(
+      return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -551,7 +553,7 @@ Future<bool> _confirmSheet(
     context,
     builder: (ctx) {
       final c = ctx.colors;
-      return Padding(
+      return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -665,7 +667,7 @@ class _SavedList extends StatelessWidget {
       controller: controller,
       padding: _ListPadding.value.copyWith(top: hint ? 10 : 18),
       itemCount: items.length,
-      itemExtent: m.extent,
+      itemExtent: KContentWidth.tight(context) ? null : m.extent,
       itemBuilder: (context, i) {
         final series = items[i];
         final total = catalog.episodeCount(series);
@@ -776,7 +778,6 @@ class _DownloadsList extends StatelessWidget {
     final c = context.colors;
     final catalog = context.watch<Catalog>();
     final downloads = context.watch<DownloadService>();
-    final isPremium = context.select<PremiumService, bool>((p) => p.isPremium);
     context.select<UserPrefs, String>(
       (p) => downloads.downloadedIds.map((id) => '$id:${(p.progressFraction(id, 100) * 20).round()}').join(','),
     );
@@ -810,7 +811,6 @@ class _DownloadsList extends StatelessWidget {
     final count = entries.fold<int>(0, (a, g) => a + g.value.where((e) => done.contains(e.id)).length);
     final bytes = entries.fold<int>(0, (a, g) => a + g.value.fold<int>(0, (b, e) => b + downloads.bytesOf(e.id)));
     const limit = AppConfig.freeDownloadLimit;
-    final m = _RowMetrics(context);
 
     return CustomScrollView(
       controller: controller,
@@ -842,8 +842,6 @@ class _DownloadsList extends StatelessWidget {
                       Expanded(
                         child: Text(
                           s.downloadsSummary(count, s.fileSize(bytes)),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: KText.forText(
                             KText.body.copyWith(fontWeight: FontWeight.w500, color: c.ink),
                             s.downloadsSummary(count, s.fileSize(bytes)),
@@ -852,23 +850,19 @@ class _DownloadsList extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (!isPremium) ...[
-                    const SizedBox(height: 12),
-                    EmberProgress(
-                      value: (downloads.usedSlots / limit).clamp(0.0, 1.0),
-                      height: 6,
-                      radius: 3,
-                      head: false,
-                      trackColor: c.isLight ? c.surface : c.surfaceRaised,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      s.freeDownloadsLeft(downloads.freeSlotsLeft, limit),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
-                    ),
-                  ],
+                  const SizedBox(height: 12),
+                  EmberProgress(
+                    value: (downloads.usedSlots / limit).clamp(0.0, 1.0),
+                    height: 6,
+                    radius: 3,
+                    head: false,
+                    trackColor: c.isLight ? c.surface : c.surfaceRaised,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    s.freeDownloadsLeft(downloads.freeSlotsLeft, limit),
+                    style: KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
+                  ),
                 ],
               ),
             ),
@@ -876,8 +870,7 @@ class _DownloadsList extends StatelessWidget {
         ),
         SliverPadding(
           padding: _ListPadding.value.copyWith(top: 0),
-          sliver: SliverFixedExtentList.builder(
-            itemExtent: m.extent,
+          sliver: SliverList.builder(
             itemCount: entries.length,
             itemBuilder: (context, i) {
               final g = entries[i];

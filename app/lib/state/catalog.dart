@@ -28,8 +28,13 @@ class SearchResult {
 /// shorts are not exposed either, nor Premium-access parts of normal series
 /// (a build where Premium cannot be bought).
 class Catalog extends ChangeNotifier {
-  Catalog({required this.repository, this.cache, DateTime Function()? clock, this.hideExclusive = false})
-    : _clock = clock ?? DateTime.now;
+  Catalog({
+    required this.repository,
+    this.cache,
+    DateTime Function()? clock,
+    this.hideExclusive = false,
+    this.freeOnly = false,
+  }) : _clock = clock ?? DateTime.now;
 
   final ContentRepository repository;
   final CatalogCache? cache;
@@ -41,6 +46,10 @@ class Catalog extends ChangeNotifier {
   /// part the viewer could never watch, and no rewarded ad is offered for a
   /// part the server would refuse.
   final bool hideExclusive;
+
+  /// The free client never recategorizes a restricted episode. Apply the
+  /// same filter to fresh data, offline caches, codes, search and links.
+  final bool freeOnly;
   final DateTime Function() _clock;
 
   CatalogData _data = CatalogData.empty;
@@ -82,6 +91,18 @@ class Catalog extends ChangeNotifier {
 
   /// True once any data (cache or network) is available.
   bool get isReady => _loadedOnce;
+
+  /// The data came from the bundled sample feed, not the real catalog.
+  bool get fromDemo => _data.fromDemo;
+
+  /// [id] is offered but not out yet by this device's clock (scheduled):
+  /// hidden from lists, yet still a real episode (keep its download).
+  bool isUpcoming(String id) => _upcomingIds.contains(id);
+  Set<String> _upcomingIds = const {};
+
+  /// When the last successful network refresh finished (null: never, e.g.
+  /// an offline start showing the cached copy).
+  DateTime? get lastFetch => _lastFetch;
 
   /// Completes when [isReady] first becomes true (or after [timeout]).
   Future<void> whenReady({Duration timeout = const Duration(seconds: 6)}) =>
@@ -135,7 +156,9 @@ class Catalog extends ChangeNotifier {
     notifyListeners();
     try {
       final data = await repository.fetch();
-      final unchanged = identical(data, _data); // CDN said 304 for what we show
+      // The initial placeholder is CatalogData.empty too. The first
+      // successful empty response must still finish loading and notify Home.
+      final unchanged = _loadedOnce && identical(data, _data);
       // A 304 re-applies too once a hidden part is due (slow phone clock),
       // so it shows without waiting for a content change.
       final due = _nextReveal != null && !_nextReveal!.isAfter(now);
@@ -168,22 +191,39 @@ class Catalog extends ChangeNotifier {
     _loadedOnce = true;
     if (!_firstLoad.isCompleted) _firstLoad.complete();
     final at = now;
-    final drop = hideExclusive ? {for (final s in data.series) if (s.exclusive) s.id} : const <String>{};
-    final allSeries = drop.isEmpty ? data.series : data.series.where((s) => !drop.contains(s.id)).toList();
-    _shorts = List.unmodifiable(drop.isEmpty ? data.shorts : data.shorts.where((x) => !drop.contains(x.seriesId)));
+    final eligibleSeries = {
+      for (final s in data.series)
+        if (!(hideExclusive || freeOnly) || !s.exclusive) s.id,
+    };
     final visible = <Episode>[];
+    final upcoming = <String>{};
     DateTime? nextReveal;
     for (final e in data.episodes) {
-      if (drop.contains(e.seriesId)) continue;
+      if ((freeOnly || hideExclusive) && !eligibleSeries.contains(e.seriesId)) continue;
+      if (freeOnly && e.access != EpisodeAccess.free) continue;
       if (hideExclusive && e.access == EpisodeAccess.premium) continue;
       if (!isScheduled(e, at)) {
         visible.add(e);
-      } else if (nextReveal == null || e.publishAt.isBefore(nextReveal)) {
-        nextReveal = e.publishAt;
+      } else {
+        upcoming.add(e.id);
+        if (nextReveal == null || e.publishAt.isBefore(nextReveal)) nextReveal = e.publishAt;
       }
     }
     _nextReveal = nextReveal;
-    _genres = List.unmodifiable(List.of(data.genres)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
+    _upcomingIds = upcoming;
+    if (freeOnly) {
+      // No empty shelves or Shorts pointing to an unplayable series.
+      eligibleSeries.retainAll(visible.map((e) => e.seriesId));
+    }
+    final allSeries = data.series.where((s) => eligibleSeries.contains(s.id));
+    final publicParts = {for (final e in visible) e.id: e.seriesId};
+    _shorts = List.unmodifiable(
+      data.shorts.where(
+        (clip) =>
+            eligibleSeries.contains(clip.seriesId) &&
+            (!freeOnly || clip.episodeId.isEmpty || publicParts[clip.episodeId] == clip.seriesId),
+      ),
+    );
     _series = List.unmodifiable(List.of(allSeries)..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)));
     _seriesById = {for (final s in allSeries) s.id: s};
     _episodeById = {for (final e in visible) e.id: e};
@@ -205,6 +245,13 @@ class Catalog extends ChangeNotifier {
       (byGenre[x.genre] ??= []).add(x);
     }
     _seriesByGenre = {for (final e in byGenre.entries) e.key: List.unmodifiable(e.value)};
+    // A filtered build lists only genres with a story to watch (onboarding
+    // interests, Search › Browse genres), never an empty genre.
+    final filtered = freeOnly || hideExclusive;
+    _genres = List.unmodifiable(
+      data.genres.where((g) => !filtered || byGenre.containsKey(g.id)).toList()
+        ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)),
+    );
     _seriesHay = null;
     _episodeHay = null;
     _lastSearch = null;
@@ -243,6 +290,16 @@ class Catalog extends ChangeNotifier {
   int episodeCount(Series s) {
     final n = _episodesBySeries[s.id]?.length ?? 0;
     return s.totalEpisodes > n ? s.totalEpisodes : n;
+  }
+
+  /// [e] is the last visible part, but the series plans more parts than
+  /// are visible here (not out yet, or not Free in this build): NextUp says
+  /// more parts are coming instead of only "all caught up".
+  bool morePartsComing(Episode e) {
+    final s = _seriesById[e.seriesId];
+    if (s == null || nextAfter(e) != null) return false;
+    final total = episodeCount(s);
+    return total > episodesOf(s.id).length && e.episodeNumber < total;
   }
 
   Episode? firstEpisode(String seriesId) {

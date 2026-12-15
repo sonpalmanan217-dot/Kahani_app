@@ -1,5 +1,7 @@
 # AdMob setup for Kahani (step by step)
 
+> **Free launch update, 15 December 2026.** The advertising, subscriptions, paid content and related store steps below describe the previous plan. Do not configure them for this version. The linked checklist supersedes conflicting setup and submission advice. See the [current release checklist](store/independent-audit/owner-checklist.md) and follow it for this release.
+
 Ads are Kahani's only income on Android v1, so set this up on the Google account that should
 **receive the ad money** (AdMob pays the account owner). About 45 minutes.
 
@@ -58,8 +60,9 @@ settings and the numeric IDs of the two rewarded units into the server (`ADMOB_A
 3. **Do NOT create the "IDFA explainer" message** (Kahani never shows Apple's tracking prompt).
 
 ## 5. Brand safety (5 min)
-**Blocking controls → Content ratings** (all apps): maximum ad content rating **T (Teen)** —
-matches the app's own cap. Optionally block sensitive categories (gambling, dating, politics…).
+Set **Blocking controls → Content ratings** to **T (Teen)** or stricter for both apps. Review sensitive categories, especially dating and gambling. If the final rating or local rules require a stricter cap, set the same or a stricter cap in app configuration.
+
+Kahani requests [teen treatment](https://support.google.com/admob/answer/6219315?hl=en) and non-personalised ads for every banner, interstitial, rewarded and native ad. It does so for all viewers, including adults on shared devices. The app does not collect a birthday. Check consent, inventory and SDK participation for the audience in each country. Review [Play Families requirements](https://support.google.com/googleplay/android-developer/answer/9893335?hl=en) where applicable. Confirm the final build and SDK data transfers in both stores' disclosures, including device identifiers. Test only with registered test devices or test units.
 
 ## 6. app-ads.txt (2 min + Claude)
 1. AdMob → **Apps → View all apps → app-ads.txt** → copy the line, e.g.

@@ -1,5 +1,7 @@
 # Kahani Admin
 
+> **Free launch update, 15 December 2026.** Use non-exclusive series and choose Free for every part, including parts 3 and later. Ignore historical gifts and ad analytics for this launch. See the [current release checklist](../docs/store/independent-audit/owner-checklist.md) and follow it for this release.
+
 The web panel for managing Kahani content: genres, series, episodes, shorts, the
 Hermes review queue, video uploads to Cloudflare R2, the published catalog, and
 complimentary Premium for viewers.

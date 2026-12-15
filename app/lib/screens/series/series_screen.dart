@@ -16,7 +16,6 @@ import '../../services/video_pool.dart';
 import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
-import '../onboarding/legal_notice.dart';
 import 'episode_row.dart';
 
 /// Height of the fixed top bar below the status bar.
@@ -33,10 +32,7 @@ double _posterHeight(BuildContext context) => (MediaQuery.sizeOf(context).height
 /// The poster fades into the page, the title block (badges, Rozha title with
 /// a saffron flourish, meta, logline) rises into it, then the big gradient
 /// Continue button with its watched-so-far band, My List / Download / Share,
-/// and the episode list on THE STORY SPINE: what you watched (on Instagram
-/// too), where you are (the ember), what's next (ad batches dashed, Premium
-/// in gold). A compact play pill takes over in the top bar once the Continue
-/// button scrolls away (sticky continue).
+/// and each released part with its watch progress.
 class SeriesScreen extends StatefulWidget {
   const SeriesScreen({super.key, required this.seriesId});
 
@@ -127,16 +123,13 @@ class _SeriesScreenState extends State<SeriesScreen> {
     AppNav.toast(context, added ? s.addedToMyList : s.removedFromMyList);
   }
 
-  /// Downloads the series' unlocked mp4 episodes (free plan keeps a few).
+  /// Downloads released episodes up to the offline storage limit.
   Future<void> _download(S s, List<Episode> episodes) async {
     if (_downloadRunning) return;
     final downloads = context.read<DownloadService>();
     final access = context.read<AccessController>();
     final todo = episodes.where((e) => access.canPlay(e) && downloads.canDownload(e)).toList();
-    // No Premium on this platform: no "get Premium" in the messages.
-    final limitMsg = access.premiumAvailable
-        ? s.downloadLimit(AppConfig.freeDownloadLimit)
-        : s.downloadLimitBasic(AppConfig.freeDownloadLimit);
+    final limitMsg = s.downloadLimitBasic(AppConfig.freeDownloadLimit);
     if (todo.isEmpty) {
       AppNav.toast(context, s.nothingToDownload);
       return;
@@ -161,7 +154,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
           return;
         }
         if (r == DownloadResult.locked) {
-          AppNav.toast(context, access.premiumAvailable ? s.downloadLocked : s.downloadLockedAd);
+          AppNav.toast(context, s.episodeNotFound);
           return;
         }
         if (r == DownloadResult.failed) {
@@ -283,7 +276,6 @@ class _SeriesScreenState extends State<SeriesScreen> {
                       spacing: 8,
                       runSpacing: 6,
                       children: [
-                        if (series.exclusive) ExclusiveBadge(s.premiumExclusiveBadge),
                         // Same App-only treatment as the Search code-match card.
                         if (series.appOnly) KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
                         if (series.newEpDaily) KBadge(s.newEpDailyBadge, tone: KBadgeTone.surface),
@@ -293,18 +285,15 @@ class _SeriesScreenState extends State<SeriesScreen> {
                 KDisplayText(series.titleFor(lang), style: KText.marquee.copyWith(color: c.ink)),
                 const ExcludeSemantics(child: _Flourish()),
                 const SizedBox(height: 4),
-                KMetaLine([
-                  genre?.titleFor(lang) ?? '',
-                  s.episodesCount(catalog.episodeCount(series)),
-                  s.viewsCount(series.views),
-                ], style: KText.caption.copyWith(color: c.inkMuted)),
-                if (series.exclusive && !access.isPremium) ...[
-                  const SizedBox(height: KSpace.s1),
-                  Text(
-                    s.exclusiveSeriesNote,
-                    style: KText.caption.copyWith(color: c.goldText, fontWeight: FontWeight.w600),
-                  ),
-                ],
+                KMetaLine(
+                  [
+                    genre?.titleFor(lang) ?? '',
+                    s.episodesCount(catalog.episodeCount(series)),
+                    s.viewsCount(series.views),
+                  ],
+                  maxLines: 2,
+                  style: KText.caption.copyWith(color: c.inkMuted),
+                ),
                 if (description.isNotEmpty) ...[const SizedBox(height: KSpace.s2), _Synopsis(text: description)],
                 const SizedBox(height: 14),
                 if (ctaEp != null)
@@ -322,8 +311,6 @@ class _SeriesScreenState extends State<SeriesScreen> {
                   onMyList: () => _toggleMyList(s),
                   onDownload: () => _download(s, episodes),
                 ),
-                // A series link on first open skips setup and lands here.
-                const LegalNotice(acceptOnLeave: true, padding: EdgeInsets.only(top: KSpace.s2)),
                 const SizedBox(height: 6),
               ],
             ),
@@ -358,7 +345,6 @@ class _SeriesScreenState extends State<SeriesScreen> {
                         e,
                         prefs,
                         access,
-                        adBatchSize: spine.batchLeadSize[i],
                         onInstagram: spine.appOnlyFrom > 0 && i < spine.appOnlyFrom,
                       ),
                       title: s.numberedTitle(e.episodeNumber, e.titleFor(lang)),
@@ -418,21 +404,9 @@ class _Cta {
 /// The story spine for a series, worked out once per build from prefs +
 /// access (read only: no rule changes). Index = episode index.
 class _Spine {
-  _Spine({
-    required this.nodes,
-    required this.batchOf,
-    required this.batchLeadSize,
-    required this.cta,
-    required this.appOnlyFrom,
-  });
+  _Spine({required this.nodes, required this.cta, required this.appOnlyFrom});
 
   final List<SpineState> nodes;
-
-  /// Ad-batch group per episode (-1 = not in a still-locked ad batch).
-  final List<int> batchOf;
-
-  /// Size of the ad batch an episode leads ("1 ad unlocks 3"), else null.
-  final List<int?> batchLeadSize;
   final int cta;
 
   /// Index of the first app-only part (the first `fromInstagram` episode),
@@ -442,27 +416,6 @@ class _Spine {
   static _Spine of(List<Episode> episodes, int cta, UserPrefs prefs, AccessController access) {
     final n = episodes.length;
     final appOnlyFrom = episodes.indexWhere((e) => e.fromInstagram);
-    final batchOf = List<int>.filled(n, -1);
-    final lead = List<int?>.filled(n, null);
-    final index = {for (var i = 0; i < n; i++) episodes[i].id: i};
-    var group = 0;
-    for (var i = 0; i < n; i++) {
-      final e = episodes[i];
-      if (batchOf[i] >= 0 || access.gate(e) != Gate.adOrPremium) continue;
-      // What one ad on this part would open (the same rule the unlock uses),
-      // counting only parts that are still locked.
-      final ids = [
-        for (final b in access.adBatch(e))
-          if (access.gate(b) == Gate.adOrPremium) b.id,
-      ];
-      for (final id in ids) {
-        final j = index[id];
-        if (j != null && batchOf[j] < 0) batchOf[j] = group;
-      }
-      batchOf[i] = group;
-      lead[i] = ids.isEmpty ? 1 : ids.length;
-      group++;
-    }
     final nodes = <SpineState>[
       for (var i = 0; i < n; i++)
         if (i == cta)
@@ -470,22 +423,16 @@ class _Spine {
         else if (prefs.isCompleted(episodes[i].id) || (appOnlyFrom > 0 && i < appOnlyFrom && i < cta))
           SpineState.watched
         else
-          switch (access.gate(episodes[i])) {
-            Gate.open => SpineState.open,
-            Gate.adOrPremium => SpineState.ad,
-            Gate.premiumOnly => SpineState.premium,
-            Gate.hidden => SpineState.upcoming,
-          },
+          access.canPlay(episodes[i]) ? SpineState.open : SpineState.upcoming,
     ];
-    return _Spine(nodes: nodes, batchOf: batchOf, batchLeadSize: lead, cta: cta, appOnlyFrom: appOnlyFrom);
+    return _Spine(nodes: nodes, cta: cta, appOnlyFrom: appOnlyFrom);
   }
 
   /// The line joining episode [i - 1] to episode [i]: done up to the
-  /// current part, dashed inside one ad batch, plain after.
+  /// current part and plain thereafter.
   SpineLine lineBefore(int i) {
     if (i <= 0) return SpineLine.none;
     if (cta >= 0 && i <= cta) return SpineLine.done;
-    if (batchOf[i] >= 0 && batchOf[i] == batchOf[i - 1]) return SpineLine.batch;
     return SpineLine.todo;
   }
 }

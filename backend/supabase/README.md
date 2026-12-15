@@ -46,9 +46,13 @@ backend/supabase/run_all_tests.sh        # seed freshness + SQL/RLS tests + deno
   can delete their data the same way.
 - **Premium-only parts live only in Exclusive series** (Android v1 has no Premium). The
   database refuses `access = 'premium'` on a part of a normal series (trigger
-  `episodes_premium_placement`; demo rows exempt), the admin panel and Hermes say why.
-  Switch: `alter database postgres set kahani.premium_parts_allowed = 'on';` and the Hermes
-  secret `PREMIUM_PARTS_ALLOWED=true`, only once every platform sells Premium.
+  `episodes_premium_placement`; demo rows exempt), the admin panel says why.
+  Switch: `alter database postgres set kahani.premium_parts_allowed = 'on';`, only once every
+  platform sells Premium.
+- **Free launch: only free episodes of non-exclusive series go live.** `admin_review` refuses
+  to publish anything else (and Shorts of an exclusive series or linked to such an episode),
+  Hermes accepts only `access: "free"` and never `exclusive: true`, and publish-catalog lists
+  only free parts of non-exclusive series (plus Shorts that link none or a listed one).
 
 ## Plan and uptime (Free plan risk)
 

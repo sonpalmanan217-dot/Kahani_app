@@ -441,7 +441,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                           if (series != null) ...[
                             _SeriesLine(
                               series: series.titleFor(s.lang),
-                              full: s.seriesEpisodeOf(series.titleFor(s.lang), linked?.episodeNumber ?? 1, total),
+                              episode: s.episodeOf(linked?.episodeNumber ?? 1, total),
                             ),
                             const SizedBox(height: 4),
                           ],
@@ -495,7 +495,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                     radius: 26,
                     color: KAccent.emberOnVideo,
                     child: KButton(
-                      label: s.watchFullStory(total),
+                      label: KContentWidth.tight(context) ? s.watchStory : s.watchFullStory(total),
                       icon: Icons.play_arrow_rounded,
                       variant: KButtonVariant.video,
                       onTap: () => unawaited(AppNav.openShortsFullStory(context, short.seriesId)),
@@ -620,72 +620,6 @@ class _ProgressLine extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------- ad page
-
-/// Native ad page (every Nth item, only when an ad has loaded).
-class _AdPage extends StatelessWidget {
-  const _AdPage({super.key, required this.ad});
-  final NativeAd ad;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = S.of(context);
-    final top = MediaQuery.paddingOf(context).top;
-    return ColoredBox(
-      color: Colors.black,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(KSpace.gutter, top + 66 + KSpace.s4, KSpace.gutter, KSpace.s4),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              s.sponsored,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: KText.forText(KText.kickerSmall.copyWith(color: const Color(0xB3FFFFFF)), s.sponsored),
-            ),
-            const SizedBox(height: KSpace.s3),
-            // Rounded frame around the ad, never a clip of the ad view itself:
-            // a corner clip would cut off the AdChoices badge the SDK draws
-            // in the ad's corner (same pattern as the ad break card). The
-            // padding keeps the frame's arc clear of the ad view.
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 400),
-                child: Container(
-                  key: const ValueKey('shorts-ad-frame'),
-                  padding: const EdgeInsets.all(KSpace.s2),
-                  decoration: BoxDecoration(
-                    color: Colors.black,
-                    borderRadius: BorderRadius.circular(KRadius.md),
-                    border: Border.all(color: const Color(0x1FFFFFFF)),
-                  ),
-                  child: SizedBox(height: 320, width: double.infinity, child: AdWidget(ad: ad)),
-                ),
-              ),
-            ),
-            const SizedBox(height: KSpace.s6),
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.keyboard_arrow_up_rounded, size: 28, color: Colors.white70),
-                  Text(
-                    s.swipeForMoreStories,
-                    textAlign: TextAlign.center,
-                    style: KText.caption.copyWith(color: Colors.white70),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// Compact translucent pill (Retry on black screens); sizes to its label.
 class _GlassPill extends StatelessWidget {
   const _GlassPill({required this.label, required this.onTap});
@@ -725,37 +659,46 @@ class _GlassPill extends StatelessWidget {
   }
 }
 
-/// "RAMAYAN · EPISODE 1 OF 32" (a tracked kicker): a long series name is
-/// ellipsised, the "· Episode n of N" part always stays visible.
+/// Keep the story name visible even when the episode number alone
+/// would use the whole row. The separator belongs on a shared line only.
 class _SeriesLine extends StatelessWidget {
-  const _SeriesLine({required this.series, required this.full});
+  const _SeriesLine({required this.series, required this.episode});
   final String series;
-  final String full;
+  final String episode;
 
   @override
   Widget build(BuildContext context) {
     final style = KText.forText(
       KText.kickerSmall.copyWith(color: const Color(0xCCFFFFFF), shadows: railLabelShadows),
-      full,
+      '$series $episode',
     );
-    if (!full.startsWith(series) || series.isEmpty) {
-      return Text(full.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
-    }
-    return Row(
-      children: [
-        Flexible(
-          // longestLine: an ellipsised name shrinks to its glyphs, so the
-          // suffix sits right after the "…" (no gap).
-          child: Text(
-            series.toUpperCase(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textWidthBasis: TextWidthBasis.longestLine,
-            style: style,
-          ),
-        ),
-        Text(full.substring(series.length).toUpperCase(), maxLines: 1, style: style),
-      ],
+    final name = Text(
+      series.toUpperCase(),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textWidthBasis: TextWidthBasis.longestLine,
+      style: style,
+    );
+    final number = Text(episode.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+    if (series.isEmpty) return number;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+        if (box.maxWidth < 264 * scale) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [name, const SizedBox(height: 2), number],
+          );
+        }
+        return Row(
+          children: [
+            Flexible(child: name),
+            Text(' · ', style: style),
+            number,
+          ],
+        );
+      },
     );
   }
 }

@@ -1101,6 +1101,9 @@ grant execute on function public.admin_reorder(text[],text) to authenticated, se
 
 -- Approve an entire selection or none of it. Pending uploads are never
 -- mistaken for playable episodes in the review queue.
+-- Free launch: the app shows only free episodes of non-exclusive series, so publishing
+-- anything else (or a short of such a series or linked to such an episode) is refused
+-- here, for the admin panel and Hermes alike, instead of vanishing from the app.
 create or replace function public.admin_review(p_kind text, p_ids text[], p_status text)
 returns int language plpgsql security definer set search_path = '' as $$
 declare n int;
@@ -1110,6 +1113,26 @@ begin
   end if;
   if p_status is null or p_status not in ('published','pending_review','rejected')
      or coalesce(cardinality(p_ids),0) = 0 then raise exception 'invalid review' using errcode='22023'; end if;
+  if p_status = 'published' and p_kind = 'episode' then
+    perform 1 from public.episodes where id = any(p_ids) order by id for update;
+    if exists (select 1 from public.episodes e left join public.series s on s.id = e.series_id
+                where e.id = any(p_ids) and (e.access <> 'free' or s.exclusive is true)) then
+      raise exception 'Free launch: only free episodes of non-exclusive series can be published. Set access to free.'
+        using errcode='22023';
+    end if;
+  elsif p_status = 'published' and p_kind = 'short' then
+    perform 1 from public.shorts where id = any(p_ids) order by id for update;
+    if exists (select 1 from public.shorts sh
+                 left join public.series s on s.id = sh.series_id
+                 left join public.episodes e on e.id = sh.episode_id
+                 left join public.series es on es.id = e.series_id
+                where sh.id = any(p_ids)
+                  and (s.exclusive is true or e.access <> 'free' or es.exclusive is true
+                       or (sh.episode_id is not null and e.series_id is distinct from sh.series_id))) then
+      raise exception 'Free launch: shorts of exclusive series or linked to a restricted episode cannot be published.'
+        using errcode='22023';
+    end if;
+  end if;
   if p_kind = 'episode' then
     update public.episodes set status = p_status where id = any(p_ids)
       and (p_status <> 'published' or media_path is not null or trim(video_url) <> '');

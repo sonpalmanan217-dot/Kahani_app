@@ -177,6 +177,7 @@ void main() {
               'id': 'e$i',
               'series_id': 's1',
               'episode_number': i + 1,
+              'access': 'free',
               'title': 'Episode $i ${'x' * 60}',
               'publish_at': '2026-01-01T00:00:00Z',
             },

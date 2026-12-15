@@ -60,7 +60,7 @@ export function seed(now = Date.now()) {
     mk('haveli-no-13', 'horror', 'हवेली नंबर 13', 'Haveli No. 13', 20, 910_000, { app_only: true }),
     mk('last-train-shimla', 'suspense', 'शिमला की आख़िरी ट्रेन', 'Last Train to Shimla', 16, 380_000),
     mk('chai-aur-tum', 'romance', 'चाय और तुम', 'Chai Aur Tum', 24, 1_250_000, { new_ep_daily: true }),
-    mk('mughal-secrets', 'history', 'मुग़ल दरबार के राज़', 'Secrets of the Mughal Court', 10, 220_000, { exclusive: true }),
+    mk('mughal-secrets', 'history', 'मुग़ल दरबार के राज़', 'Secrets of the Mughal Court', 10, 220_000, { exclusive: false }),
   ].map((s, i) => ({ ...s, sort_order: i + 1 }));
 
   const epTitles: Record<string, [string, string][]> = {
@@ -128,7 +128,7 @@ export function seed(now = Date.now()) {
         part_label: withCode ? 'भाग 2' : '',
         part_label_en: withCode ? 'Part 2' : '',
         instagram_part2: withCode,
-        access: n <= 3 ? 'free' : n % 4 === 0 ? 'premium' : 'ad',
+        access: 'free',
         likes: Math.round((s.views / 40) * (1 - i * 0.07)),
         views: Math.round((s.views / 8) * (1 - i * 0.06)),
         duration_sec: 75 + ((n * 13) % 50),

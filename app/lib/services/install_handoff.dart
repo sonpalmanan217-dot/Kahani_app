@@ -13,52 +13,33 @@ import '../state/rules.dart';
 /// * Android: the Play Install Referrer (`kahani_code=K482` / `kahani_ep=<id>`,
 ///   added by the share page, backend/cloudflare-links). Native side:
 ///   `InstallReferrer.kt`, channel `kahani/install`.
-/// * iOS: the share page copied the story's share link
-///   (`<SHARE_BASE_URL>/k482`, `/code/K482` or `/e/<id>`; older pages:
-///   `kahani:K482`) to the clipboard before opening the App Store. The
-///   clipboard is read only when iOS says it holds a web link
-///   (`UIPasteboard.detectPatterns`, which never shows the "Allow Paste"
-///   prompt), so a new viewer with other text copied never sees the prompt.
-///   The link is cleared afterwards; anything else is ignored.
+/// * iPhone: no automatic clipboard check. The viewer can paste a story
+///   link in the reel code field or open the original shared link again.
 ///
 /// [run] returns a `kahani://` link for `DeepLinkController.handle`, or null.
 class InstallHandoff {
-  InstallHandoff(
-    this._prefs, {
-    MethodChannel? channel,
-    TargetPlatform? platform,
-    ClipboardAccess? clipboard,
-    this.shareBaseUrl = '',
-    this.enabled = true,
-  }) : _channel = channel ?? const MethodChannel('kahani/install'),
-       _platform = platform ?? defaultTargetPlatform,
-       _clipboard = clipboard ?? const ClipboardAccess();
+  InstallHandoff(this._prefs, {MethodChannel? channel, TargetPlatform? platform, this.enabled = true})
+    : _channel = channel ?? const MethodChannel('kahani/install'),
+      _platform = platform ?? defaultTargetPlatform;
 
   static const doneKey = 'install_handoff_done_v1';
 
   final SharedPreferences _prefs;
   final MethodChannel _channel;
   final TargetPlatform _platform;
-  final ClipboardAccess _clipboard;
-  final String shareBaseUrl;
   final bool enabled;
 
-  /// [newViewer]: setup not done yet. Returning viewers (app updates) never
-  /// get the clipboard read; the check is just marked done.
+  /// Returning viewers skip the check, including after app updates.
   Future<Uri?> run({required bool newViewer}) async {
-    if (!enabled || kIsWeb) return null;
+    if (!enabled || kIsWeb || _platform != TargetPlatform.android) return null;
     try {
       if (_prefs.getBool(doneKey) ?? false) return null;
       // Mark first: a crash in here must never repeat on every start.
       await _prefs.setBool(doneKey, true);
       if (!newViewer) return null;
-      return switch (_platform) {
-        TargetPlatform.android => await _fromReferrer(),
-        TargetPlatform.iOS => await _fromClipboard(),
-        _ => null,
-      };
+      return await _fromReferrer();
     } catch (e) {
-      debugPrint('Install handoff: $e');
+      debugPrint('Install handoff: ${e.runtimeType}');
       return null;
     }
   }
@@ -69,35 +50,6 @@ class InstallHandoff {
         .timeout(const Duration(seconds: 4), onTimeout: () => null);
     return linkFromInstallReferrer(referrer);
   }
-
-  Future<Uri?> _fromClipboard() async {
-    if (!await _clipboard.hasLink()) return null;
-    final text = await _clipboard.read();
-    final link = linkFromClipboard(text, shareBaseUrl: shareBaseUrl);
-    if (link != null) await _clipboard.clear();
-    return link;
-  }
-}
-
-/// Clipboard calls, swappable in tests.
-class ClipboardAccess {
-  const ClipboardAccess();
-
-  static const _platform = MethodChannel('kahani/platform');
-
-  /// The clipboard probably holds a web link (iOS `detectPatterns`, through
-  /// AppDelegate.swift). Never shows the iOS paste prompt; false when unsure.
-  Future<bool> hasLink() async {
-    try {
-      return await _platform.invokeMethod<bool>('clipboardHasWebUrl').timeout(const Duration(seconds: 1)) ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<String?> read() async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-
-  Future<void> clear() => Clipboard.setData(const ClipboardData(text: ''));
 }
 
 /// Play Install Referrer → `kahani://code/K482` or `kahani://episode/<id>`.
@@ -126,7 +78,7 @@ Uri? linkFromInstallReferrer(String? referrer) {
   return null;
 }
 
-/// The clipboard text the share page leaves for a new iPhone install: a
+/// Parse text the viewer explicitly typed or pasted in the code field: a
 /// share link on [shareBaseUrl]'s host (`<SHARE_BASE_URL>/k482`,
 /// `/code/K482`, `/e/<id>`), or the older `kahani:K482` / `kahani:e/<id>`
 /// marker. Anything else → null.
@@ -145,7 +97,7 @@ Uri? linkFromClipboard(String? text, {required String shareBaseUrl}) {
   }
   final uri = Uri.tryParse(t);
   final host = Uri.tryParse(shareBaseUrl)?.host.toLowerCase() ?? '';
-  if (uri == null || host.isEmpty || uri.scheme != 'https') return null;
+  if (uri == null || host.isEmpty || uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.port != 443) return null;
   final h = uri.host.toLowerCase();
   if (h != host && h != 'www.$host') return null;
   final seg = uri.pathSegments.where((s) => s.isNotEmpty).toList();

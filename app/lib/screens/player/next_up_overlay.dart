@@ -2,13 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart' hide Thumb;
-import 'package:provider/provider.dart';
 
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
-import '../../services/ad_service.dart';
-import '../../state/access.dart';
 import '../../state/rules.dart';
 
 /// Decode width of the full-screen poster: the player page, its next-part
@@ -36,6 +33,7 @@ class NextUpOverlay extends StatefulWidget {
     required this.onClose,
     this.onShare,
     this.streakDay,
+    this.morePartsComing = false,
   });
 
   /// The episode that just ended.
@@ -43,6 +41,10 @@ class NextUpOverlay extends StatefulWidget {
 
   /// Next episode in the series (null = last one: show "all caught up").
   final Episode? next;
+
+  /// With [next] null: the series plans more parts than are visible
+  /// ([Catalog.morePartsComing]), so say more parts are coming.
+  final bool morePartsComing;
 
   /// Run the 3-second countdown (UserPrefs.autoplay).
   final bool autoplay;
@@ -96,10 +98,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
   /// next 400 ms are ignored so a double tap on Cancel never leaves the story.
   DateTime? _cancelledAt;
 
-  /// Sponsored card: only an ad that was already loaded while the episode
-  /// played, so it never pops in or moves the buttons.
-  NativeAd? _ad;
-
   bool get _counting => widget.autoplay && widget.next != null && !_cancelled;
 
   @override
@@ -109,7 +107,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
       if (st == AnimationStatus.completed) _playNext();
     });
     if (_counting) _ring.forward();
-    _ad = context.read<AdService>().takeNextUpAd();
     if (widget.streakDay != null && widget.streakDay! > 0 && !_streakShownThisSession) {
       _streakShownThisSession = true;
       _streak = widget.streakDay;
@@ -157,28 +154,16 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
 
   static int _wordCount(String t) => t.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
 
-  bool get _nextLocked {
-    final next = widget.next;
-    if (next == null) return false;
-    return !context.read<AccessController>().canPlay(next);
-  }
-
   void _playNext() {
     _ring.stop();
-    // Countdown runs once; "Play now" can be tapped again (e.g. after the
-    // viewer closed the Unlock sheet for a locked next episode).
+    // Run the countdown once per episode.
     if (!_cancelled) setState(() => _cancelled = true);
     if (_expand.isAnimating || _expandFrom != null) return;
     // Turn the page: grow the next poster from the card to full screen,
-    // then switch. A locked part opens its Unlock sheet straight away.
+    // then switch to the next released part.
     final card = _posterKey.currentContext?.findRenderObject();
     final stack = _stackKey.currentContext?.findRenderObject();
-    if (_nextLocked ||
-        context.reduceMotion ||
-        card is! RenderBox ||
-        stack is! RenderBox ||
-        !card.hasSize ||
-        !stack.hasSize) {
+    if (context.reduceMotion || card is! RenderBox || stack is! RenderBox || !card.hasSize || !stack.hasSize) {
       widget.onPlayNext();
       return;
     }
@@ -187,7 +172,7 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     _expand.forward(from: 0).whenCompleteOrCancel(() {
       if (!mounted) return;
       widget.onPlayNext();
-      // Safety: if the page did not change (an ad or sheet is on top and
+      // Safety: if the page did not change (a sheet is on top and
       // the viewer backed out), bring NextUp back.
       _expandReset?.cancel();
       _expandReset = Timer(const Duration(seconds: 3), () {
@@ -220,7 +205,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     _enter.dispose();
     _words.dispose();
     _expand.dispose();
-    _ad?.dispose();
     super.dispose();
   }
 
@@ -230,8 +214,11 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     final media = MediaQuery.of(context);
     final next = widget.next;
     final cliff = _cliffText(s);
-    final nextLocked = _nextLocked;
-    final ad = _ad;
+    final detail = next != null
+        ? s.findOutNext
+        : widget.morePartsComing
+        ? s.morePartsComing
+        : widget.finished.titleFor(s.lang);
     final bottomPad = math.max(media.padding.bottom, 16.0) + 8;
 
     final cardRise = CurvedAnimation(
@@ -242,6 +229,40 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
       parent: _enter,
       curve: const Interval(0.43, 1, curve: KMotion.emphasized),
     );
+
+    final back = AnimatedSwitcher(
+      duration: KMotion.micro,
+      child: KButton(
+        key: ValueKey(_counting),
+        label: _counting ? s.cancel : s.backToSeries,
+        onTap: _counting ? _cancel : _backToSeries,
+        variant: KButtonVariant.outline,
+      ),
+    );
+    final play = next == null
+        ? null
+        : CountdownBorder(
+            progress: _ring,
+            radius: 26,
+            color: KAccent.emberOnVideo,
+            child: KButton(
+              label: s.playNow,
+              icon: Icons.play_arrow_rounded,
+              onTap: _playNext,
+              variant: KButtonVariant.video,
+            ),
+          );
+    final actions = play == null
+        ? back
+        : KContentWidth.tight(context, below: 362)
+        ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [play, const SizedBox(height: 10), back])
+        : Row(
+            children: [
+              Expanded(child: back),
+              const SizedBox(width: 10),
+              Expanded(child: play),
+            ],
+          );
 
     // Close stays top-left; everything else sits at the bottom, in thumb
     // reach, and still scrolls when text is scaled up.
@@ -287,10 +308,10 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
                 _Cliffhanger(text: cliff, words: _words, wordByWord: _wordByWord),
                 const SizedBox(height: 8),
                 Text(
-                  next == null ? s.newEpisodeTomorrow : s.findOutNext,
+                  detail,
                   style: KText.forText(
                     KText.body.copyWith(fontSize: 14, height: 20 / 14, color: const Color(0xB3FFFFFF)),
-                    next == null ? s.newEpisodeTomorrow : s.findOutNext,
+                    detail,
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -304,46 +325,12 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
                       posterKey: _posterKey,
                       ring: _ring,
                       counting: _counting,
-                      locked: nextLocked,
-                      premium: context.read<AccessController>().gate(next) == Gate.premiumOnly,
                       onTap: _playNext,
                     ),
                   ),
                   const SizedBox(height: 16),
                 ],
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: AnimatedSwitcher(
-                        duration: KMotion.micro,
-                        child: KButton(
-                          key: ValueKey(_counting),
-                          label: _counting ? s.cancel : s.backToSeries,
-                          onTap: _counting ? _cancel : _backToSeries,
-                          variant: KButtonVariant.outline,
-                        ),
-                      ),
-                    ),
-                    if (next != null) ...[
-                      const SizedBox(width: 10),
-                      Expanded(
-                        flex: 3,
-                        child: CountdownBorder(
-                          progress: _ring,
-                          radius: 26,
-                          color: KAccent.emberOnVideo,
-                          child: KButton(
-                            label: nextLocked ? s.unlockPartN(partNumberOf(next)) : s.playNow,
-                            icon: nextLocked ? Icons.lock_rounded : Icons.play_arrow_rounded,
-                            onTap: _playNext,
-                            variant: KButtonVariant.video,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                actions,
                 if (widget.onShare != null) ...[
                   const SizedBox(height: 16),
                   AnimatedBuilder(
@@ -354,12 +341,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
                     ),
                     child: _StatusPrompt(title: s.lovedItStatus, subtitle: s.statusTargets, onTap: _share),
                   ),
-                ],
-                if (ad != null) ...[
-                  // Clear gap so a tap meant for the buttons never lands on
-                  // the ad. Static: never moved, faded or clipped.
-                  const SizedBox(height: _SponsoredCard.gap),
-                  _SponsoredCard(ad: ad, label: s.sponsored),
                 ],
               ],
             ),
@@ -485,39 +466,32 @@ class _Cliffhanger extends StatelessWidget {
   }
 }
 
-/// Last part: a veiled poster block with the next part's numeral (it is
-/// not out yet).
+/// Show what was completed. A missing next part does not indicate a release date.
 class _CaughtUpBlock extends StatelessWidget {
   const _CaughtUpBlock({required this.finished});
   final Episode finished;
 
   @override
   Widget build(BuildContext context) {
-    final s = S.of(context);
-    final n = partNumberOf(finished) + 1;
-    return Semantics(
-      label: s.partN(n),
-      child: ExcludeSemantics(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: SizedBox(
-              width: 96,
-              height: 140,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  VeilReveal(
-                    locked: true,
-                    showLock: false,
-                    child: KImage(finished.poster, cacheWidth: KImage.cacheWidthFor(context, 96)),
-                  ),
-                  Positioned(left: 10, bottom: 8, child: PartNumeral(number: n)),
-                ],
+    // The episode number and title are already read by the adjacent labels.
+    return ExcludeSemantics(
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Stack(
+          children: [
+            Thumb(image: finished.poster, width: 96, height: 140, radius: 14),
+            const Positioned(
+              left: 8,
+              bottom: 8,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: Color(0xDF151210), shape: BoxShape.circle),
+                child: Padding(
+                  padding: EdgeInsets.all(3),
+                  child: Icon(Icons.check_circle_rounded, color: KAccent.goldOnBlack, size: 26),
+                ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -532,8 +506,6 @@ class _NextCard extends StatelessWidget {
     required this.posterKey,
     required this.ring,
     required this.counting,
-    required this.locked,
-    required this.premium,
     required this.onTap,
   });
 
@@ -541,15 +513,16 @@ class _NextCard extends StatelessWidget {
   final GlobalKey posterKey;
   final AnimationController ring;
   final bool counting;
-  final bool locked;
-  final bool premium;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final title = next.titleFor(s.lang);
-    final kicker = s.upNextEpisode(next.episodeNumber);
+    final compact = KContentWidth.tight(context);
+    final kicker = compact ? s.partN(next.episodeNumber) : s.upNextEpisode(next.episodeNumber);
+    final coverWidth = compact ? 66.0 : 96.0;
+    final coverHeight = compact ? 100.0 : 140.0;
     return Pressable(
       onTap: onTap,
       scale: KMotion.cardPressScale,
@@ -565,17 +538,9 @@ class _NextCard extends StatelessWidget {
           children: [
             SizedBox(
               key: posterKey,
-              width: 96,
-              height: 140,
-              child: Thumb(
-                image: next.poster,
-                width: 96,
-                height: 140,
-                radius: 14,
-                locked: locked,
-                lockPremium: premium,
-                duration: formatDuration(next.duration),
-              ),
+              width: coverWidth,
+              height: coverHeight,
+              child: Thumb(image: next.poster, width: coverWidth, height: coverHeight, radius: 14),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -592,9 +557,12 @@ class _NextCard extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     title,
-                    maxLines: 2,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.heading.copyWith(color: Colors.white), title),
+                    style: KText.forText(
+                      (compact ? KText.bodyStrong : KText.heading).copyWith(color: Colors.white),
+                      title,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(formatDuration(next.duration), style: KText.caption.copyWith(color: const Color(0xB3FFFFFF))),
@@ -800,6 +768,7 @@ class _StatusPrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = KContentWidth.tight(context, below: 390);
     const badge = 32.0;
     const step = 22.0; // overlap: each badge sits 10 dp over the previous one
     return Pressable(
@@ -817,99 +786,51 @@ class _StatusPrompt extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), title),
-                  ),
+                  Text(title, style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), title)),
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: KText.forText(KText.caption.copyWith(color: const Color(0xD9FFFFFF)), subtitle),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 10),
-            ExcludeSemantics(
-              child: SizedBox(
-                width: step * _brands.length + badge,
-                height: badge,
-                child: Stack(
-                  children: [
-                    for (var i = 0; i < _brands.length; i++)
-                      Positioned(
-                        left: i * step,
-                        child: BrandBadge(_brands[i], size: badge, ring: _card),
-                      ),
-                    Positioned(
-                      left: _brands.length * step,
-                      child: Container(
-                        width: badge,
-                        height: badge,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF0E5A30),
-                          border: Border.all(color: _card, width: 2),
+            if (compact)
+              const Icon(Icons.ios_share_rounded, size: 24, color: Colors.white)
+            else
+              ExcludeSemantics(
+                child: SizedBox(
+                  width: step * _brands.length + badge,
+                  height: badge,
+                  child: Stack(
+                    children: [
+                      for (var i = 0; i < _brands.length; i++)
+                        Positioned(
+                          left: i * step,
+                          child: BrandBadge(_brands[i], size: badge, ring: _card),
                         ),
-                        child: const Icon(Icons.more_horiz_rounded, color: Colors.white, size: 18),
+                      Positioned(
+                        left: _brands.length * step,
+                        child: Container(
+                          width: badge,
+                          height: badge,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF0E5A30),
+                            border: Border.all(color: _card, width: 2),
+                          ),
+                          child: const Icon(Icons.more_horiz_rounded, color: Colors.white, size: 18),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
-    );
-  }
-}
-
-/// Small native ad (Google's small template, white), labelled SPONSORED.
-/// Never clipped: the SDK draws the AdChoices badge in the ad view's corner
-/// (the template's cornerRadius only rounds its icon and button on iOS). Size follows Google's small-template guidance (min 320 x 90).
-/// Static: never inside a transform, fade or clip animation.
-class _SponsoredCard extends StatelessWidget {
-  const _SponsoredCard({required this.ad, required this.label});
-  final NativeAd ad;
-  final String label;
-
-  /// Space between the buttons above and the ad.
-  static const gap = 32.0;
-
-  /// Template height: above Google's 90 minimum so no asset gets squeezed.
-  static const height = 112.0;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 6),
-          child: Text(label, style: KText.label.copyWith(color: const Color(0x99FFFFFF))),
-        ),
-        // Wider than the gutters allow on very narrow phones: keep 320.
-        SizedBox(
-          height: height,
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final w = math.min(400.0, math.max(box.maxWidth, 320.0));
-              return OverflowBox(
-                minWidth: w,
-                maxWidth: w,
-                child: AdWidget(ad: ad),
-              );
-            },
-          ),
-        ),
-      ],
     );
   }
 }

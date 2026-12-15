@@ -5,7 +5,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -15,16 +14,12 @@ import 'package:kahani/design/widgets/widgets.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/home/home_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
-import 'package:kahani/services/ad_service.dart';
 import 'package:kahani/services/analytics.dart';
 import 'package:kahani/services/auth_service.dart';
-import 'package:kahani/services/platform_extras.dart';
-import 'package:kahani/services/premium_service.dart';
 import 'package:kahani/services/social_sign_in.dart';
 import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:purchases_flutter/purchases_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_app.dart';
@@ -141,14 +136,11 @@ void main() {
       final raw = await SharedPreferences.getInstance();
       final prefs = UserPrefs(raw);
       final auth = (await tester.runAsync(() => _guest(dir)))!.$1;
-      final ads = AdService(isPremium: () => false);
       await tester.pumpWidget(
         MultiProvider(
           providers: [
             ChangeNotifierProvider<UserPrefs>.value(value: prefs),
             ChangeNotifierProvider<AuthService>.value(value: auth),
-            ChangeNotifierProvider<PremiumService>.value(value: PremiumService(prefs)),
-            ChangeNotifierProvider<AdService>.value(value: ads),
             ChangeNotifierProvider<ShellController>.value(value: ShellController()),
           ],
           child: const MaterialApp(home: Scaffold(body: ProfileScreen())),
@@ -158,20 +150,20 @@ void main() {
       return auth;
     }
 
-    testWidgets('"Delete my data", a short support ID, Report an ad and Complaints', (tester) async {
+    testWidgets('"Delete my data", a short support ID, Complaints and no ad row', (tester) async {
       final auth = await pumpProfile(tester);
       expect(auth.isServerGuest, isTrue);
       expect(find.text(s.deleteMyData), findsOneWidget);
       expect(find.text(s.deleteAccount), findsNothing, reason: 'guests have no account to delete');
       expect(find.text(s.supportId('GUEST1')), findsOneWidget, reason: 'first 8 characters, no dashes');
-      expect(find.text(s.reportAd), findsOneWidget);
+      expect(find.text(s.reportAd), findsNothing);
       expect(find.text(s.complaints), findsOneWidget);
 
       // The confirm sheet speaks about guest data.
       await tester.tap(find.text(s.deleteMyData));
       await advance(tester);
       expect(find.text(s.deleteMyDataTitle), findsOneWidget);
-      expect(find.text(s.deleteMyDataBody(premium: true)), findsOneWidget);
+      expect(find.text(s.deleteMyDataBody), findsOneWidget);
       await tester.tap(find.text(s.cancel));
       await advance(tester);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -200,70 +192,6 @@ void main() {
       expect(s.grievanceSubject, 'Grievance', reason: 'same subject as the /support and Terms pages');
       // Subject only still works.
       expect(AppConfig.supportMailto(subject: 'x')!.query, 'subject=x');
-    });
-  });
-
-  group('ads', () {
-    const adsChannel = MethodChannel('plugins.flutter.io/google_mobile_ads');
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    tearDown(() => messenger.setMockMethodCallHandler(adsChannel, null));
-
-    test('Firebase Test Lab / pre-launch robots: ads never start', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      final calls = <String>[];
-      messenger.setMockMethodCallHandler(adsChannel, (c) async {
-        calls.add(c.method);
-        return null;
-      });
-      var checks = 0;
-      final ads = AdService(
-        isPremium: () => false,
-        testLabCheck: () async {
-          checks++;
-          return true;
-        },
-      );
-      await ads.init();
-      await ads.init();
-      expect(ads.onTestLab, isTrue);
-      expect(ads.ready, isFalse);
-      expect(ads.enabled, isFalse);
-      expect(ads.rewardedReady, isFalse);
-      expect(calls, isEmpty, reason: 'no SDK, consent form or ad request');
-      expect(checks, 1, reason: 'checked once');
-      ads.dispose();
-    });
-
-    test('the Test Lab check is false off a Test Lab device (no native side here)', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      expect(await PlatformExtras.isTestLab(), isFalse);
-    });
-
-    test('ad content rating is capped (T by default) and test devices parsed', () {
-      expect(AppConfig.adMaxContentRating, 'T');
-      expect(AdService.requestConfiguration().maxAdContentRating, 'T');
-      expect(AdService.requestConfiguration().testDeviceIds, isNull);
-      expect(AdService.requestConfiguration(rating: 'ma').maxAdContentRating, 'MA');
-      expect(AdService.requestConfiguration(rating: 'R18').maxAdContentRating, 'T');
-      expect(AdService.requestConfiguration(testDevices: ' a1, ,b2 ').testDeviceIds, ['a1', 'b2']);
-    });
-
-    testWidgets('Home banner: its space is reserved before the ad loads (no jump)', (tester) async {
-      // The plugin's own codec: answer every call with an empty success.
-      messenger.setMockMessageHandler(adsChannel.name, (_) async => const StandardMethodCodec().encodeSuccessEnvelope(null));
-      addTearDown(() => messenger.setMockMessageHandler(adsChannel.name, null));
-      await bootApp(tester, storage: returningViewer);
-      await passSplash(tester);
-      expect(find.byKey(const ValueKey('home-banner-slot'), skipOffstage: false), findsNothing, reason: 'ads off');
-      tester.element(find.byType(HomeScreen)).read<AdService>().debugMarkReady();
-      await advance(tester, const Duration(milliseconds: 400));
-      final slot = find.byKey(const ValueKey('home-banner-slot'), skipOffstage: false);
-      expect(slot, findsOneWidget);
-      expect(find.byKey(const ValueKey('banner-placeholder'), skipOffstage: false), findsOneWidget);
-      final h = tester.getSize(find.byKey(const ValueKey('banner-placeholder'), skipOffstage: false)).height;
-      expect(h, 50, reason: "AdSize.banner is 320x50");
-      expectNoErrors(tester);
-      await shutDown(tester);
     });
   });
 
@@ -297,51 +225,16 @@ void main() {
       a.dispose();
     });
 
-    test('the notice says usage stats and crash reports are collected, and where to turn them off', () {
-      expect(s.consentNotice, contains('18 or older'));
-      expect(s.consentNotice, contains('usage stats and crash reports'));
-      expect(s.consentNotice, contains('Profile'));
-    });
-  });
-
-  group('paywall', () {
-    test('Ask to Buy / bank approval is "pending", never "failed"', () async {
-      SharedPreferences.setMockInitialValues({});
-      final premium = PremiumService(UserPrefs(await SharedPreferences.getInstance()));
-      expect(premium.outcomeForError(PurchasesErrorCode.paymentPendingError), PurchaseOutcome.pending);
-      expect(premium.outcomeForError(PurchasesErrorCode.purchaseCancelledError), PurchaseOutcome.cancelled);
-      expect(premium.outcomeForError(PurchasesErrorCode.storeProblemError, 'x'), PurchaseOutcome.failed);
-      expect(premium.lastError, 'x');
-    });
-
-    test('restore: demo answers without the store; an error is never "nothing to restore"', () async {
-      SharedPreferences.setMockInitialValues({});
-      final premium = PremiumService(UserPrefs(await SharedPreferences.getInstance()));
-      // Debug test build: demo Premium.
-      expect(await premium.restore(), RestoreOutcome.none);
-      expect(s.restoreFailed, isNot(s.nothingToRestore));
-      expect(s.purchasePending, isNot(s.purchaseFailed));
-    });
-
-    test('manage subscription goes to the store page (none in demo mode)', () async {
-      SharedPreferences.setMockInitialValues({});
-      final premium = PremiumService(UserPrefs(await SharedPreferences.getInstance()));
-      expect(await premium.manageSubscriptionUri(), isNull, reason: 'demo: no real subscription');
-      expect(PremiumService.storeSubscriptionsUri(ios: true).toString(), 'https://apps.apple.com/account/subscriptions');
-      expect(
-        PremiumService.storeSubscriptionsUri(ios: false).toString(),
-        'https://play.google.com/store/account/subscriptions?package=${AppConfig.androidPackage}',
-      );
-    });
-
-    test('perks match the store text: released parts only, unlimited downloads', () {
-      expect(s.perkAllParts, contains('released'));
-      expect(s.perkOffline, contains('Unlimited downloads'));
-      expect(s.goPremiumSub, contains('unlimited downloads'));
-      for (final t in [s.perkAllParts, s.perkOffline, s.goPremiumSub]) {
-        expect(t.toLowerCase(), isNot(contains('early')));
-        expect(t.toLowerCase(), isNot(contains('no waiting')));
+    test('the notice describes optional usage statistics and where to opt in', () {
+      expect(s.consentNotice, contains('13 or older'));
+      expect(s.consentNotice, contains('parent or guardian'));
+      expect(S.hi.consentNotice, contains('13 साल'));
+      for (final copy in [S.en.consentNotice, S.hi.consentNotice]) {
+        expect(copy, isNot(contains('18')));
       }
+      expect(s.consentNotice, contains('usage stats and crash reports'));
+      expect(s.consentNotice, contains('off by default'));
+      expect(s.consentNotice, contains('Profile'));
     });
   });
 

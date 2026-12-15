@@ -28,7 +28,7 @@ const DATA = {
       media_ver: "a",
       video_url: "",
       source: "hermes",
-      access: "premium",
+      access: "free",
     },
     {
       id: "s1-01",
@@ -40,6 +40,7 @@ const DATA = {
       video_url: "https://x/1.mp4",
       todays_pick_date: "2026-12-05",
       featured: true,
+      access: "free",
     },
     {
       id: "s1-03",
@@ -78,6 +79,26 @@ const DATA = {
       video_url: "",
     },
     {
+      id: "s1-07",
+      series_id: "s1",
+      episode_number: 7,
+      status: "published",
+      publish_at: h(-1),
+      media_path: "v/s1-07/a/master.m3u8",
+      video_url: "",
+      access: "ad",
+    },
+    {
+      id: "s1-08",
+      series_id: "s1",
+      episode_number: 8,
+      status: "published",
+      publish_at: h(-1),
+      media_path: "v/s1-08/a/master.m3u8",
+      video_url: "",
+      access: "premium",
+    },
+    {
       id: "s2-01",
       series_id: "s2",
       episode_number: 1,
@@ -104,6 +125,24 @@ const DATA = {
       media_path: "s/sh2/v/master.m3u8",
       video_url: "",
     },
+    {
+      id: "sh3",
+      series_id: "s1",
+      episode_id: "s1-02",
+      status: "published",
+      publish_at: h(-3),
+      media_path: "s/sh3/v/master.m3u8",
+      video_url: "",
+    },
+    {
+      id: "sh4",
+      series_id: "s1",
+      episode_id: "s1-07",
+      status: "published",
+      publish_at: h(-3),
+      media_path: "s/sh4/v/master.m3u8",
+      video_url: "",
+    },
   ],
 };
 
@@ -114,9 +153,9 @@ Deno.test("catalog: filters, orders and strips media URLs", async () => {
   assertEquals(
     c.episodes.map((e) => e.id),
     ["s1-01", "s1-02"],
-    "published, out now (no early window), has video, visible series",
+    "published, out now (no early window), has video, visible series, free",
   );
-  assertEquals(c.shorts.map((s) => s.id), ["sh1"]);
+  assertEquals(c.shorts.map((s) => s.id), ["sh1", "sh3"], "a short linked to a restricted part is dropped");
   const json = JSON.stringify(c);
   for (
     const banned of [
@@ -142,14 +181,21 @@ Deno.test("catalog: filters, orders and strips media URLs", async () => {
   assertEquals(again.version, c.version, "version depends on content only");
 });
 
-Deno.test("catalog: series.exclusive (Premium-only series) is published", async () => {
+Deno.test("catalog: free launch lists no exclusive series, restricted parts or their shorts", async () => {
   const data = structuredClone(DATA);
   (data.series[0] as Record<string, unknown>).exclusive = true;
   const c = await buildCatalog(data, NOW);
-  assertEquals(c.series[0].exclusive, true);
-  const plain = await buildCatalog(DATA, NOW);
-  assertEquals("exclusive" in plain.series[0], false, "absent column stays absent (app reads it as false)");
-  assert(c.version !== plain.version, "flipping exclusive changes the catalog version");
+  assertEquals([c.series.length, c.episodes.length, c.shorts.length], [0, 0, 0], "exclusive series dropped entirely");
+  (data.series[0] as Record<string, unknown>).exclusive = false;
+  const plain = await buildCatalog(data, NOW);
+  assertEquals(plain.series[0].exclusive, false);
+  assert(plain.episodes.every((e) => e.access === "free"));
+  const legacy = await buildCatalog(DATA, NOW);
+  assertEquals("exclusive" in legacy.series[0], false, "absent column stays absent (app reads it as false)");
+  // The pre-launch behavior, for contract tests of restricted parts.
+  const all = await buildCatalog(DATA, NOW, { freeOnly: false });
+  assertEquals(all.episodes.map((e) => e.id), ["s1-01", "s1-02", "s1-07", "s1-08"]);
+  assertEquals(all.shorts.map((s) => s.id), ["sh1", "sh3", "sh4"]);
 });
 
 function setup(r2Status = 200) {
@@ -185,7 +231,7 @@ Deno.test("publish-catalog: service key uploads to R2 with cache headers and log
   const res = await handler(post(`Bearer ${SERVICE_KEY}`, { trigger: "hermes" }));
   assertEquals(res.status, 200);
   const j = await res.json();
-  assertEquals(j.counts, { genres: 2, series: 1, episodes: 2, shorts: 1 });
+  assertEquals(j.counts, { genres: 2, series: 1, episodes: 2, shorts: 2 });
   assertEquals(r2Calls.map((r) => r.method), ["HEAD", "PUT"]);
   const put = r2Calls[1];
   assertEquals(put.url, "https://acc.r2.cloudflarestorage.com/kahani-media/catalog/v1.json");
@@ -371,6 +417,6 @@ Deno.test("catalog contentHash ignores views/likes and generated_at only", async
   (data.shorts[0] as Record<string, unknown>).likes = 5;
   const b = await buildCatalog(data, new Date(NOW.getTime() + 60_000));
   assertEquals(await contentHash(a), await contentHash(b));
-  (data.episodes[0] as Record<string, unknown>).access = "ad";
+  (data.episodes[0] as Record<string, unknown>).title = "changed";
   assert(await contentHash(await buildCatalog(data, NOW)) !== await contentHash(a));
 });

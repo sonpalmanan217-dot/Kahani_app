@@ -12,7 +12,6 @@ import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../services/auth_service.dart';
-import '../../services/premium_service.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 import 'legal_notice.dart';
@@ -128,8 +127,6 @@ class _LoginScreenState extends State<LoginScreen> {
   void _leave(bool signedIn) {
     if (_done) return;
     _done = true;
-    // Signed in or carried on past "By continuing you agree…".
-    unawaited(context.read<UserPrefs>().acceptLegal());
     FocusManager.instance.primaryFocus?.unfocus();
     if (widget.onboarding) {
       AppNav.finishOnboarding(context);
@@ -465,7 +462,9 @@ class _LoginHero extends StatelessWidget {
     // bar, so the field and its button stay in view.
     if (posters.isEmpty || MediaQuery.viewInsetsOf(context).bottom > 0) return bar;
 
-    final posterH = (size.height * 0.25).clamp(150.0, 212.0);
+    final posterH = KContentWidth.tight(context)
+        ? (size.height * .19).clamp(104.0, 158.0)
+        : (size.height * .25).clamp(150.0, 212.0);
     final posterW = posterH * 120 / 212;
     final fanTop = barTop + KSize.tapTarget + 4;
     // Room under the posters for their soft shadows, inside the fade.
@@ -692,15 +691,7 @@ class _PhoneStep extends StatelessWidget {
         StaggerIn(
           index: 0,
           onceKey: 'login-head',
-          child: StepHeader(
-            step: onboarding ? 2 : null,
-            total: 2,
-            title: s.loginTitle,
-            // loginSub promises Premium on any phone; not without Premium.
-            subtitle: context.select<PremiumService, bool>((p) => p.available || p.isPremium)
-                ? s.loginSub
-                : s.socialLoginSub,
-          ),
+          child: StepHeader(step: onboarding ? 2 : null, total: 2, title: s.loginTitle, subtitle: s.socialLoginSub),
         ),
         const SizedBox(height: 22),
         Text(
@@ -806,8 +797,6 @@ class _SocialStep extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     const step = Duration(milliseconds: 50);
-    // No Premium on this platform (Android v1): no Premium benefit.
-    final premiumOn = context.select<PremiumService, bool>((p) => p.available || p.isPremium);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -823,15 +812,8 @@ class _SocialStep extends StatelessWidget {
           onceKey: 'login-benefits',
           child: _Benefit(icon: Icons.bookmark_rounded, text: s.loginBenefitList),
         ),
-        if (premiumOn)
-          StaggerIn(
-            index: 2,
-            step: step,
-            onceKey: 'login-benefits',
-            child: _Benefit(icon: Icons.workspace_premium_rounded, text: s.loginBenefitPremium),
-          ),
         StaggerIn(
-          index: 3,
+          index: 2,
           step: step,
           onceKey: 'login-benefits',
           child: _Benefit(icon: Icons.lock_rounded, text: s.loginBenefitPrivate),
@@ -866,12 +848,7 @@ class _Benefit extends StatelessWidget {
           ),
           const SizedBox(width: 14),
           Expanded(
-            child: Text(
-              text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), text),
-            ),
+            child: Text(text, style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), text)),
           ),
         ],
       ),

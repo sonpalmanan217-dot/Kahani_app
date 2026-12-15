@@ -12,9 +12,8 @@ import '../../app/shell.dart';
 import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
-import '../../services/ad_service.dart';
 import '../../services/auth_service.dart';
-import '../../services/premium_service.dart';
+import '../../services/user_sync.dart';
 import '../../state/user_prefs.dart';
 import '../onboarding/login_screen.dart';
 
@@ -29,37 +28,15 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   final _scroll = ScrollController();
   int _lastReselect = 0;
-  bool _privacyRequired = false;
-  late final AdService _ads = context.read<AdService>();
-  int _consentChecks = -1;
 
   @override
   void initState() {
     super.initState();
     _lastReselect = context.read<ShellController>().reselectCount;
-    _ads.addListener(_onAds);
-    _onAds();
-  }
-
-  /// Ads init can finish (or retry) after Profile was built: re-check then.
-  void _onAds() {
-    if (_ads.consentChecks == _consentChecks) return;
-    _consentChecks = _ads.consentChecks;
-    _checkPrivacy();
-  }
-
-  Future<void> _checkPrivacy() async {
-    try {
-      final required = await context.read<AdService>().privacyOptionsRequired();
-      if (mounted && required != _privacyRequired) setState(() => _privacyRequired = required);
-    } catch (_) {
-      // Ads SDK not available (tests, unsupported platform): hide the row.
-    }
   }
 
   @override
   void dispose() {
-    _ads.removeListener(_onAds);
     _scroll.dispose();
     super.dispose();
   }
@@ -120,12 +97,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   void _help() => _mail(S.of(context).feedbackSubject);
 
-  /// Inappropriate ads (interstitial, rewarded, native, banner): one place.
-  void _reportAd() {
-    final s = S.of(context);
-    _mail(s.reportAdSubject, body: s.reportAdBody);
-  }
-
   /// IT Rules grievance route (same address, "Grievance" subject).
   void _complaint() => _mail(S.of(context).grievanceSubject);
 
@@ -133,12 +104,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final s = S.of(context);
     await Clipboard.setData(ClipboardData(text: id));
     if (mounted) AppNav.toast(context, s.supportIdCopied);
-  }
-
-  /// The store page where a subscription is managed or cancelled.
-  Future<void> _manageSubscription() async {
-    final uri = await context.read<PremiumService>().manageSubscriptionUri();
-    if (uri != null && mounted) await _launch(uri);
   }
 
   Future<void> _pickTheme() async {
@@ -161,10 +126,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  bool _signingOut = false;
+
   Future<void> _signOut() async {
+    if (_signingOut || _deleting) return;
     final s = S.of(context);
-    await context.read<AuthService>().signOut();
-    if (mounted) AppNav.toast(context, s.signedOut);
+    final auth = context.read<AuthService>();
+    final owner = auth.userId;
+    final ok = await showKSheet<bool>(
+      context,
+      builder: (sheet) {
+        final c = sheet.colors;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(s.signOutTitle, style: KText.title.copyWith(color: c.ink)),
+              const SizedBox(height: 8),
+              Text(s.signOutBody, style: KText.body.copyWith(color: c.inkMuted)),
+              const SizedBox(height: 20),
+              KButton(
+                key: const ValueKey('confirm-sign-out'),
+                label: s.signOut,
+                onTap: () => Navigator.of(sheet).pop(true),
+              ),
+              const SizedBox(height: 8),
+              KButton(label: s.cancel, variant: KButtonVariant.secondary, onTap: () => Navigator.of(sheet).pop(false)),
+            ],
+          ),
+        );
+      },
+    );
+    if (ok != true || !mounted || auth.userId != owner || !auth.isSignedIn) return;
+    setState(() => _signingOut = true);
+    try {
+      // Give a pending save a chance, but do not strand a viewer offline.
+      if (!auth.isDemo) {
+        await context.read<UserSyncService>().flushNow().timeout(const Duration(seconds: 3), onTimeout: () {});
+      }
+      if (auth.userId != owner || !auth.isSignedIn) return;
+      await auth.signOut();
+      if (mounted) AppNav.toast(context, s.signedOut);
+    } finally {
+      if (mounted) setState(() => _signingOut = false);
+    }
   }
 
   bool _deleting = false;
@@ -172,25 +179,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
   /// Delete account (App Store 5.1.1(v), Google Play account deletion):
   /// confirm, then the server deletes the account and its data; the app
   /// continues as a fresh guest. Guests get the same path as "Delete my
-  /// data" (their guest ID holds unlocks, a usage record and maybe Premium).
+  /// data" so they can erase the guest ID and usage record.
   Future<void> _deleteAccount() async {
-    if (_deleting) return;
+    if (_deleting || _signingOut) return;
     final s = S.of(context);
     final auth = context.read<AuthService>();
+    final owner = auth.userId;
     final guest = !auth.isSignedIn;
-    // No Premium on this platform (Android v1): no subscription to mention.
-    final premium = context.read<PremiumService>();
-    final mentionPremium = premium.available || premium.isPremium;
-    final body = guest
-        ? s.deleteMyDataBody(premium: mentionPremium)
-        : (mentionPremium ? s.deleteAccountBody : s.deleteAccountBodyBasic);
-    // Deleting never cancels a store subscription: offer the store page.
-    final manage = premium.isPremium && !premium.isDemo;
+    final body = guest ? s.deleteMyDataBody : s.deleteAccountBody;
     final ok = await showKSheet<bool>(
       context,
       builder: (ctx) {
         final c = ctx.colors;
-        return Padding(
+        return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -200,15 +201,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: KSpace.s1),
               Text(body, style: KText.body.copyWith(color: c.inkMuted)),
               const SizedBox(height: KSpace.s5),
-              if (manage) ...[
-                KButton(
-                  key: const ValueKey('delete-manage-subscription'),
-                  label: s.manageSubscription,
-                  variant: KButtonVariant.secondary,
-                  onTap: _manageSubscription,
-                ),
-                const SizedBox(height: KSpace.s2),
-              ],
               KButton(
                 key: const ValueKey('confirm-delete-account'),
                 label: guest ? s.deleteMyData : s.deleteAccount,
@@ -221,7 +213,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         );
       },
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !mounted || auth.userId != owner || guest == auth.isSignedIn) return;
     setState(() => _deleting = true);
     final r = await auth.deleteAccount();
     if (!mounted) return;
@@ -261,180 +253,162 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final privacyUri = AppConfig.privacyUri;
     final hasSupport = AppConfig.supportAddress != null;
     final auth = context.watch<AuthService>();
-    final premium = context.watch<PremiumService>();
     final prefs = context.read<UserPrefs>();
 
     return ColoredBox(
       color: c.bg,
       // Tablets / foldables: a centred phone-width column.
-      child: KContentWidth(
-        child: ListView(
-          controller: _scroll,
-          padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52, top + 8), KSpace.gutter, KSpace.s6),
-          children: [
-            _Header(auth: auth),
-            const SizedBox(height: 20),
-            const _StreakCard(),
-            if (premium.isPremium || premium.available) ...[
+      child: SafeArea(
+        bottom: false,
+        child: KContentWidth(
+          child: ListView(
+            controller: _scroll,
+            padding: EdgeInsets.fromLTRB(KSpace.gutter, math.max(52 - top, 8), KSpace.gutter, KSpace.s6),
+            children: [
+              _Header(auth: auth),
+              const SizedBox(height: 20),
+              const _StreakCard(),
               const SizedBox(height: 16),
-              // "Try free" only when the store really offers this viewer a
-              // trial (App Review 3.1.2: never promise a trial they won't get).
-              _PremiumCard(
-                isPremium: premium.isPremium,
-                onManage: premium.isPremium && !premium.isDemo ? _manageSubscription : null,
-                trial: premium.plans.any((p) => p.trialDays > 0 && (premium.isDemo || p.package != null)),
+              _Card(
+                children: [
+                  // Hidden until reminders are really sent (no push yet).
+                  if (UserPrefs.remindersAvailable)
+                    _Row(
+                      icon: Icons.notifications_none_rounded,
+                      label: s.dailyReminder,
+                      note: s.reminderNote,
+                      trailing: KToggle(value: reminder, onChanged: prefs.setReminder, semanticLabel: s.dailyReminder),
+                      onTap: () => prefs.setReminder(!reminder),
+                    ),
+                  _Row(
+                    icon: Icons.play_arrow_outlined,
+                    label: s.autoplayNext,
+                    note: s.autoplayNote,
+                    trailing: KToggle(value: autoplay, onChanged: prefs.setAutoplay, semanticLabel: s.autoplayNext),
+                    onTap: () => prefs.setAutoplay(!autoplay),
+                  ),
+                  Builder(
+                    builder: (context) {
+                      final on = _isDark(context, themeMode);
+                      void set(bool v) => prefs.setThemeMode(v ? ThemeMode.dark : ThemeMode.light);
+                      final system = themeMode == ThemeMode.system;
+                      return _Row(
+                        icon: Icons.dark_mode_outlined,
+                        label: s.darkMode,
+                        note: system ? s.matchingDevice : s.darkModeNote,
+                        // A visible way back to the device schedule (long-press stays as a bonus).
+                        noteAction: system
+                            ? null
+                            : _InlineLink(label: s.useDeviceSetting, onTap: () => prefs.setThemeMode(ThemeMode.system)),
+                        trailing: KToggle(value: on, onChanged: set, semanticLabel: s.darkMode),
+                        onTap: () => set(!on),
+                        onLongPress: _pickTheme,
+                      );
+                    },
+                  ),
+                ],
               ),
-            ],
-            const SizedBox(height: 16),
-            _Card(
-              children: [
-                // Hidden until reminders are really sent (no push yet).
-                if (UserPrefs.remindersAvailable)
+              const SizedBox(height: 16),
+              _Card(
+                children: [
                   _Row(
-                    icon: Icons.notifications_none_rounded,
-                    label: s.dailyReminder,
-                    note: s.reminderNote,
-                    trailing: KToggle(value: reminder, onChanged: prefs.setReminder, semanticLabel: s.dailyReminder),
-                    onTap: () => prefs.setReminder(!reminder),
+                    icon: Icons.ios_share_rounded,
+                    iconColor: dark ? const Color(0xFF4ADE80) : KAccent.shareGreen,
+                    iconBg: dark ? const Color(0xFF12301F) : const Color(0xFFE3F5EA),
+                    label: s.inviteFriends,
+                    note: s.inviteNote,
+                    onTap: _invite,
                   ),
-                _Row(
-                  icon: Icons.play_arrow_outlined,
-                  label: s.autoplayNext,
-                  note: s.autoplayNote,
-                  trailing: KToggle(value: autoplay, onChanged: prefs.setAutoplay, semanticLabel: s.autoplayNext),
-                  onTap: () => prefs.setAutoplay(!autoplay),
-                ),
-                Builder(
-                  builder: (context) {
-                    final on = _isDark(context, themeMode);
-                    void set(bool v) => prefs.setThemeMode(v ? ThemeMode.dark : ThemeMode.light);
-                    final system = themeMode == ThemeMode.system;
-                    return _Row(
-                      icon: Icons.dark_mode_outlined,
-                      label: s.darkMode,
-                      note: system ? s.matchingDevice : s.darkModeNote,
-                      // A visible way back to the device schedule (long-press stays as a bonus).
-                      noteAction: system
-                          ? null
-                          : _InlineLink(label: s.useDeviceSetting, onTap: () => prefs.setThemeMode(ThemeMode.system)),
-                      trailing: KToggle(value: on, onChanged: set, semanticLabel: s.darkMode),
-                      onTap: () => set(!on),
-                      onLongPress: _pickTheme,
-                    );
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _Card(
-              children: [
-                _Row(
-                  icon: Icons.ios_share_rounded,
-                  iconColor: dark ? const Color(0xFF4ADE80) : KAccent.shareGreen,
-                  iconBg: dark ? const Color(0xFF12301F) : const Color(0xFFE3F5EA),
-                  label: s.inviteFriends,
-                  note: s.inviteNote,
-                  onTap: _invite,
-                ),
-                if (hasSupport) _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
-                if (hasSupport && AppConfig.adsEnabled)
-                  _Row(icon: Icons.flag_outlined, label: s.reportAd, note: s.reportAdNote, onTap: _reportAd),
-                if (hasSupport)
+                  if (hasSupport) _Row(icon: Icons.help_outline_rounded, label: s.helpFeedback, onTap: _help),
+                  if (hasSupport)
+                    _Row(icon: Icons.gavel_rounded, label: s.complaints, note: s.complaintsNote, onTap: _complaint),
+                ],
+              ),
+              const SizedBox(height: 16),
+              _Card(
+                children: [
+                  // Optional reporting remains a separate opt-in.
                   _Row(
-                    icon: Icons.gavel_rounded,
-                    label: s.complaints,
-                    note: s.complaintsNote,
-                    onTap: _complaint,
+                    icon: Icons.insights_outlined,
+                    label: s.shareUsageData,
+                    note: s.shareUsageNote,
+                    trailing: KToggle(
+                      value: shareUsage,
+                      onChanged: prefs.setShareUsageData,
+                      semanticLabel: s.shareUsageData,
+                    ),
+                    onTap: () => prefs.setShareUsageData(!shareUsage),
                   ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _Card(
-              children: [
-                if (_privacyRequired)
-                  _Row(
-                    icon: Icons.shield_outlined,
-                    label: s.privacySettings,
-                    onTap: () => context.read<AdService>().showPrivacyOptions().then((_) => _checkPrivacy()),
-                  ),
-                // Our analytics + Crashlytics (ad consent stays with Google's
-                // form above). Off: nothing is queued, sent or collected.
-                _Row(
-                  icon: Icons.insights_outlined,
-                  label: s.shareUsageData,
-                  note: s.shareUsageNote,
-                  trailing: KToggle(
-                    value: shareUsage,
-                    onChanged: prefs.setShareUsageData,
-                    semanticLabel: s.shareUsageData,
-                  ),
-                  onTap: () => prefs.setShareUsageData(!shareUsage),
-                ),
-                if (termsUri != null)
-                  _Row(icon: Icons.description_outlined, label: s.termsOfUse, onTap: () => _launch(termsUri)),
-                if (privacyUri != null)
-                  _Row(icon: Icons.privacy_tip_outlined, label: s.privacyPolicy, onTap: () => _launch(privacyUri)),
-                if (auth.isSignedIn) _Row(icon: Icons.logout_rounded, label: s.signOut, onTap: _signOut),
-                // Guests too: their guest ID holds server data (unlocks,
-                // usage record, maybe Premium bought as a guest).
-                if (auth.isSignedIn || auth.isServerGuest)
-                  _Row(
-                    key: const ValueKey('delete-account-row'),
-                    icon: Icons.person_remove_outlined,
-                    iconColor: c.danger,
-                    label: auth.isSignedIn ? s.deleteAccount : s.deleteMyData,
-                    note: auth.isSignedIn ? null : s.deleteMyDataNote,
-                    trailing: _deleting
-                        ? const SizedBox(
-                            width: 40,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.all(Radius.circular(2)),
-                              child: EmberSweep(height: 3),
+                  if (termsUri != null)
+                    _Row(icon: Icons.description_outlined, label: s.termsOfUse, onTap: () => _launch(termsUri)),
+                  if (privacyUri != null)
+                    _Row(icon: Icons.privacy_tip_outlined, label: s.privacyPolicy, onTap: () => _launch(privacyUri)),
+                  if (auth.isSignedIn)
+                    _Row(
+                      icon: Icons.logout_rounded,
+                      label: s.signOut,
+                      onTap: _signingOut || _deleting ? null : _signOut,
+                    ),
+                  // Guests can also erase the data on the server.
+                  if (auth.isSignedIn || auth.isServerGuest)
+                    _Row(
+                      key: const ValueKey('delete-account-row'),
+                      icon: Icons.person_remove_outlined,
+                      iconColor: c.danger,
+                      label: auth.isSignedIn ? s.deleteAccount : s.deleteMyData,
+                      note: auth.isSignedIn ? null : s.deleteMyDataNote,
+                      trailing: _deleting
+                          ? const SizedBox(
+                              width: 40,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.all(Radius.circular(2)),
+                                child: EmberSweep(height: 3),
+                              ),
+                            )
+                          : null,
+                      onTap: _deleting || _signingOut ? null : _deleteAccount,
+                    ),
+                ],
+              ),
+              const SizedBox(height: KSpace.s6),
+              Text(
+                s.version(AppConfig.appVersion),
+                textAlign: TextAlign.center,
+                style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
+              ),
+              // A short ID to quote in e-mails (guests have no e-mail on file);
+              // tap copies the full one. Support e-mails carry it too.
+              if (auth.userId case final id? when id.isNotEmpty)
+                Center(
+                  child: Pressable(
+                    key: const ValueKey('support-id'),
+                    onTap: () => _copySupportId(id),
+                    semanticLabel: s.supportId(shortSupportId(id)),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                s.supportId(shortSupportId(id)),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
+                              ),
                             ),
-                          )
-                        : null,
-                    onTap: _deleting ? null : _deleteAccount,
-                  ),
-              ],
-            ),
-            const SizedBox(height: KSpace.s6),
-            Text(
-              s.version(AppConfig.appVersion),
-              textAlign: TextAlign.center,
-              style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
-            ),
-            // A short ID to quote in e-mails (guests have no e-mail on file);
-            // tap copies the full one. Support e-mails carry it too.
-            if (auth.userId case final id? when id.isNotEmpty)
-              Center(
-                child: Pressable(
-                  key: const ValueKey('support-id'),
-                  onTap: () => _copySupportId(id),
-                  semanticLabel: s.supportId(shortSupportId(id)),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              s.supportId(shortSupportId(id)),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Icon(Icons.copy_rounded, size: 14, color: c.inkMuted),
-                        ],
+                            const SizedBox(width: 6),
+                            Icon(Icons.copy_rounded, size: 14, color: c.inkMuted),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -470,9 +444,21 @@ class _Header extends StatelessWidget {
     };
     final account = email ?? auth.maskedPhone ?? (provider == null ? '' : s.signedInWith(provider));
     final initial = signedIn && name.isNotEmpty ? name.characters.first.toUpperCase() : null;
-    final sub = signedIn ? account : s.signInToSave;
+    final offersSignIn = !signedIn && LoginScreen.offersSignIn(auth);
+    // No "Sign in to save" prompt when this build has no way to sign in.
+    final sub = signedIn ? account : (offersSignIn ? s.signInToSave : '');
 
-    return Row(
+    final compact = KContentWidth.tight(context);
+    final signIn = offersSignIn
+        ? KButton(
+            label: s.signIn,
+            expand: compact,
+            height: compact ? 48 : 40,
+            minWidth: 0,
+            onTap: () => AppNav.openLogin(context),
+          )
+        : null;
+    final identity = Row(
       children: [
         Container(
           width: 56,
@@ -503,139 +489,32 @@ class _Header extends StatelessWidget {
               if (sub.isNotEmpty)
                 Text(
                   sub,
-                  maxLines: 2,
+                  maxLines: signedIn ? 2 : 4,
                   overflow: TextOverflow.ellipsis,
                   style: KText.forText(KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted), sub),
                 ),
             ],
           ),
         ),
-        if (!signedIn && LoginScreen.offersSignIn(auth)) ...[
+        if (!compact && signIn != null) ...[
           const SizedBox(width: 12),
-          // Compact 40 visual, 48 hit height.
-          SizedBox(
-            height: 48,
-            child: Center(
-              child: KButton(
-                label: s.signIn,
-                expand: false,
-                height: 40,
-                minWidth: 0,
-                onTap: () => AppNav.openLogin(context),
-              ),
-            ),
-          ),
+          SizedBox(height: 48, child: Center(child: signIn)),
         ],
       ],
+    );
+    if (!compact || signIn == null) return identity;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [identity, const SizedBox(height: 12), signIn],
     );
   }
 }
 
-// ------------------------------------------------------------------ premium
-
-/// Stage-black card with a gold border in both themes: crown tile, "Go
-/// Premium" and a gold "Try free" pill with a few sheens.
 /// First 8 characters of a user id (a uuid), upper case: enough to find a
 /// guest's record from an e-mail, short enough to read out.
 String shortSupportId(String id) {
   final t = id.replaceAll('-', '');
   return (t.length <= 8 ? t : t.substring(0, 8)).toUpperCase();
-}
-
-class _PremiumCard extends StatelessWidget {
-  const _PremiumCard({required this.isPremium, this.trial = false, this.onManage});
-
-  final bool isPremium;
-
-  /// Premium active: opens the store page to manage or cancel it.
-  final VoidCallback? onManage;
-
-  /// The store offers this viewer a free trial (shows the "Try free" pill).
-  final bool trial;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = S.of(context);
-    final c = context.colors;
-    const onCard = Colors.white;
-    final title = isPremium ? s.premiumActive : s.goPremium;
-    final sub = isPremium ? s.youArePremium : s.goPremiumSub;
-    return Pressable(
-      onTap: isPremium ? onManage : () => AppNav.openPremium(context),
-      scale: KMotion.cardPressScale,
-      semanticLabel: isPremium ? (onManage != null ? '${s.premiumActive}. ${s.manageSubscription}' : s.premiumActive) : s.goPremium,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 80),
-        padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
-        decoration: BoxDecoration(
-          color: KAccent.stageBlack,
-          borderRadius: BorderRadius.circular(KRadius.lg),
-          border: Border.all(color: c.gold, width: 1.5),
-          boxShadow: c.isLight ? KShadows.gold : null,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(color: c.gold, borderRadius: BorderRadius.circular(14)),
-              child: CrownIcon(size: 26, color: c.onGold),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.bodyStrong.copyWith(color: onCard), title),
-                  ),
-                  Text(
-                    sub,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(
-                      KText.caption.copyWith(fontWeight: FontWeight.w400, color: onCard.withValues(alpha: 0.72)),
-                      sub,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (!isPremium && trial) ...[
-              const SizedBox(width: 12),
-              Sheen(
-                borderRadius: const BorderRadius.all(Radius.circular(KRadius.full)),
-                maxRuns: 3,
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: KAccent.goldOnBlack,
-                    borderRadius: BorderRadius.circular(KRadius.full),
-                  ),
-                  child: Text(
-                    s.tryFree,
-                    maxLines: 1,
-                    textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
-                    style: KText.forText(
-                      KText.caption.copyWith(fontWeight: FontWeight.w700, color: c.onGold),
-                      s.tryFree,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 // ------------------------------------------------------------------ streak
@@ -709,24 +588,15 @@ class _StreakCardState extends State<_StreakCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.forText(KText.heading.copyWith(color: c.ink), title),
-                    ),
+                    Text(title, style: KText.forText(KText.heading.copyWith(color: c.ink), title)),
                     if (best > 0)
                       Text(
                         s.bestStreak(best),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: KText.forText(KText.caption.copyWith(color: c.inkMuted), s.bestStreak(best)),
                       ),
                     if (aside != null)
                       Text(
                         aside,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: KText.forText(
                           KText.captionSoft.copyWith(fontSize: 13, height: 18 / 13, color: c.inkMuted),
                           aside,
@@ -963,15 +833,11 @@ class _Row extends StatelessWidget {
                       children: [
                         Text(
                           label,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: KText.forText(KText.body.copyWith(fontWeight: FontWeight.w500, color: c.ink), label),
                         ),
                         if (note != null && note!.isNotEmpty)
                           Text(
                             note!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                             style: KText.forText(
                               KText.caption.copyWith(fontWeight: FontWeight.w400, color: c.inkMuted),
                               note!,
@@ -1044,7 +910,7 @@ class _ChoiceSheet<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(KSpace.s5, KSpace.s2, KSpace.s5, KSpace.s4),
       child: Column(
         mainAxisSize: MainAxisSize.min,

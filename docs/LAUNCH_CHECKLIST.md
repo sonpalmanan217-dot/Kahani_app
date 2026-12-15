@@ -1,5 +1,7 @@
 # Kahani launch checklist (owner steps)
 
+> **Free launch update, 15 December 2026.** This version is free: no ads, no subscriptions, no in-app purchases and no paid parts. Steps 6 and 7 (AdMob, RevenueCat) and every step marked **Later update (not this release)** belong to a separate monetized update. Do not configure them for this version. The linked checklist supersedes conflicting setup and submission advice. See the [current release checklist](store/independent-audit/owner-checklist.md) and follow it for this release.
+
 Everything that only **you** can do, in the order to do it. Each step says where to click
 and what to paste. Tick the boxes as you go. Plan **one to two days** for steps 1–9 and
 **one to three weeks** for the store reviews (steps 10–11).
@@ -14,13 +16,13 @@ keeps `.env` files out of Git; do not remove it.
 | Supabase **secret key** (`sb_secret_…`, the "default" one) | Supabase › Project Settings › API Keys › Secret keys | the cron (Vault, step 4) and the packaging server `.env` as `SUPABASE_SECRET_KEY` (step 8). The Edge Functions get it automatically (`SUPABASE_SECRET_KEYS`): never set it as a function secret. Kahani does not use the legacy `service_role` key. |
 | `MEDIA_TOKEN_SECRET` | you generate it (step 3.3) | Cloudflare Worker secret **and** Supabase function secret (same value) |
 | R2 access key id + secret | Cloudflare › R2 › Manage API tokens | Supabase function secrets, packaging server `.env` |
-| `REVENUECAT_WEBHOOK_AUTH` | you generate it (step 7.4) | Supabase function secret **and** RevenueCat webhook settings |
+| `REVENUECAT_WEBHOOK_AUTH` (later update only, not this release) | you generate it (step 7.4) | Supabase function secret **and** RevenueCat webhook settings |
 | Android upload keystore + passwords | you generate it (step 10.3) | your computer only (`app/android/key.properties`) |
 | Google **Web** client **secret** | Google Cloud › Credentials (step 1b.4) | Supabase › Auth › Providers › Google only |
 | Apple Sign in **key** (`.p8`) | Apple Developer › Keys (step 1c.4) | Supabase function secret `APPLE_PRIVATE_KEY` (account deletion revokes Apple sign-in) and your password manager |
 
 Public values (fine to put in the app and admin panel): Supabase URL, Supabase **publishable**
-key (`sb_publishable_…`; never the legacy `anon` key), media domain, AdMob ids, RevenueCat **public SDK** keys, Google OAuth **client ids**
+key (`sb_publishable_…`; never the legacy `anon` key), media domain, Google OAuth **client ids**
 (Web, Android, iOS — ids, not secrets).
 
 To generate a long random secret on a Mac: open Terminal and run `openssl rand -base64 48`.
@@ -225,6 +227,7 @@ open -e supabase/functions/.env                  # fill it in (see below), save
    - `MEDIA_BASE_URL` = `https://media.yourdomain.com`
    - `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` from step 2.7
    - `ALLOWED_ORIGINS` = `https://admin.yourdomain.com`
+   - *Later update (not this release):* the free app uses none of the following ad and RevenueCat secrets. Leave existing values as they are and do not add new ones for this release.
    - `REVENUECAT_WEBHOOK_AUTH` = `Bearer ` + a new random secret (`openssl rand -base64 32`)
    - `ADMOB_AD_UNIT_IDS` = your **rewarded** ad unit numbers (step 6.3); leave for now and come back
    - keep `ADMOB_SSV_REQUIRED=true` and `REVENUECAT_ALLOW_SANDBOX=true` (permanently: Apple reviews every iPhone release with sandbox purchases; only TestFlight and sandbox Apple IDs can make them)
@@ -333,7 +336,9 @@ old job. Then delete the old secret: `delete from vault.secrets where name = 'ka
 
 ---
 
-## 6. AdMob (ads) + server-side verification
+## 6. AdMob (ads) + server-side verification: Later update (not this release)
+
+> Skip this step for the free launch. The free build has no ad SDK, and `app/ios/Flutter/AdMob.xcconfig` exists only after the [restoration patch](store/independent-audit/later/README.md) is applied.
 
 1. [ ] https://admob.google.com › **Apps › Add app** twice (Android and iOS; "not published yet" is fine).
 2. [ ] For each app create ad units: **Banner**, **Interstitial**, **Rewarded**, **Native advanced**. Copy every id (`ca-app-pub-…/…`).
@@ -349,9 +354,11 @@ old job. Then delete the old secret: `delete from vault.secrets where name = 'ka
 
 ---
 
-## 7. RevenueCat (Premium subscriptions) + webhook
+## 7. RevenueCat (Premium subscriptions) + webhook: Later update (not this release)
 
-1. [ ] Create the subscriptions in both stores first (step 10.6 and 11.5): **yearly** and **monthly**, each with a **7-day free trial** offer.
+> Skip this step for the free launch. Create no subscriptions or in-app purchases and add no RevenueCat key to `app/config/prod.json`.
+
+1. [ ] Create the subscriptions in both stores first (step 10.6 for Play; on the App Store create them for the later update's version, never v1.0): **yearly** and **monthly**, each with a **7-day free trial** offer.
 2. [ ] https://app.revenuecat.com › new project › add the **Play Store** app (service-account JSON from Play Console) and the **App Store** app (App Store Connect API key / in-app purchase key).
 3. [ ] **Entitlements**: create `premium`, attach all four products. **Offerings**: one default offering with the yearly and monthly packages.
 4. [ ] **Integrations › Webhooks › Add**: URL `https://<PROJECT_REF>.supabase.co/functions/v1/revenuecat-webhook`, **Authorization header** = the exact `REVENUECAT_WEBHOOK_AUTH` value from step 3 (including `Bearer `). Environment: **Production and Sandbox**, and leave it that way. Apple's reviewers buy with sandbox accounts for every release; the function counts those because `REVENUECAT_ALLOW_SANDBOX=true`.
@@ -420,12 +427,12 @@ waits in **Review queue** for you. Full guide: `backend/hermes/README.md`.
 
 ## 9. Build the app with real settings
 
-1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`), `MEDIA_BASE_URL` = `https://media.yourdomain.com`, AdMob unit ids, RevenueCat keys, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `ANDROID_PACKAGE` and `APP_STORE_URL` (step 2b), `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. (`prod.json` holds only public values but is git-ignored anyway.)
+1. [ ] `cp app/config/example.json app/config/prod.json` and fill in: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`), `MEDIA_BASE_URL` = `https://media.yourdomain.com`, `GOOGLE_WEB_CLIENT_ID` (step 1b; the iOS client id lives in `Google.xcconfig`), `SHARE_BASE_URL`, `ANDROID_PACKAGE` and `APP_STORE_URL` (step 2b), `SUPPORT_EMAIL`, `TERMS_URL`, `PRIVACY_URL`. Keep `"PHONE_LOGIN": "false"` until SMS/DLT is ready. Keep `ADS_ENABLED` and `PREMIUM_ENABLED` at `"false"` and add no `ADMOB_…`, `ALLOW_TEST_ADS` or `REVENUECAT_…` key: `scripts/build_release.sh` refuses them. (`prod.json` holds only public values but is git-ignored anyway.)
    ```json
    "GOOGLE_WEB_CLIENT_ID": "1234567890-abc.apps.googleusercontent.com",
    "PHONE_LOGIN": "false",
    ```
-2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, a locked episode unlocks after a rewarded ad, Premium purchase works with a **test account**, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there. Then try **Profile › Delete account** with a throw-away account: you are a guest again and the user is gone from Supabase › Authentication › Users.
+2. [ ] Try it on a real phone: `cd app && flutter run --release --dart-define-from-file=config/prod.json`. Check: Home loads, an episode plays, every part of a series plays in order without any ad or purchase prompt, an app code opens its part, a download plays in flight mode, Google (and on iPhone Apple) sign-in shows your name in Profile, and after **Sign out** and signing in again your My List is still there. Then try **Profile › Delete account** with a throw-away account: you are a guest again and the user is gone from Supabase › Authentication › Users.
 
 ---
 
@@ -438,7 +445,7 @@ without them every build still works.
 2. [ ] **Add app › Android**: package name = `applicationId` from `app/android/app/build.gradle.kts` (e.g. `com.kahani.kahani`). Download **`google-services.json`** and put it at `app/android/app/google-services.json`. Skip the "add the SDK" steps (already done).
 3. [ ] **Add app › Apple (iOS)**: bundle id = the Runner bundle id in Xcode (e.g. `com.kahani.kahani`). Download **`GoogleService-Info.plist`** and put it at `app/ios/Runner/GoogleService-Info.plist` (no need to add it in Xcode: a build step copies it into the app). Skip the SDK steps.
 4. [ ] Firebase › **Crashlytics** › enable it for both apps.
-5. [ ] Build a **release** app (step 9; debug builds never send reports). Check: the build log on Android shows the `google-services` task, on iPhone the "Crashlytics dSYM Upload" step runs. Open the app once, close it and open it again; within a few minutes Firebase › Crashlytics shows the app as connected.
+5. [ ] Build a **release** app (step 9; debug builds never send reports). Check: the build log on Android shows the `google-services` task, on iPhone the "Crashlytics dSYM Upload" step runs. Open the app, turn on **Profile › Share usage data** (crash reporting is off until then), close it and open it again; within a few minutes Firebase › Crashlytics shows the app as connected.
 6. [ ] The two files hold only public ids; commit them or keep them out of Git, both are fine. Do not change anything else in the Firebase project (no Analytics, no Messaging needed).
 
 To turn crash reports off again: delete the two files, or build with `--dart-define=CRASH_REPORTING=false`.
@@ -447,7 +454,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 
 ## 10. Google Play
 
-1. [ ] Play Console account ($25 once). New **personal** accounts must run a **closed test with at least 12 testers opted in for 14 days in a row** before they can apply for production, and the identity, phone and Android device checks must show **verified**. Google often refuses production when testers didn't really use the app: follow "Getting production access" in `docs/store/forms.md`. Turn **off** the pre-launch report before the first upload (its robots tap live ads).
+1. [ ] Play Console account ($25 once). New **personal** accounts must run a **closed test with at least 12 testers opted in for 14 days in a row** before they can apply for production, and the identity, phone and Android device checks must show **verified**. Google often refuses production when testers didn't really use the app: follow Google Play → "Production access" in `docs/store/forms.md`. The free build shows no ads, so the pre-launch report can stay on.
 2. [ ] Pick the app id **now** (can never change): `applicationId` in `app/android/app/build.gradle.kts`, e.g. `com.yourname.kahani`. App name: `android:label` in `app/android/app/src/main/AndroidManifest.xml` and `APP_NAME`. Replace the launcher icons (`app/android/app/src/main/res/mipmap-*`).
 3. [ ] Upload key (once; back it up, losing it means a support ticket to Google):
    ```sh
@@ -460,10 +467,10 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    flutter build appbundle --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/app/outputs/bundle/release/app-release.aab`. Keep `build/debug-info` for crash symbols.
-5. [ ] Store listing (`docs/store/play-listing.md`), screenshots (rules in that file; never from `design-proposals/`), **Data safety** (answers in `docs/store/forms.md`: ads, device ids, optional Google sign-in with name + e-mail; **no purchases** while Android has no Premium), **Ads: yes**, content rating, target audience **18+ only**, privacy policy URL.
-   **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.tracksync.tech/delete-account` (already live), that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, unlocks, Premium status on our side) and that nothing is kept afterwards except what the law requires (store purchase records stay with Google/Apple). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
+5. [ ] Confirm the store listing (`docs/store/play-listing.md`) and real screenshots, Data safety (answers in `docs/store/forms.md` → "Google Play Data safety"), privacy policy, deletion link, account access and content rating. **Contains ads: No. Advertising ID: No.** No in-app products. Select **13–15**, **16–17** and **18 and over**. Review Families eligibility and local teen requirements. See `docs/store/forms.md`.
+   **Account deletion** (Play policy for apps that let people create accounts): the app has it in-app (**Profile › Delete account**, deletes the account and all its data at once). Play also asks for a **web link** where people can request deletion without the app: publish a short page, e.g. `https://kahani.tracksync.tech/delete-account` (already live), that names the app and developer, says "Open Kahani › Profile › Delete account, or e-mail `SUPPORT_EMAIL` from the address of your Google/Apple account and we delete it within 7 days", lists what is deleted (account, My List, likes, progress, analytics record) and what is kept for a limited time (logs, backups, support e-mails; see the privacy policy section 7). Put that URL in Data safety › Data deletion. Handle such e-mails with Supabase › Authentication › Users › the user › **Delete user** (rows cascade).
    Then do step 1b.4 for the **Play App Signing** SHA-1 (shown once the first bundle is uploaded).
-6. [ ] *(Later: the Android Premium update only. Android v1 sells nothing.)* **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
+6. [ ] *Later update (not this release): the Android Premium update only. This version sells nothing.* **Monetize › Subscriptions**: create yearly + monthly with the 7-day trial (then step 7).
 7. [ ] Recommended, App Links (share links open the app directly when it is installed, no page in between):
    - Play Console › Test and release › Setup › **App integrity** › App signing: copy the **SHA-256** of the
      *App signing key certificate* (and of the *Upload key certificate*). Put both, comma-separated, in
@@ -490,7 +497,7 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
    flutter build ipa --release --obfuscate --split-debug-info=build/debug-info --dart-define-from-file=config/prod.json
    ```
    Upload `app/build/ios/ipa/*.ipa` with the **Transporter** app.
-5. [ ] App Store Connect: **Subscriptions** (one group, yearly + monthly, 7-day free trial), privacy "nutrition label" (ads without tracking while `askIosTracking` is off, purchases, optional sign-in: name + e-mail, linked to the user), screenshots, review note: "Sign-in is optional (Sign in with Apple or Google, Profile › Sign in); Premium can be tested with the sandbox account …". Account deletion (guideline 5.1.1(v)) is in the app through the `delete-account` function; for Sign in with Apple users it asks Apple once more and revokes the app's Apple tokens (needs the step 1c.4 key in the function secrets). Paste the review notes from `docs/store/forms.md` section 2.5, which say exactly where deletion is for signed-in users and for guests. In Pricing and Availability, untick Mac (Apple silicon) and Apple Vision Pro.
+5. [ ] In App Store Connect, confirm no in-app purchases or subscriptions are attached to this version and the price is Free. Verify review access, screenshots and the App Privacy answers (`docs/store/forms.md` → "Apple App Privacy", matching `app/ios/Runner/PrivacyInfo.xcprivacy`) against the signed build and SDKs. Check the actual catalog for the age rating. Raise the rating only if needed for the Terms minimum of 13 and retain any higher result. Verify guest deletion and signed-in deletion with Apple revocation. Use the tested review notes from `docs/store/forms.md` → "Reviewer walkthrough", with a series that has 3+ Free parts in a row and a working app code. Check the Mac and Apple Vision Pro availability settings.
 6. [ ] TestFlight with a few real users first.
 7. [ ] Share links (step 2b):
    - As soon as the App Store Connect app record exists (its Apple ID is known before review), put its App Store address in `APP_STORE_URL` (in `backend/cloudflare-links/wrangler.toml`
@@ -510,16 +517,16 @@ To turn crash reports off again: delete the two files, or build with `--dart-def
 - [ ] The cron ran in the last 2 minutes (step 4.4; `0 rows` most minutes is right). An episode scheduled for tomorrow appears in the app tomorrow without you pressing anything.
 - [ ] The `kahani-retention-cleanup` job exists (step 4.5): `select jobname, schedule from cron.job;` lists it with `30 21 * * *`.
 - [ ] Anonymous sign-ins ON and the per-IP limit raised (step 1.6). Manual linking ON; Google + Apple providers ON; Google consent screen **In production**; the **Play App Signing** SHA-1 has its own Android OAuth client (step 1b.4).
-- [ ] `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
-- [ ] RevenueCat webhook test event → 200; a sandbox purchase (TestFlight) **does** create an `entitlements` row, and an Exclusive part then plays. If it doesn't, check `REVENUECAT_ALLOW_SANDBOX=true` and the webhook environment (Production and Sandbox).
+- [ ] *Later update (not this release):* `ADMOB_AD_UNIT_IDS` set, `ADMOB_SSV_REQUIRED=true`; watching a rewarded ad on a release build unlocks the episode and the next ad parts of the series (Supabase › Table Editor › `ad_unlocks` gets up to `AD_UNLOCK_EPISODES` (3) rows with `source = ssv`).
+- [ ] *Later update (not this release):* RevenueCat webhook test event → 200; a sandbox purchase (TestFlight) **does** create an `entitlements` row, and an Exclusive part then plays. If it doesn't, check `REVENUECAT_ALLOW_SANDBOX=true` and the webhook environment (Production and Sandbox).
 - [ ] Packaging service is running (`systemctl status kahani-packager`); no job stuck in `processing`.
 - [ ] R2 bucket **public access: OFF**; opening a video URL without `?t=` gives 403.
 - [ ] Share links: `https://<share domain>/<a real code>` shows the poster; on a phone without the app, the button leads to the store and the first open lands on that part (step 2b.5).
 - [ ] Admin panel Dashboard: nothing important in "pending"; Today's pick set for the next days.
-- [ ] Admin panel › **Analytics** shows today's daily active users after you open a release build (the app sends its numbers when it goes to the background, and every 5 minutes while open).
+- [ ] Admin panel › **Analytics** shows today's daily active users after you turn on Profile › Share usage data in a release build (usage reporting is off by default; the app sends its numbers when it goes to the background, and every 5 minutes while open).
 - [ ] Firebase › Crashlytics lists both apps (step 9b).
-- [ ] Release builds only: no Google **test** ad ids, `--obfuscate` used.
-- [ ] On the day, watch: Supabase › Reports (CPU < 70 %, Edge Function errors), Cloudflare › Workers › Metrics (errors, requests), RevenueCat › Overview, AdMob › Reports. If Supabase CPU stays above 80 %, upgrade compute (Database › Compute size) — it takes a minute.
+- [ ] Release builds only: `app/scripts/build_release.sh --check` passes (no ad, billing or RevenueCat setting), `--obfuscate` used.
+- [ ] On the day, watch: Supabase › Reports (CPU < 70 %, Edge Function errors), Cloudflare › Workers › Metrics (errors, requests), Firebase › Crashlytics. If Supabase CPU stays above 80 %, upgrade compute (Database › Compute size) — it takes a minute.
 
 ---
 

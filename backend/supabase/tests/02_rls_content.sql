@@ -24,7 +24,10 @@ values ('hidden-short', 'legacy-series', 'x', 'published', now() - interval '1 h
 -- Demo seed rows are legacy (public video_url): anon sees only the free, released ones.
 select set_config('t.demo_public', (select count(*) from public.episodes where source = 'demo' and status = 'published'
   and access = 'free' and publish_at <= now())::text, true);
-select t.ok(current_setting('t.demo_public')::int between 1 and 36, 'some, not all, demo rows are free + released');
+select t.ok(not exists (select 1 from public.episodes e join public.series s on s.id = e.series_id
+                        where e.source = 'demo' and (e.access <> 'free' or s.exclusive)),
+            'the launch seed contains only free episodes and non-exclusive series');
+select t.ok(current_setting('t.demo_public')::int = 47, '47 free demo episodes released, one still scheduled');
 
 -- ---------------------------------------------------------------- anon
 set local role anon;
@@ -35,9 +38,9 @@ select t.ok((select count(*) from public.episodes where id = 'legacy-ep-02') = 0
 select t.ok((select count(*) from public.episodes where id = 'future-ep') = 0, 'anon: episode days ahead hidden');
 select t.ok((select count(*) from public.episodes where source = 'demo') = current_setting('t.demo_public')::int,
             'anon: legacy demo rows visible only when free + released');
-select t.ok((select count(*) from public.episodes where id in ('mahabharat-untold-11', 'mahabharat-untold-12'))
-            = (select count(*) from public.episodes where id in ('mahabharat-untold-11', 'mahabharat-untold-12')),
-            'anon read of episodes works');
+select t.ok(exists (select 1 from public.episodes where id = 'mahabharat-untold-11')
+            and not exists (select 1 from public.episodes where id = 'mahabharat-untold-12'),
+            'anon sees released part 11 but not the scheduled free part 12');
 select t.ok((select count(*) from public.shorts where id = 'future-short') = 0, 'anon: future short hidden');
 select t.ok((select count(*) from public.episodes where id in ('legacy-prem', 'legacy-ad', 'legacy-soon')) = 0,
             'anon: legacy public video_url of premium / ad / not-yet-out episodes is not readable');

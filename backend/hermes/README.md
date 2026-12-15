@@ -193,10 +193,10 @@ should not be in use.
 - SQL tests: `backend/supabase/tests/run_sql_tests.sh` (`05_hermes.sql`).
 - Full end-to-end run on a private local stack: [`e2e/README.md`](e2e/README.md).
 
-## Premium-only parts
+## Free launch content
 
-`access: "premium"` is accepted only for parts of an **Exclusive** series (Android v1 has no
-Premium, so a Premium-only part of a normal series would be a hole in the story there).
-Anything else gets `400 invalid_input`; use `"ad"` instead. The function secret
-`PREMIUM_PARTS_ALLOWED=true` lifts this once every platform sells Premium.
+Use a non-exclusive series and explicitly send `"access": "free"` with every episode, including part 3 and later. The updated local writer defaults to free. An older deployed writer may still assign an ad requirement. Check the saved draft before requesting approval.
 
+Hermes refuses `access` other than `free`, `exclusive: true` on a series, and episodes or Shorts in an exclusive series. Approving (`review_content`, the admin panel and `publish_episode.py --approve` / `--approve-id`) refuses an episode that is not free or belongs to an exclusive series, and a Short of an exclusive series or linked to such an episode. The public catalog and share pages list only free parts of non-exclusive series.
+
+A Short should reference a released free episode in its own series. Review historical drafts individually. Content rights must allow free playback before you change any access setting. Restricted stories and Premium grants have no viewer-facing role in this release.

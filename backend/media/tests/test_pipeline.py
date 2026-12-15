@@ -529,6 +529,39 @@ class HermesPublish(IncomingWorker):
         self.assertNotIn("media_path", row)
         self.assertFalse(any("publish-catalog" in c[1] for c in FakeSupabase.calls))
 
+    def test_free_launch_refuses_to_publish_restricted_content(self):
+        FakeSupabase.tables["series"] = [{"id": "mahabharat-untold"}, {"id": "vip", "exclusive": True}]
+        with open(os.path.join(HERE, "..", "..", "hermes", "example_episode.json"), encoding="utf-8") as f:
+            example = json.load(f)
+        with tempfile.TemporaryDirectory() as d:
+            meta = os.path.join(d, "ep.json")
+            for change in ({"access": "ad"}, {"access": "premium"}, {"series_id": "vip"}):
+                with open(meta, "w", encoding="utf-8") as f:
+                    json.dump({**example, **change}, f)
+                p = self.run_cli("--meta", meta, "--video-url", "https://cdn.example.com/a.mp4", "--approve")
+                self.assertNotEqual(p.returncode, 0, change)
+                self.assertIn("free launch", p.stderr)
+        self.assertNotIn("episodes", FakeSupabase.tables, "nothing written before the check")
+
+        # --approve-id: an uploaded restricted row, a short linked to it, a short of an exclusive series.
+        FakeSupabase.tables["episodes"] = [
+            {"id": "ep-ad", "series_id": "mahabharat-untold", "access": "ad", "status": "pending_review"},
+            {"id": "ep-free", "series_id": "mahabharat-untold", "access": "free", "status": "pending_review"},
+        ]
+        FakeSupabase.tables["shorts"] = [
+            {"id": "sh-ad", "series_id": "mahabharat-untold", "episode_id": "ep-ad", "status": "pending_review"},
+            {"id": "sh-vip", "series_id": "vip", "episode_id": None, "status": "pending_review"},
+        ]
+        for args in (("--approve-id", "ep-ad"), ("--short", "--approve-id", "sh-ad"),
+                     ("--short", "--approve-id", "sh-vip")):
+            p = self.run_cli(*args, "--no-catalog")
+            self.assertNotEqual(p.returncode, 0, args)
+            self.assertIn("Not published", p.stderr)
+        self.assertFalse(any(c[0] == "PATCH" for c in FakeSupabase.calls))
+        p = self.run_cli("--approve-id", "ep-free", "--no-catalog")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(FakeSupabase.tables["episodes"][1]["status"], "published")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,8 @@ void main() {
     final prefs = await bootApp(tester);
     _links(tester).handle(Uri.parse('kahani://code/K482'));
     await passSplash(tester);
+    expect(prefs.onboardingDone, isFalse);
+    await agreeToNotice(tester);
     expect(find.byType(FromInstaScreen), findsOneWidget);
     expect(find.byType(InterestsScreen), findsNothing);
     expect(prefs.onboardingDone, isTrue);
@@ -41,6 +43,8 @@ void main() {
     await catalog.whenReady();
     _links(tester).handle(Uri.parse('kahani://series/${catalog.series.first.id}'));
     await passSplash(tester);
+    expect(prefs.onboardingDone, isFalse);
+    await agreeToNotice(tester);
     expect(find.byType(SeriesScreen), findsOneWidget);
     expect(prefs.onboardingDone, isTrue);
     await shutDown(tester);

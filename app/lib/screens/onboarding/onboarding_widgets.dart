@@ -58,8 +58,8 @@ class OnboardingPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final pad = MediaQuery.paddingOf(context);
-    final top = hero != null ? 0.0 : math.max(designTop, pad.top + 8);
-    final bottom = math.max(designBottom, pad.bottom + 16);
+    final top = hero != null ? 0.0 : math.max(designTop - pad.top, 8.0);
+    final bottom = math.max(designBottom - pad.bottom, 16.0);
     final list = SliverList.list(
       children: [
         for (var i = 0; i < children.length; i++) ...[if (i > 0) SizedBox(height: gap), children[i]],
@@ -81,21 +81,26 @@ class OnboardingPage extends StatelessWidget {
             body: _Paper(
               wash: wash,
               child: KContentWidth(
-                child: CustomScrollView(
-                  physics: const ClampingScrollPhysics(),
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  slivers: [
-                    ?heroSliver,
-                    SliverPadding(padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0), sliver: list),
-                    if (footer != null)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
-                          child: Align(alignment: Alignment.bottomCenter, child: footer),
-                        ),
+                child: SafeArea(
+                  child: CustomScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    slivers: [
+                      ?heroSliver,
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(20, top, 20, footer == null ? bottom : 0),
+                        sliver: list,
                       ),
-                  ],
+                      if (footer != null)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(20, gap, 20, bottom),
+                            child: Align(alignment: Alignment.bottomCenter, child: footer),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -214,16 +219,19 @@ class _StickyFooterPageState extends State<_StickyFooterPage> {
       body: _Paper(
         wash: widget.wash,
         child: KContentWidth(
-          child: NotificationListener<ScrollMetricsNotification>(
-            onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
-            child: NotificationListener<ScrollNotification>(
+          child: SafeArea(
+            bottom: false,
+            child: NotificationListener<ScrollMetricsNotification>(
               onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
-              child: CustomScrollView(
-                physics: const ClampingScrollPhysics(),
-                slivers: [
-                  ?widget.hero,
-                  SliverPadding(padding: EdgeInsets.fromLTRB(20, widget.top, 20, widget.gap), sliver: widget.list),
-                ],
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) => n.depth == 0 && _onMetrics(n.metrics),
+                child: CustomScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  slivers: [
+                    ?widget.hero,
+                    SliverPadding(padding: EdgeInsets.fromLTRB(20, widget.top, 20, widget.gap), sliver: widget.list),
+                  ],
+                ),
               ),
             ),
           ),
@@ -484,7 +492,7 @@ class _OnboardingCtaState extends State<OnboardingCta> with SingleTickerProvider
         animation: curve,
         builder: (context, _) => Text(
           widget.label,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: KText.forText(

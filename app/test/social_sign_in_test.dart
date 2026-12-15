@@ -140,8 +140,7 @@ void main() {
     expect(auth.accessToken, googleJwt);
     expect(requests.where((r) => r.method == 'PUT'), isEmpty, reason: 'name already on the account');
 
-    // Session survives a restart.
-    await _settle();
+    // The signed-in session must survive an immediate restart, including under load.
     final again = AuthService(
       await SharedPreferences.getInstance(),
       client: client,
@@ -379,7 +378,6 @@ void main() {
       social: _FakeSocial(ready: false),
     );
     expect(await demo.signInWith(SocialProvider.google), SocialSignInResult.ok);
-    await _settle();
 
     final client = MockClient((req) async {
       if (req.url.path == '/auth/v1/signup') return anonSignup();

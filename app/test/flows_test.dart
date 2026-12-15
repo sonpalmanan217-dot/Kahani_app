@@ -26,12 +26,15 @@ void main() {
     // CTA stays disabled until a genre is picked.
     expect(find.text(s.pickMore(1)), findsOneWidget);
     for (final g in ['Mythology', 'Suspense', 'Horror']) {
+      await tester.ensureVisible(find.text(g).first);
+      await tester.pump();
       await tester.tap(find.text(g).first);
       await advance(tester, const Duration(milliseconds: 400));
     }
     expect(find.text(s.continueSelected(3)), findsOneWidget);
     await tester.tap(find.text(s.continueSelected(3)));
     await advance(tester);
+    await agreeToNotice(tester);
     expect(prefs.interests.toSet(), {'mythology', 'suspense', 'horror'});
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(prefs.onboardingDone, isFalse);
@@ -58,6 +61,7 @@ void main() {
     await passSplash(tester);
     await tester.tap(find.text(s.continueSelected(3)));
     await advance(tester);
+    await agreeToNotice(tester);
     expect(find.byType(LoginScreen), findsOneWidget);
 
     await tester.enterText(find.byType(EditableText).first, '9876543210');

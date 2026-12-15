@@ -271,7 +271,6 @@ class _SearchScreenState extends State<SearchScreen> {
               subtitle: s.dotJoin([
                 catalog.genreOfSeries(x)?.titleFor(s.lang) ?? '',
                 s.episodesCount(catalog.episodeCount(x)),
-                if (x.exclusive) s.premiumExclusive,
                 if (x.appOnly) s.appOnly,
               ]),
               onTap: () {
@@ -318,11 +317,7 @@ class _SearchScreenState extends State<SearchScreen> {
             image: x.poster,
             seed: x.id,
             title: x.titleFor(s.lang),
-            subtitle: s.dotJoin([
-              s.episodesCount(catalog.episodeCount(x)),
-              if (x.exclusive) s.premiumExclusive,
-              if (x.appOnly) s.appOnly,
-            ]),
+            subtitle: s.dotJoin([s.episodesCount(catalog.episodeCount(x)), if (x.appOnly) s.appOnly]),
             onTap: () => AppNav.openSeries(context, x.id),
           ),
       ],
@@ -473,7 +468,8 @@ class _SearchBar extends StatelessWidget {
         key: const ValueKey('text'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (matchedCode != null) CodeTicket(matchedCode!, matched: true),
+          // Keep the editable code visible when its matching badge would crowd it.
+          if (matchedCode != null && !KContentWidth.tight(context, below: 330)) CodeTicket(matchedCode!, matched: true),
           KIconButton(icon: Icons.close_rounded, iconSize: 20, size: 40, semanticLabel: s.clear, onTap: onClear),
         ],
       );
@@ -576,13 +572,17 @@ class _CodeMatchCard extends StatelessWidget {
     final catalog = context.read<Catalog>();
     final series = catalog.seriesOf(episode);
     final part = episode.partLabelFor(s.lang);
-    final title = s.titleWithPart(episode.titleFor(s.lang), part);
-    final meta = [series?.titleFor(s.lang) ?? '', formatDuration(episode.duration)];
+    final tight = KContentWidth.tight(context);
+    final name = episode.titleFor(s.lang);
+    final title = tight ? name : s.titleWithPart(name, part);
+    final seriesTitle = series?.titleFor(s.lang) ?? '';
+    final meta = [if (!tight) seriesTitle, if (tight) part, formatDuration(episode.duration)];
+    final metaStyle = KText.caption.copyWith(color: c.inkMuted);
     return Pressable(
       scale: 0.98,
       onTap: onPlay,
       strongHaptic: true,
-      semanticLabel: s.dotJoin([s.appCodeMatch, s.play, title, ...meta]),
+      semanticLabel: s.dotJoin([s.appCodeMatch, s.play, title, if (tight) seriesTitle, ...meta]),
       // The label already carries title and meta; don't read them twice.
       child: ExcludeSemantics(
         child: Container(
@@ -612,21 +612,12 @@ class _CodeMatchCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      s.appCodeMatch,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.kickerSmall.copyWith(color: c.primary),
-                    ),
+                    Text(tight ? episode.appCode : s.appCodeMatch, style: KText.kickerSmall.copyWith(color: c.primary)),
                     const SizedBox(height: 4),
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.forText(KText.heading.copyWith(color: c.ink), title),
-                    ),
+                    Text(title, style: KText.forText(KText.heading.copyWith(color: c.ink), title)),
                     const SizedBox(height: 2),
-                    KMetaLine(meta, style: KText.caption.copyWith(color: c.inkMuted)),
+                    if (tight && seriesTitle.isNotEmpty) KMetaLine([seriesTitle], maxLines: 3, style: metaStyle),
+                    KMetaLine(meta, maxLines: 2, style: metaStyle),
                     if (series?.appOnly ?? false) ...[
                       const SizedBox(height: 6),
                       KBadge(s.appOnlyBadge, tone: KBadgeTone.accent),
@@ -813,7 +804,7 @@ class _ResultRow extends StatelessWidget {
                     style: KText.forText(KText.bodyStrong.copyWith(color: c.ink), title),
                   ),
                   const SizedBox(height: 2),
-                  KMetaLine(parts, style: KText.caption.copyWith(color: c.inkMuted)),
+                  KMetaLine(parts, maxLines: 3, style: KText.caption.copyWith(color: c.inkMuted)),
                 ],
               ),
             ),

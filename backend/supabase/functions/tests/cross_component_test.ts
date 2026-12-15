@@ -362,7 +362,12 @@ export const CATALOG_ROWS = {
 };
 
 Deno.test("cross: publish-catalog builder output == app/test/fixtures/catalog_v1.json (parsed by the Flutter test)", async () => {
-  const cat = await buildCatalog(structuredClone(CATALOG_ROWS), NOW);
+  // The fixture keeps a Premium part (K482) so the app's parser still covers every access value;
+  // the free launch builder (default) drops it, like the free app.
+  const cat = await buildCatalog(structuredClone(CATALOG_ROWS), NOW, { freeOnly: false });
+  const free = await buildCatalog(structuredClone(CATALOG_ROWS), NOW);
+  assertEquals(free.episodes.map((e) => e.id), ["mahabharat-untold-08"]);
+  assertEquals(free.shorts.map((s) => s.id), [], "the short linked to the Premium part is dropped too");
   const text = JSON.stringify(cat, null, 2) + "\n";
   // Nothing playable or internal leaks into the public file.
   for (const banned of ["video_url", "media_path", "media_ver", '"status"', '"source"', "key.bin", "hidden"]) {
@@ -403,6 +408,7 @@ Deno.test("cross: one ad unlocks the same parts on the server as in the app (par
   const cat = await buildCatalog(
     { genres: [], series: CATALOG_ROWS.series, episodes: structuredClone(rows), shorts: [] },
     NOW,
+    { freeOnly: false }, // ad parts are not listed in the free launch; the server rule is kept for later
   );
   // The app builds its batch (rules.dart adUnlockBatch) from the catalog episodes only
   // (they carry no media_path; every one has a video).

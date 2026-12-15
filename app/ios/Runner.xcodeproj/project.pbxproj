@@ -15,6 +15,7 @@
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
+		1296DE47F8E236B5B592ED8A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 85CC1F35C20A14629EEAB93B /* PrivacyInfo.xcprivacy */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		DFCEE7DE7E8E377BC9E70743 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 875339DFB6249CB4084CCE69 /* Pods_Runner.framework */; };
@@ -63,6 +64,7 @@
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		97C146FB1CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
+		85CC1F35C20A14629EEAB93B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -152,6 +154,7 @@
 			isa = PBXGroup;
 			children = (
 				97C146FA1CF9000F007C117D /* Main.storyboard */,
+				85CC1F35C20A14629EEAB93B /* PrivacyInfo.xcprivacy */,
 				97C146FD1CF9000F007C117D /* Assets.xcassets */,
 				97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */,
 				97C147021CF9000F007C117D /* Info.plist */,
@@ -201,7 +204,6 @@
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
 				5A55492F48CEFD1B58AF569F /* [CP] Check Pods Manifest.lock */,
-				4D3A9C2E1B7F40A6B2E5C801 /* Check AdMob App ID */,
 				9740EEB61CF901F6004384FC /* Run Script */,
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
@@ -279,6 +281,7 @@
 			files = (
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
+				1296DE47F8E236B5B592ED8A /* PrivacyInfo.xcprivacy in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
 			);
@@ -319,7 +322,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Uploads debug symbols so iPhone crash reports are readable. Skipped without\n# ios/Runner/GoogleService-Info.plist and in Debug builds.\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncase \"$CONFIGURATION\" in Debug*) exit 0 ;; esac\n# CocoaPods, then SwiftPM in Xcode's DerivedData, then SwiftPM as cloned by\n# flutter build ios/ipa (-clonedSourcePackagesDirPath build/ios/SourcePackages).\nRUN=\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${SRCROOT}/../build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nif [ ! -x \"$RUN\" ]; then\n  echo \"warning: Crashlytics run script not found; dSYMs not uploaded.\"\n  exit 0\nfi\n\"$RUN\" -gsp \"$SRC\"\n";
+			shellScript = "# Uploads debug symbols so iPhone crash reports are readable. Skipped without\n# ios/Runner/GoogleService-Info.plist and in Debug or unsigned builds.\n[ \"$CODE_SIGNING_ALLOWED\" = NO ] && exit 0\nSRC=\"${SRCROOT}/Runner/GoogleService-Info.plist\"\n[ -f \"$SRC\" ] || exit 0\ncase \"$CONFIGURATION\" in Debug*) exit 0 ;; esac\n# CocoaPods, then SwiftPM in Xcode's DerivedData, then SwiftPM as cloned by\n# flutter build ios/ipa (-clonedSourcePackagesDirPath build/ios/SourcePackages).\nRUN=\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\n[ -x \"$RUN\" ] || RUN=\"${SRCROOT}/../build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nif [ ! -x \"$RUN\" ]; then\n  echo \"warning: Crashlytics run script not found; dSYMs not uploaded.\"\n  exit 0\nfi\n\"$RUN\" -gsp \"$SRC\"\n";
 			showEnvVarsInLog = 0;
 		};
 		3B06AD1E1E4923F5004D2608 /* Thin Binary */ = {
@@ -358,22 +361,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
-			showEnvVarsInLog = 0;
-		};
-		4D3A9C2E1B7F40A6B2E5C801 /* Check AdMob App ID */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-			);
-			name = "Check AdMob App ID";
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "# Release builds must not ship Google's TEST AdMob app id (ads would not earn).\ncase \"$CONFIGURATION\" in Release*) ;; *) exit 0 ;; esac\ncase \"$ADMOB_APP_ID\" in *3940256099942544*) ;; *) exit 0 ;; esac\nallow=\"$ALLOW_TEST_ADS\"\nfor d in $(echo \"$DART_DEFINES\" | tr ',' ' '); do\n  [ \"$(echo \"$d\" | base64 --decode 2>/dev/null)\" = \"ALLOW_TEST_ADS=true\" ] && allow=1\ndone\nif [ \"$allow\" = \"1\" ] || [ \"$allow\" = \"true\" ]; then\n  echo \"warning: Release build uses Google's TEST AdMob app id (ALLOW_TEST_ADS is set).\"\n  exit 0\nfi\necho \"error: ios/Flutter/AdMob.xcconfig still has Google's TEST AdMob app id. Put your real iOS app id (ca-app-pub-...~...) there, or build with ALLOW_TEST_ADS=1 for a local test.\" >&2\nexit 1\n";
 			showEnvVarsInLog = 0;
 		};
 		9740EEB61CF901F6004384FC /* Run Script */ = {

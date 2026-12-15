@@ -1,4 +1,3 @@
-import { boolEnv } from "../_shared/env.ts";
 import { pgrstValue } from "../_shared/rest.ts";
 import {
   ApiError,
@@ -52,7 +51,7 @@ const series = {
   new_ep_daily: flag,
   tags,
   sort_order: integer(),
-  exclusive: flag,
+  exclusive: { ...flag, description: "Must stay false: the free launch app hides exclusive series." },
   hidden: flag,
 };
 const episodes: Record<string, Field> = {
@@ -68,8 +67,7 @@ const episodes: Record<string, Field> = {
   part_label_en: text(),
   access: {
     ...oneOf("free", "ad", "premium"),
-    description: "Defaults to free for parts 1–2 and ad for later parts. premium only in an exclusive series " +
-      "(Android has no Premium: a Premium-only part elsewhere would be a hole in the story there).",
+    description: "Must be free: the free launch app shows only free episodes, so ad and premium are refused.",
   },
   clip_url: url,
   aspect_ratio: { type: "number", minimum: 0.3, maximum: 3 },
@@ -157,20 +155,39 @@ async function checkLinks(ctx: Context, entity: Entity, row: Row) {
 }
 
 /**
- * Premium-only parts live only in Exclusive series (Android v1 has no Premium, and the
- * server never opens a Premium part with an ad). PREMIUM_PARTS_ALLOWED=true lifts this
- * once every platform sells Premium. Checked only when a part becomes Premium-only in a
- * series (created so, access changed to premium, or a Premium row moved to another series),
- * like the database trigger check_premium_placement: an older Premium row can still be edited.
+ * The free launch app shows only free episodes of non-exclusive series (the admin panel's
+ * launchIssue, the admin_review RPC and publish_episode.py apply the same rule), so Hermes
+ * refuses anything else rather than letting approved content vanish from the app. The
+ * fields stay in the schema so existing clients keep working.
  */
-async function checkPremiumPlacement(ctx: Context, access: unknown, seriesId: unknown) {
-  if (access !== "premium" || boolEnv(ctx.env, "PREMIUM_PARTS_ALLOWED", false)) return;
+function checkFreeAccess(access: unknown) {
+  if (access !== undefined && access !== "free") {
+    invalid("The free launch app shows only free episodes. Set access to free.");
+  }
+}
+function checkNotExclusive(exclusive: unknown) {
+  if (exclusive === true) invalid("The free launch app hides exclusive series. Keep exclusive false.");
+}
+/** A short must open a free episode of a non-exclusive series (the app hides it otherwise). */
+async function checkFreeEpisode(ctx: Context, episodeId: unknown) {
+  if (episodeId === undefined || episodeId === null || episodeId === "") return;
+  const [ep] = await ctx.rest.select<{ access?: string; series_id?: string }>(
+    "episodes",
+    "select=access,series_id&id=eq." + pgrstValue(String(episodeId)),
+  );
+  if (!ep) return; // checkLinks reports a missing episode.
+  if (ep.access !== "free") {
+    invalid("This short links to an episode the free launch app hides. Link a free episode.");
+  }
+  await checkFreeSeries(ctx, ep.series_id);
+}
+async function checkFreeSeries(ctx: Context, seriesId: unknown) {
   const [s] = await ctx.rest.select<{ exclusive?: boolean }>(
     "series",
     "select=exclusive&id=eq." + pgrstValue(String(seriesId ?? "")),
   );
-  if (s?.exclusive !== true) {
-    invalid("Premium-only parts belong in an exclusive series. Use access 'ad' here (Android has no Premium).");
+  if (s?.exclusive === true) {
+    invalid("This series is exclusive and hidden in the free launch app. Choose a non-exclusive series.");
   }
 }
 
@@ -206,10 +223,13 @@ function operations(e: Entity): Tool[] {
       { id, ...fields },
       ["id", "title", ...e.required],
       async (ctx, a) => {
+        if (table === "episodes") checkFreeAccess(a.access);
+        if (table === "series") checkNotExclusive(a.exclusive);
         await checkLinks(ctx, e, a);
-        if (table === "episodes") await checkPremiumPlacement(ctx, a.access, a.series_id);
+        if (draft) await checkFreeSeries(ctx, a.series_id);
+        if (table === "shorts") await checkFreeEpisode(ctx, a.episode_id);
         const row: Row = draft ? { ...a, source: "hermes", status: "pending_review" } : a;
-        if (table === "episodes" && !row.access) row.access = Number(row.episode_number) <= 2 ? "free" : "ad";
+        if (table === "episodes" && !row.access) row.access = "free";
         return first(await ctx.rest.insert(table, row));
       },
       "write",
@@ -224,17 +244,18 @@ function operations(e: Entity): Tool[] {
       async (ctx, a) => {
         const { id, expected_updated_at, ...values } = a;
         if (!Object.keys(values).length) invalid("Provide fields to update");
+        if (table === "episodes") checkFreeAccess(values.access);
+        if (table === "series") checkNotExclusive(values.exclusive);
         const pendingOnly = draft && !ctx.agent.scopes.includes("review.write");
         let filter = "id=eq." + id;
         if (pendingOnly) filter += "&status=eq.pending_review";
         const before = first(await ctx.rest.select<Row>(table, "select=*&" + filter));
         await checkLinks(ctx, e, { ...before, ...values });
-        if (table === "episodes") {
-          const access = values.access ?? before.access;
-          const seriesId = values.series_id ?? before.series_id;
-          if (access === "premium" && (before.access !== "premium" || seriesId !== before.series_id)) {
-            await checkPremiumPlacement(ctx, access, seriesId);
-          }
+        if (draft && values.series_id !== undefined && values.series_id !== before.series_id) {
+          await checkFreeSeries(ctx, values.series_id);
+        }
+        if (table === "shorts" && values.episode_id !== undefined && values.episode_id !== before.episode_id) {
+          await checkFreeEpisode(ctx, values.episode_id);
         }
         // The same conditional PATCH enforces both the permission and version
         // if an editor approves or edits between the read and the write.
@@ -285,7 +306,8 @@ export const contentTools: Tool[] = [
   tool(
     "review_content",
     "review.write",
-    "Approve, reject or return a batch of episodes or shorts to review. Published items are visible after publish_at and catalog refresh.",
+    "Approve, reject or return a batch of episodes or shorts to review. Published items are visible after publish_at and catalog refresh. " +
+      "Only free episodes of non-exclusive series (and shorts of those) can be published.",
     { kind, ids, status },
     ["kind", "ids", "status"],
     (ctx, a) => ctx.rest.rpc("admin_review", { p_kind: a.kind, p_ids: a.ids, p_status: a.status }),

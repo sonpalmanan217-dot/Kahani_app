@@ -126,7 +126,7 @@ class KButton extends StatelessWidget {
         Flexible(
           child: Text(
             label,
-            maxLines: 1,
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: KText.forText((big ? KText.button : KText.bodyStrong).copyWith(color: fg), label),
@@ -137,7 +137,7 @@ class KButton extends StatelessWidget {
     const radius = BorderRadius.all(Radius.circular(KRadius.full));
     Widget body = Container(
       constraints: BoxConstraints(minWidth: expand ? 0 : minWidth, minHeight: height),
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: EdgeInsets.symmetric(horizontal: height < 48 ? 16 : 18, vertical: height < 48 ? 4 : 8),
       decoration: BoxDecoration(
         color: gradient == null ? bg : null,
         gradient: gradient,
@@ -175,9 +175,10 @@ class KButton extends StatelessWidget {
         ),
       );
     }
+    // The visible Text already supplies the full accessible label. Adding it
+    // again on Pressable makes screen readers announce each action twice.
     return Pressable(
       onTap: (disabled || busy) ? null : onTap,
-      semanticLabel: label,
       scale: expand ? KMotion.cardPressScale : 0.95,
       strongHaptic:
           variant == KButtonVariant.primary ||

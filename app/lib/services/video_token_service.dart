@@ -213,6 +213,7 @@ class VideoTokenService {
     }
     waits.value = Map.unmodifiable(next);
   }
+
   final TokenCache cache;
   final Map<String, Future<PlaybackSource>> _inflight = {};
 
@@ -227,6 +228,18 @@ class VideoTokenService {
   final Map<String, Future<PlaybackSource?>> _batched = {};
   bool _batchUnsupported = false;
   int _generation = 0;
+  int _viewer = 0;
+
+  /// A viewer change also cancels in-progress downloads, claims and retries.
+  /// A routine change to this viewer's rights only invalidates the cache.
+  void clearViewer() {
+    _viewer++;
+    invalidateAll();
+  }
+
+  void _checkViewer(int viewer) {
+    if (_viewer != viewer) throw StateError('Playback viewer changed');
+  }
 
   @visibleForTesting
   bool get batchUnsupported => _batchUnsupported;
@@ -255,13 +268,17 @@ class VideoTokenService {
     cache.invalidate(TokenCache.keyFor(kind, id));
     cache.invalidate(TokenCache.keyFor(kind, id, offline: true));
     _batched.remove(TokenCache.keyFor(kind, id));
+    _inflight.remove(TokenCache.keyFor(kind, id));
+    _inflight.remove(TokenCache.keyFor(kind, id, offline: true));
   }
 
   /// Premium / sign-in changed: every token may now carry other rights.
   void invalidateAll() {
     _generation++; // a batch still on its way is not cached
     _batched.clear();
+    _inflight.clear();
     cache.clear();
+    if (waits.value.isNotEmpty) waits.value = const {};
   }
 
   bool _covered(String key) => cache.get(key) != null || _inflight.containsKey(key) || _batched.containsKey(key);
@@ -294,7 +311,7 @@ class VideoTokenService {
       pending = batch
           .then((found) {
             final src = found?[id];
-            if (src != null && gen == _generation) cache.put(key, src);
+            if (src != null && gen == _generation && identical(_batched[key], pending)) cache.put(key, src);
             return src;
           })
           .whenComplete(() {
@@ -308,11 +325,13 @@ class VideoTokenService {
   /// One batch call: id -> source, or null when the call failed (the clips
   /// then fall back to single requests when they play). Never throws.
   Future<Map<String, PlaybackSource>?> _fetchShortBatch(List<String> ids) async {
+    final viewer = _viewer;
     var forceRefresh = false;
     while (true) {
       http.Response res;
       try {
         final jwt = await _accessToken(forceRefresh: forceRefresh);
+        if (viewer != _viewer) return null;
         res = await _client
             .post(
               Uri.parse('$_functionsUrl/video-token'),
@@ -324,6 +343,7 @@ class VideoTokenService {
         debugPrint('video-token batch unreachable (${e.runtimeType})');
         return null;
       }
+      if (viewer != _viewer) return null;
       if (res.statusCode == 200) {
         try {
           return parseBatchResponse(res.body, now: _clock().toUtc());
@@ -358,29 +378,33 @@ class VideoTokenService {
     if (running != null) return running;
     // Coming in a Shorts batch: wait for it; not in it (or it failed): ask alone.
     final batched = offline ? null : _batched[key];
-    final Future<PlaybackSource> source = batched == null
-        ? _fetch(kind, id, fallbackUrl, offline)
-        : batched.then((s) => s ?? _fetch(kind, id, fallbackUrl, offline));
-    return _inflight[key] = source
-        .then((s) {
-          if (!offline) cache.put(key, s);
-          return s;
+    final viewer = _viewer;
+    late final Future<PlaybackSource> pending;
+    Future<PlaybackSource> load() async {
+      if (batched != null) {
+        final source = await batched;
+        _checkViewer(viewer);
+        if (source != null) return source;
+      }
+      return _fetchOnce(kind, id, fallbackUrl, offline, viewer);
+    }
+
+    pending = load()
+        .then((source) {
+          _checkViewer(viewer);
+          if (!offline && identical(_inflight[key], pending)) cache.put(key, source);
+          return source;
         })
         .whenComplete(() {
-          // Block body: returning the removed future would make it wait on itself.
+          // A late response must never remove the next viewer's request.
+          if (!identical(_inflight[key], pending)) return;
           _inflight.remove(key);
+          if (kind == MediaKind.episode) _setWait(id, null);
         });
+    return _inflight[key] = pending;
   }
 
-  Future<PlaybackSource> _fetch(MediaKind kind, String id, String fallbackUrl, bool offline) async {
-    try {
-      return await _fetchOnce(kind, id, fallbackUrl, offline);
-    } finally {
-      if (kind == MediaKind.episode) _setWait(id, null);
-    }
-  }
-
-  Future<PlaybackSource> _fetchOnce(MediaKind kind, String id, String fallbackUrl, bool offline) async {
+  Future<PlaybackSource> _fetchOnce(MediaKind kind, String id, String fallbackUrl, bool offline, int viewer) async {
     final adClaim = kind == MediaKind.episode && ((adUnlockedLookup ?? _adUnlocked)?.call(id) ?? false);
     final watched = adWatchedForLookup ?? _adWatchedFor;
     final watchedHere = adClaim && (watched == null || watched(id));
@@ -391,9 +415,11 @@ class VideoTokenService {
     var forceRefresh = false;
     var busyRetried = false;
     while (true) {
+      _checkViewer(viewer);
       http.Response res;
       try {
         final jwt = await _accessToken(forceRefresh: forceRefresh);
+        _checkViewer(viewer);
         res = await _client
             .post(
               Uri.parse('$_functionsUrl/video-token'),
@@ -411,9 +437,11 @@ class VideoTokenService {
             )
             .timeout(const Duration(seconds: 15));
       } catch (e) {
+        _checkViewer(viewer);
         debugPrint('video-token unreachable (${e.runtimeType})');
         return _fallback(fallbackUrl, offline, e);
       }
+      _checkViewer(viewer);
       if (res.statusCode == 200) return parseResponse(res.body, now: _clock().toUtc());
       if (res.statusCode == 401 && !forceRefresh) {
         forceRefresh = true;

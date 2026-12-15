@@ -10,57 +10,28 @@ Please tell us your phone model, whether you use Android or iPhone, and what wen
 
 ## Common questions
 
+### Who can use Kahani?
+
+Kahani is for teens and adults **13 or older**. If you are under 13, please do not use it. Teens should review the Terms and Privacy Policy with a parent or guardian. If you are a parent or guardian with a concern about a story or a young person's data, e-mail **hello@tracksync.dev**. Include the story name or Support ID if available. Please leave out identity documents.
+
 ### How do I watch Part 2 from an Instagram story?
 
-Each Instagram reel or story shows a short **app code**, like **K482**.
+If a reel shows an **app code**, look for the letter K followed by digits. Use the code from that reel.
 
-- tap **Came from Instagram? Enter the code from the reel** (on the setup screen, and on the Home screen while you are new to Kahani) and type the code, or
-- tap the search bar (**Search stories or codes**) and type the code.
+- choose **Came from Instagram?** or **Reel code** during setup, or **Reel code** on Home while you are new to Kahani. Type the code or paste a Kahani share link, or
+- open **Search** and type the code.
 
-Kahani opens that exact part. If you tapped the link in the story and installed the app from there, Kahani usually opens the right part on its own the first time you open it.
+If you installed through a link on Google Play, Kahani may open the story automatically. On iPhone, paste the copied story link in the reel code field or reopen the original page and tap **Open in the Kahani app**.
 
 "No episode with code … yet" means that part is not out yet, or the code was mistyped. Check the reel's caption.
 
-### How do I unlock an episode with an ad?
+### Do I have to pay to watch?
 
-When you reach a locked part, tap **Watch one ad** (or **Watch a short ad**) and watch the ad **to the end**. One ad can unlock the next few parts of the series. The number is shown on the button.
-
-- **"No ad available right now"**: wait a few seconds or check your internet, then try again.
-- **Ad finished but the part is still locked**: close and reopen the episode. If it is still locked, e-mail us the series name and part number.
-- Premium-only series cannot be unlocked with ads.
-- Guest unlocks are lost if you uninstall the app. **Sign in** (Profile › Sign in) to keep them.
-
-### How do I restore Premium on a new phone?
-
-Premium is currently sold only in the iPhone app.
-
-1. Sign in to the iPhone with the **same Apple ID** you used to buy Premium.
-2. In Kahani, open the Premium screen (Profile › **Go Premium**, or the **Premium** button on Home).
-3. Tap **Restore purchases**.
-
-Also sign in to Kahani with the same Google or Apple account as before, so your list and progress come back too.
-
-### How do I cancel my subscription?
-
-Subscriptions are managed by Apple, not in the app. On your iPhone: **Settings** › your name › **Subscriptions** › Kahani › **Cancel Subscription**.
-
-Premium stays on until the end of the period you already paid for. **Deleting the app or your Kahani account does not cancel the subscription.**
-
-### Can I get a refund?
-
-Refunds for Premium are handled by Apple: https://reportaproblem.apple.com
+This version is free to watch, with no ads or subscriptions. You can watch as a guest. If a link opens a missing story, check the code and try again while online. For help, send the story title and part number to **hello@tracksync.dev**.
 
 ### How do I download episodes?
 
-Tap **Download** on a series or episode you can watch. Downloads play only inside Kahani and need the app to go online at least once every 7 days. Free users can keep up to 5 downloads at a time; Premium (iPhone app) is unlimited.
-
-### How do I change my ad privacy choices?
-
-In the EU, UK and Switzerland: **Profile › Privacy settings**. On Android you can also reset your advertising ID in your phone's settings. Premium (iPhone app) removes ads completely.
-
-### How do I report an inappropriate ad?
-
-Tap **Profile › Report an ad**, or e-mail **hello@tracksync.dev** with the subject "Report an ad". You can also tap the small AdChoices (i) icon on the ad to hide it or tell Google about it. Tell us where you saw it (Home, between parts, Shorts, or an unlock ad) and what it showed; a screenshot helps.
+Open the series and tap **Download**. Your phone can hold up to five episodes in Kahani, including downloads in progress. To make space, open **My List › Downloads** and remove an episode. Downloads stay inside Kahani and are removed from this phone when you sign out or delete your data in the app.
 
 ### I think a video is wrong or offensive
 
@@ -68,12 +39,14 @@ E-mail **hello@tracksync.dev** with "Grievance" in the subject and the series na
 
 ### How do I stop sending usage statistics and crash reports?
 
-Turn off **Profile › Share usage data**. The app then stops sending usage statistics and crash reports, and deletes any that are still waiting on your phone. Ads are not affected (see the question above).
+Usage statistics and crash reports are off by default. If you opted in, turn off **Profile › Share usage data** to stop new optional reports and remove queued reports.
 
 ### How do I delete my account?
 
 - **Signed in:** **Profile › Delete account**.
-- **Guest (never signed in):** **Profile › Delete my data** deletes your guest ID and its data from our servers.
+- **Guest (never signed in)** — **Profile › Delete my data** deletes your guest ID and its data from our servers.
+
+Deleting in the app also clears your local history, list and downloads on this phone. Signing out removes your local activity and unsynced changes. Sign back in to recover your synced list and progress.
 
 Full details: https://kahani.tracksync.tech/delete-account
 
@@ -91,4 +64,4 @@ If we haven't solved your problem, write to our Grievance Officer, Jay Sohagiya,
 - Terms of Service: https://kahani.tracksync.tech/terms
 - Delete your account: https://kahani.tracksync.tech/delete-account
 
-Kahani is published on Google Play by Het Saraiya and on the Apple App Store by Jay Sohagiya, Surat, Gujarat, India. Kahani is for adults aged 18 and over.
+Kahani is published on Google Play by Het Saraiya and on the Apple App Store by Jay Sohagiya, Surat, Gujarat, India.

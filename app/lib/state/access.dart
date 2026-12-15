@@ -20,14 +20,16 @@ class AccessController extends ChangeNotifier {
     List<Episode> Function(String episodeId)? seriesEpisodesOf,
     bool Function(Episode e)? exclusiveOf,
     this.adUnlockCount = 1,
+    this.freeOnly = false,
   }) : _isPremium = isPremium, // ignore: prefer_initializing_formals
        _seriesEpisodesOf = seriesEpisodesOf, // ignore: prefer_initializing_formals
        _exclusiveOf = exclusiveOf, // ignore: prefer_initializing_formals
        _premiumAvailable = premiumAvailable, // ignore: prefer_initializing_formals
        _premiumChanges = premiumChanges, // ignore: prefer_initializing_formals
        _clock = clock ?? DateTime.now {
-    _unlocked = (_prefs.getStringList(_key) ?? const []).toSet();
-    _watchedFor = (_prefs.getStringList(_watchedKey) ?? const []).toSet();
+    // Ignore stale unlocks saved by earlier QA builds on this device.
+    _unlocked = freeOnly ? <String>{} : (_prefs.getStringList(_key) ?? const []).toSet();
+    _watchedFor = freeOnly ? <String>{} : (_prefs.getStringList(_watchedKey) ?? const []).toSet();
     _premiumChanges?.addListener(notifyListeners);
   }
 
@@ -46,13 +48,13 @@ class AccessController extends ChangeNotifier {
   /// True when the episode's series is exclusive (Premium-only).
   final bool Function(Episode e)? _exclusiveOf;
 
-  /// Parts one rewarded ad unlocks (AppConfig.adUnlockEpisodes).
+  final bool freeOnly;
   final int adUnlockCount;
   late Set<String> _unlocked;
   late Set<String> _watchedFor;
 
-  bool get isPremium => _isPremium();
-  bool get premiumAvailable => _premiumAvailable();
+  bool get isPremium => !freeOnly && _isPremium();
+  bool get premiumAvailable => !freeOnly && _premiumAvailable();
 
   /// Episode ids unlocked by watching a rewarded ad.
   Set<String> get unlockedByAd => Set.unmodifiable(_unlocked);
@@ -65,21 +67,24 @@ class AccessController extends ChangeNotifier {
   /// Part of an exclusive (Premium-only) series.
   bool isExclusive(Episode e) => _exclusiveOf?.call(e) ?? false;
 
-  Gate gate(Episode e) => gateFor(
-    e,
-    now: _clock().toUtc(),
-    isPremium: _isPremium(),
-    unlockedByAd: _unlocked.contains(e.id),
-    premiumAvailable: _premiumAvailable(),
-    exclusive: isExclusive(e),
-  );
+  Gate gate(Episode e) {
+    if (freeOnly && (e.access != EpisodeAccess.free || isExclusive(e))) return Gate.hidden;
+    return gateFor(
+      e,
+      now: _clock().toUtc(),
+      isPremium: isPremium,
+      unlockedByAd: _unlocked.contains(e.id),
+      premiumAvailable: premiumAvailable,
+      exclusive: isExclusive(e),
+    );
+  }
 
   bool canPlay(Episode e) => gate(e) == Gate.open;
   bool isLocked(Episode e) => gate(e) == Gate.adOrPremium || gate(e) == Gate.premiumOnly;
 
   /// Episodes one rewarded ad would unlock, starting with [e].
   /// Empty for an exclusive series (an ad never opens it).
-  List<Episode> adBatch(Episode e) => isExclusive(e)
+  List<Episode> adBatch(Episode e) => freeOnly || isExclusive(e)
       ? const []
       : adUnlockBatch(
           e,
@@ -88,9 +93,17 @@ class AccessController extends ChangeNotifier {
           now: _clock().toUtc(),
         );
 
+  Future<void> clearViewer() async {
+    _unlocked.clear();
+    _watchedFor.clear();
+    notifyListeners();
+    await Future.wait([_prefs.remove(_key), _prefs.remove(_watchedKey)]);
+  }
+
   /// Call after the viewer earned the reward of a rewarded ad: unlocks
   /// [episodeId] and the next ad-locked parts of its series. Returns the ids.
   Future<List<String>> unlockWithAd(String episodeId) async {
+    if (freeOnly) return const [];
     final ep = _seriesEpisodesOf?.call(episodeId).where((e) => e.id == episodeId).firstOrNull;
     final ids = ep == null ? [episodeId] : adBatch(ep).map((e) => e.id).toList();
     if (ids.isEmpty) return ids;

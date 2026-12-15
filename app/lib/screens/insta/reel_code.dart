@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/routes.dart';
+import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
+import '../../services/install_handoff.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 
@@ -39,8 +41,10 @@ class ReelCodePrompt extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     // Kahani's own code ticket: never the Instagram logo as our UI icon.
-                    Icon(Icons.confirmation_number_outlined, size: 16, color: c.primary),
-                    const SizedBox(width: 5),
+                    if (!KContentWidth.tight(context, below: 225)) ...[
+                      Icon(Icons.confirmation_number_outlined, size: 16, color: c.primary),
+                      const SizedBox(width: 5),
+                    ],
                     Text(
                       s.reelCode,
                       textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
@@ -88,8 +92,6 @@ class ReelCodePrompt extends StatelessWidget {
                   children: [
                     Text(
                       s.cameFromInstagram,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: KText.forText(
                         KText.bodyStrong.copyWith(height: 20 / 15, color: c.ink),
                         s.cameFromInstagram,
@@ -97,8 +99,6 @@ class ReelCodePrompt extends StatelessWidget {
                     ),
                     Text(
                       s.enterReelCode,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: KText.forText(KText.caption.copyWith(color: c.inkMuted), s.enterReelCode),
                     ),
                   ],
@@ -120,14 +120,19 @@ Future<void> openReelCode(BuildContext context) async {
   // The prompt may be rebuilt away while the sheet is up (keyboard): carry on
   // from the root navigator.
   final nav = Navigator.of(context, rootNavigator: true);
-  final code = await showReelCodeSheet(context);
-  if (code == null || !nav.mounted) return;
-  await AppNav.openReelCode(nav.context, code);
+  final target = await showReelCodeSheet(context);
+  if (target == null || !nav.mounted) return;
+  if (target.code != null) {
+    await AppNav.openReelCode(nav.context, target.code!);
+  } else {
+    await AppNav.openLink(nav.context, target);
+  }
 }
 
-/// Code sheet. Completes with a code the catalog knows ("K482"), or null.
-Future<String?> showReelCodeSheet(BuildContext context) =>
-    showKSheet<String>(context, builder: (_) => const _ReelCodeSheet());
+/// Returns a verified catalog target or null. A normal editable field lets
+/// the viewer choose Paste without giving the app ambient clipboard access.
+Future<LinkTarget?> showReelCodeSheet(BuildContext context) =>
+    showKSheet<LinkTarget>(context, builder: (_) => const _ReelCodeSheet());
 
 class _ReelCodeSheet extends StatefulWidget {
   const _ReelCodeSheet();
@@ -158,30 +163,35 @@ class _ReelCodeSheetState extends State<_ReelCodeSheet> {
   Future<void> _submit() async {
     if (_busy) return;
     final s = S.of(context);
-    final code = normalizeAppCode(_text.text);
-    if (code == null) {
+    final text = _text.text.trim();
+    final pasted = linkFromClipboard(text, shareBaseUrl: AppConfig.shareBaseUri?.toString() ?? '');
+    final target = pasted == null ? LinkTarget(code: normalizeAppCode(text)) : parseLink(pasted);
+    final code = target?.code;
+    final episode = target?.episodeId;
+    if (target == null || (code == null && episode == null)) {
       setState(() => _error = s.notACode);
       return;
     }
     final catalog = context.read<Catalog>();
+    bool available() => code != null ? catalog.byCode(code) != null : catalog.episodeById(episode!) != null;
     setState(() {
       _busy = true;
       _error = null;
     });
-    // Part 2 may be newer than the cached catalog: refresh once before "not found".
-    if (catalog.byCode(code) == null) {
+    // A new part may be newer than the cached catalog.
+    if (!available()) {
       await catalog.refresh().timeout(const Duration(seconds: 6), onTimeout: () {});
     }
     if (!mounted) return;
-    if (catalog.byCode(code) == null) {
+    if (!available()) {
       setState(() {
         _busy = false;
-        _error = s.codeNotFound(code);
+        _error = code != null ? s.codeNotFound(code) : s.notACode;
       });
       return;
     }
     HapticFeedback.selectionClick();
-    Navigator.of(context).pop(code);
+    Navigator.of(context).pop(target);
   }
 
   @override
@@ -220,9 +230,9 @@ class _ReelCodeSheetState extends State<_ReelCodeSheet> {
               autofocus: true,
               autocorrect: false,
               enableSuggestions: false,
-              textCapitalization: TextCapitalization.characters,
+              enableIMEPersonalizedLearning: false,
               textInputAction: TextInputAction.go,
-              maxLength: 12,
+              maxLength: 300,
               cursorColor: c.primary,
               onChanged: (_) {
                 if (_error != null) setState(() => _error = null);

@@ -12,7 +12,6 @@ import 'package:provider/provider.dart';
 
 import '../design/gallery.dart';
 import '../design/widgets/widgets.dart';
-import '../screens/player/ad_break_screen.dart';
 import '../screens/player/next_up_overlay.dart';
 import '../state/catalog.dart';
 import '../state/user_prefs.dart';
@@ -139,23 +138,6 @@ class _QaLauncherState extends State<_QaLauncher> {
         unawaited(AppNav.openPlayer(ctx, q['id'] ?? '$_series-09'));
       case 'nextup':
         unawaited(nav.pushReplacement(MaterialPageRoute<void>(builder: (_) => const _QaNextUp())));
-      case 'adbreak':
-        // No ads on web: show the fallback layout the app uses while the
-        // native ad slot loads.
-        shellTab(AppTab.home);
-        unawaited(
-          nav.push(
-            MaterialPageRoute<void>(
-              builder: (_) => AdBreakScreen(nextEpisodeId: q['id'] ?? '$_series-10', previewFallback: true),
-            ),
-          ),
-        );
-      case 'unlock':
-        shellTab(AppTab.home);
-        unawaited(AppNav.showUnlockSheet(ctx, q['id'] ?? '$_series-11'));
-      case 'premium':
-        shellTab(AppTab.home);
-        unawaited(AppNav.openPremium(ctx));
       case 'search':
         shellTab(AppTab.home);
         unawaited(AppNav.openSearch(ctx, query: q['q'] ?? 'K482'));

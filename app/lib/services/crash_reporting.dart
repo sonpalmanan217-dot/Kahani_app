@@ -26,21 +26,22 @@ class CrashReporting {
 
   static const enabledByConfig = bool.fromEnvironment('CRASH_REPORTING', defaultValue: true);
 
-  static bool _enabled = false;
+  static CrashSettingsWriter? _settings;
+  static String? _viewer;
 
   /// The viewer allows crash reports (UserPrefs.shareUsageData).
-  static bool _collect = true;
+  static bool _collect = false;
   static bool get collecting => _collect;
 
   /// Firebase is set up and errors are being reported.
-  static bool get enabled => _enabled;
+  static bool get enabled => _settings != null;
 
   static const _channel = MethodChannel('kahani/platform');
 
   /// Call once, without awaiting, right after runApp (never delays the first frame).
-  static Future<void> init({bool collect = true}) async {
+  static Future<void> init({bool collect = false}) async {
     _collect = collect;
-    if (!enabledByConfig || kIsWeb || _enabled) return;
+    if (!enabledByConfig || kIsWeb || enabled) return;
     try {
       switch (defaultTargetPlatform) {
         case TargetPlatform.iOS:
@@ -53,18 +54,22 @@ class CrashReporting {
       }
       await Firebase.initializeApp().timeout(const Duration(seconds: 10));
       final crashlytics = FirebaseCrashlytics.instance;
-      // Reads _collect now: the viewer may have switched it while Firebase started.
-      await crashlytics.setCrashlyticsCollectionEnabled(kReleaseMode && _collect);
-      if (!_collect) await crashlytics.deleteUnsentReports();
-      _enabled = true;
+      // Install the writer before the first asynchronous SDK update. A
+      // preference change during that update must reach the native setting.
+      _settings = CrashSettingsWriter(
+        setCollection: crashlytics.setCrashlyticsCollectionEnabled,
+        identify: crashlytics.setUserIdentifier,
+        deletePending: crashlytics.deleteUnsentReports,
+      );
+      await _apply();
       final previous = FlutterError.onError;
       FlutterError.onError = (details) {
         previous?.call(details);
-        if (_collect) unawaited(crashlytics.recordFlutterFatalError(details));
+        if (kReleaseMode && _collect) unawaited(crashlytics.recordFlutterFatalError(details));
       };
       final previousPlatform = PlatformDispatcher.instance.onError;
       PlatformDispatcher.instance.onError = (error, stack) {
-        if (_collect) unawaited(crashlytics.recordError(error, stack, fatal: true));
+        if (kReleaseMode && _collect) unawaited(crashlytics.recordError(error, stack, fatal: true));
         return previousPlatform?.call(error, stack) ?? true;
       };
     } catch (e) {
@@ -73,22 +78,60 @@ class CrashReporting {
     }
   }
 
+  static Future<void> _apply() =>
+      _settings?.write(enabled: kReleaseMode && _collect, viewer: _viewer) ?? Future.value();
+
   /// Profile › "Share usage data". Off: no collection, unsent reports deleted.
-  static Future<void> setCollectionEnabled(bool v) async {
+  static Future<void> setCollectionEnabled(bool v) {
     _collect = v;
-    if (!_enabled) return;
-    try {
-      final crashlytics = FirebaseCrashlytics.instance;
-      await crashlytics.setCrashlyticsCollectionEnabled(kReleaseMode && v);
-      if (!v) await crashlytics.deleteUnsentReports();
-    } catch (e) {
-      debugPrint('Crash reporting: could not change collection (${e.runtimeType})');
-    }
+    if (!v) _viewer = null;
+    return _apply();
   }
 
   /// Pseudonymous Supabase user id (no name, phone or e-mail).
   static void setUser(String? userId) {
-    if (!_enabled || !_collect) return;
-    unawaited(FirebaseCrashlytics.instance.setUserIdentifier(userId ?? '').catchError((_) {}));
+    if (!_collect || _viewer == userId) return;
+    _viewer = userId;
+    unawaited(_apply());
+  }
+}
+
+/// Serialize consent and identity changes across the native boundary. Even a
+/// brief opt-out must clear pending reports before a later viewer opts in.
+class CrashSettingsWriter {
+  CrashSettingsWriter({required this.setCollection, required this.identify, required this.deletePending});
+
+  final Future<void> Function(bool) setCollection;
+  final Future<void> Function(String) identify;
+  final Future<void> Function() deletePending;
+  Future<void> _tail = Future.value();
+  int _version = 0;
+
+  Future<void> write({required bool enabled, String? viewer}) {
+    final version = ++_version;
+    return _tail = _tail.then((_) async {
+      if (!enabled) {
+        // A failure of one cleanup operation must not skip the others.
+        await _try(() => setCollection(false));
+        await _try(() => identify(''));
+        await _try(deletePending);
+      } else if (version == _version) {
+        try {
+          await identify(viewer ?? '');
+          if (version == _version) await setCollection(true);
+        } catch (e) {
+          await _try(() => setCollection(false));
+          debugPrint('Crash reporting unavailable: ${e.runtimeType}');
+        }
+      }
+    });
+  }
+
+  Future<void> _try(Future<void> Function() operation) async {
+    try {
+      await operation();
+    } catch (e) {
+      debugPrint('Crash reporting settings: ${e.runtimeType}');
+    }
   }
 }

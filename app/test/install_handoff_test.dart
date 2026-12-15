@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kahani/config.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/main.dart';
 import 'package:kahani/screens/home/home_screen.dart';
@@ -15,25 +16,6 @@ import 'test_app.dart';
 
 const s = S.en;
 const share = 'https://kahani.app';
-
-class FakeClipboard implements ClipboardAccess {
-  FakeClipboard(this.text);
-  String? text;
-  int reads = 0;
-
-  /// Like iOS `detectPatterns(.probableWebURL)`: only a web link counts.
-  @override
-  Future<bool> hasLink() async => RegExp(r'https?://\S').hasMatch(text ?? '');
-
-  @override
-  Future<String?> read() async {
-    reads++;
-    return text;
-  }
-
-  @override
-  Future<void> clear() async => text = '';
-}
 
 Future<SharedPreferences> _prefs([Map<String, Object> values = const {}]) async {
   SharedPreferences.setMockInitialValues(values);
@@ -100,6 +82,8 @@ void main() {
         'https://kahani.app/terms',
         'https://kahani.app/k482/x',
         'http://kahani.app/k482',
+        'https://kahani.app:444/k482',
+        'https://user@kahani.app/k482',
         'my otp is 482',
         'kahani:K482 ${'x' * 400}',
       ]) {
@@ -136,53 +120,44 @@ void main() {
       expect(prefs.getBool(InstallHandoff.doneKey), isTrue);
     });
 
-    test('iOS: reads the copied share link and clears it', () async {
-      final clip = FakeClipboard('https://kahani.app/k482');
-      final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
-      expect((await h.run(newViewer: true)).toString(), 'kahani://code/K482');
-      expect(clip.text, '');
-      expect(clip.reads, 1);
-    });
+    for (final value in [null, 'secret text', 'https://example.com/other', 'https://kahani.app/k482']) {
+      test('iOS does not inspect, read or clear the clipboard at startup (${value?.length})', () async {
+        const platform = MethodChannel('kahani/platform');
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(platform, (call) async {
+          calls.add(call.method);
+          return true;
+        });
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method.startsWith('Clipboard.')) calls.add(call.method);
+          return {'text': value};
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(platform, null);
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+        final prefs = await _prefs();
+        final h = InstallHandoff(prefs, platform: TargetPlatform.iOS);
+        expect(await h.run(newViewer: true), isNull);
+        expect(await h.run(newViewer: false), isNull);
+        expect(calls, isEmpty);
+        expect(prefs.containsKey(InstallHandoff.doneKey), isFalse);
+      });
+    }
 
-    test('iOS: text that is not a web link is never read (no "Allow Paste" prompt)', () async {
-      for (final t in ['482913', 'call mom', '12 MG Road, Pune', 'kahani:K482']) {
-        final clip = FakeClipboard(t);
-        final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
-        expect(await h.run(newViewer: true), isNull, reason: t);
-        expect(clip.reads, 0, reason: t);
-        expect(clip.text, t);
-      }
-    });
-
-    test('iOS: a missing native pattern check counts as "no link"', () async {
-      expect(await const ClipboardAccess().hasLink(), isFalse);
-    });
-
-    test('iOS: no text → clipboard is never read (no paste prompt)', () async {
-      final clip = FakeClipboard(null);
-      final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
-      expect(await h.run(newViewer: true), isNull);
-      expect(clip.reads, 0);
-    });
-
-    test('iOS: another web link is read but left alone', () async {
-      final clip = FakeClipboard('https://example.com/recipe');
-      final h = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
-      expect(await h.run(newViewer: true), isNull);
-      expect(clip.text, 'https://example.com/recipe');
-    });
-
-    test('returning viewers (app update) and disabled builds never look', () async {
-      final clip = FakeClipboard('https://kahani.app/k482');
+    test('Android app updates and disabled builds never query the referrer', () async {
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls++;
+        return 'kahani_code=K482';
+      });
       final prefs = await _prefs();
-      final h = InstallHandoff(prefs, platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share);
+      final h = InstallHandoff(prefs, channel: channel, platform: TargetPlatform.android);
       expect(await h.run(newViewer: false), isNull);
-      expect(clip.reads, 0);
       expect(prefs.getBool(InstallHandoff.doneKey), isTrue);
-
-      final off = InstallHandoff(await _prefs(), platform: TargetPlatform.iOS, clipboard: clip, enabled: false);
+      final off = InstallHandoff(await _prefs(), channel: channel, platform: TargetPlatform.android, enabled: false);
       expect(await off.run(newViewer: true), isNull);
-      expect(clip.reads, 0);
+      expect(calls, 0);
     });
   });
 
@@ -200,20 +175,33 @@ void main() {
       return prefs;
     }
 
-    testWidgets('iPhone clipboard share link skips setup and opens that part', (tester) async {
-      final clip = FakeClipboard('https://kahani.app/k482');
-      final prefs = await boot(
-        tester,
-        (raw) => InstallHandoff(raw, platform: TargetPlatform.iOS, clipboard: clip, shareBaseUrl: share),
-      );
-      await passSplash(tester);
-      expect(find.byType(FromInstaScreen), findsOneWidget);
-      expect(find.byType(InterestsScreen), findsNothing);
-      expect(prefs.onboardingDone, isTrue);
-      expect(clip.text, '');
-      expectNoErrors(tester);
-      await shutDown(tester);
-    });
+    for (final path in ['k482', 'e/mahabharat-untold-02']) {
+      testWidgets('iPhone: paste a story link explicitly, then agree before opening $path', (tester) async {
+        AppConfig.debugShareBaseUrl = share;
+        addTearDown(() => AppConfig.debugShareBaseUrl = null);
+        final prefs = await boot(tester, (raw) => InstallHandoff(raw, platform: TargetPlatform.iOS));
+        await passSplash(tester);
+        expect(find.byType(InterestsScreen), findsOneWidget);
+        await tester.tap(find.byType(ReelCodePrompt));
+        await advance(tester);
+        await tester.enterText(find.byType(EditableText).last, 'https://other.example/k482');
+        await tester.tap(find.text(s.openStory));
+        await advance(tester);
+        expect(find.text(s.notACode), findsOneWidget);
+        expect(prefs.onboardingDone, isFalse);
+        await tester.enterText(find.byType(EditableText).last, '$share/$path');
+        await tester.testTextInput.receiveAction(TextInputAction.go);
+        await advance(tester);
+        expect(find.byType(FromInstaScreen), findsNothing);
+        expect(prefs.legalAccepted, isFalse);
+        await agreeToNotice(tester);
+        expect(find.byType(FromInstaScreen), findsOneWidget);
+        expect(find.byType(InterestsScreen), findsNothing);
+        expect(prefs.onboardingDone, isTrue);
+        expectNoErrors(tester);
+        await shutDown(tester);
+      });
+    }
 
     testWidgets('a slow referrer still lands on the part (splash waits)', (tester) async {
       const channel = MethodChannel('kahani/install-slow');
@@ -225,16 +213,13 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await boot(tester, (raw) => InstallHandoff(raw, channel: channel, platform: TargetPlatform.android));
       await passSplash(tester);
+      await agreeToNotice(tester);
       expect(find.byType(FromInstaScreen), findsOneWidget);
       await shutDown(tester);
     });
 
     testWidgets('nothing to hand off: normal setup', (tester) async {
-      await boot(
-        tester,
-        (raw) =>
-            InstallHandoff(raw, platform: TargetPlatform.iOS, clipboard: FakeClipboard('hello'), shareBaseUrl: share),
-      );
+      await boot(tester, (raw) => InstallHandoff(raw, platform: TargetPlatform.iOS));
       await passSplash(tester);
       expect(find.byType(InterestsScreen), findsOneWidget);
       await shutDown(tester);
@@ -265,6 +250,7 @@ void main() {
       await tester.enterText(find.byType(EditableText).last, 'k482');
       await tester.testTextInput.receiveAction(TextInputAction.go);
       await advance(tester, const Duration(seconds: 2));
+      await agreeToNotice(tester);
       expect(find.byType(FromInstaScreen), findsOneWidget);
       expect(prefs.onboardingDone, isTrue);
       expectNoErrors(tester);

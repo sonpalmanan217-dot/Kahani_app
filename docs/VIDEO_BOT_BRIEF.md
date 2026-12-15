@@ -26,12 +26,11 @@ Mythology, suspense, romance, facts, explained (id "news": explainers, never cur
 WHO WATCHES
 Indian mobile viewers, mostly Hindi speakers, who watch on short breaks ("a story with your tea"). They hold the phone upright, often watch with the sound on, and can scroll away at any moment.
 
-HOW THE APP MAKES MONEY (use these exact claims, nothing more)
-• Free with ads. Watching one short ad unlocks the next 3 parts of a series.
-• Kahani Premium (iPhone only for now; the Android app has no Premium yet): every part, no ads, plus Premium-only "exclusive" series. Don't mention Premium in anything aimed at Android users.
+FREE LAUNCH
+• Every episode offered in the launch app is free to watch on Android and iPhone.
+• Avoid claims about lifetime pricing, subscriptions or future release dates.
 Do NOT promise:
 • prices (they come from the app stores)
-• "Premium gets episodes early" (this was removed: new parts come out for everyone at the same time)
 • that Instagram will or won't post the later parts (not decided yet)
 
 TONE
@@ -93,7 +92,7 @@ BRAND LOOK (for end cards, promos and thumbnails)
 • Dark / video background: warm black #0B0A09 (videos sit on pure black).
 • Saffron (accent, small doses only: play buttons, progress, links): #A84A0A on light, #F08A3C on dark.
 • Ember orange #F07A22: glows and small graphic accents only, never text.
-• Gold #F5C451: ONLY for Premium. Never use it as a general accent.
+• Use the current app artwork and leave out subscription symbols or badges.
 • Fonts: Poppins (English), Noto Sans Devanagari (Hindi).
 • App icon: a diya (oil lamp) mark.
 • A genre is always written as a word, never shown as a colour code.
@@ -155,8 +154,8 @@ FIELD RULES
 • id = series_id + "-" + 2-digit part number (mahabharat-untold-02). Lowercase only. It can never change later, because share links use it.
 • series_id must already exist. The owner creates each new series in the admin panel first. If the series does not exist, stop and ask.
 • title is in Hindi (required). title_en is in English. The cliffhanger is a question or a tease.
-• access: parts 1–2 use "free" and part 3 onward uses "ad". If you leave it out, that is what you get.
-  Never use "premium" in a normal series. Premium-only content goes in an Exclusive series, which the owner creates.
+• Send "access": "free" for every part. Check this on the saved draft, including part 3 and every later part.
+  Choose a non-exclusive series. Only prepare episodes cleared for free viewing.
 • publish_at must include +05:30 (IST). Without a timezone it is rejected. Leave it out to publish as soon as the part is approved.
 • app_code (K + 2–5 digits) and part_label: only add them when the owner gives you the code. Never invent one.
   python3 kahani.py check_app_code --json '{"app_code": "K482"}' tells you whether a code is free.

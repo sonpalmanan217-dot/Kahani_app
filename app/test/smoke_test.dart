@@ -28,7 +28,11 @@ void main() {
   });
 
   testWidgets('returning viewer lands on the tab shell', (tester) async {
-    SharedPreferences.setMockInitialValues({'onboarding_done_v3': true, 'language_v3': 'hi'});
+    SharedPreferences.setMockInitialValues({
+      'onboarding_done_v3': true,
+      'language_v3': 'hi',
+      UserPrefs.kLegalAccepted: '2026-12-01T10:00:00.000Z',
+    });
     final prefs = UserPrefs(await SharedPreferences.getInstance());
     await tester.pumpWidget(KahaniApp(prefs: prefs, repository: _FileRepo(), platformServices: false));
     await tester.pump(const Duration(seconds: 3));

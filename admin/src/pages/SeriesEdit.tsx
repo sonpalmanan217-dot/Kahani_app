@@ -165,12 +165,14 @@ export default function SeriesEdit() {
               title="Hide series"
               desc="Keep this series and its episodes out of the public catalog."
             />
-            <Check
-              checked={!!s.exclusive}
-              onChange={(v) => set({ exclusive: v })}
-              title="Premium exclusive"
-              desc="Only Premium members can watch any episode; ads never unlock it. Gold “PREMIUM” badge in the app."
-            />
+            {loaded.data?.exclusive && (
+              <Check
+                checked={!!s.exclusive}
+                onChange={(v) => set({ exclusive: v })}
+                title="Keep series exclusive"
+                desc="Hidden in the free app. Uncheck only if you can release the whole series for free."
+              />
+            )}
           </div>
           <Field label="Search tags" hint="Comma separated Hinglish words, e.g. karna, krishna">
             <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} />

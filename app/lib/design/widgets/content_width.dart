@@ -14,6 +14,12 @@ class KContentWidth extends StatelessWidget {
   /// Bottom sheets on wide screens.
   static const sheetMaxWidth = 640.0;
 
+  /// Use stacked actions or shorter labels where type would crowd a phone row.
+  static bool tight(BuildContext context, {double below = 350}) {
+    final width = MediaQuery.sizeOf(context).width.clamp(0.0, maxWidth);
+    return width < below * MediaQuery.textScalerOf(context).scale(16) / 16;
+  }
+
   @override
   Widget build(BuildContext context) => Align(
     alignment: Alignment.topCenter,

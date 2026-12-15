@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, emptyEpisode, explainError, type Access, type Episode, type Status } from '../api';
+import { api, emptyEpisode, explainError, type Episode, type Status } from '../api';
 import { useCatalog } from '../components/catalogContext';
 import { Icon } from '../components/Icon';
 import { MediaPanel } from '../components/MediaPanel';
 import { PosterField } from '../components/Upload';
 import { useToast } from '../components/toastContext';
 import { Alert, Check, Empty, Field, PageHead, Seg, SkeletonRows, Spinner, StatusBadge } from '../components/ui';
-import { defaultAccessFor } from '../lib/access';
+import { launchIssue } from '../lib/access';
 import { parseTags } from '../lib/format';
 import { formatIst, istDate, istLocalToIso, isoToIstLocal, nextIstSlot } from '../lib/ist';
 import { isValidKCode, normalizeKCode, suggestNextKCode } from '../lib/kcode';
 import { mergePackaged } from '../lib/saveRows';
 import { useAsync } from '../lib/useAsync';
-import { isValidId, premiumPlacement, PREMIUM_OUTSIDE_EXCLUSIVE, suggestEpisodeId, validateEpisode, type Errors } from '../lib/validation';
+import { isValidId, suggestEpisodeId, validateEpisode, type Errors } from '../lib/validation';
 
 type CodeState = 'idle' | 'checking' | 'free' | 'taken' | 'invalid';
 
@@ -35,8 +35,6 @@ export default function EpisodeEdit() {
   const [err, setErr] = useState<string | null>(null);
   const [codeState, setCodeState] = useState<CodeState>('idle');
   const idTouched = useRef(false);
-  // New episodes: access follows the number (1–2 free, 3+ ad) until the admin picks one.
-  const accessTouched = useRef(false);
 
   // Initialise the form (new: next number in the chosen series, next 6 AM IST slot).
   useEffect(() => {
@@ -50,11 +48,10 @@ export default function EpisodeEdit() {
     }
     const sid = params.get('series') ?? '';
     const blank = emptyEpisode(sid);
-    setEp({ ...blank, access: defaultAccessFor(blank.episode_number) });
+    setEp(blank);
     setPublishLocal(nextIstSlot(6));
     setTags('');
     idTouched.current = false;
-    accessTouched.current = false;
   }, [isNew, loaded.data, params]);
 
   const applySeries = useCallback(async (sid: string) => {
@@ -69,7 +66,6 @@ export default function EpisodeEdit() {
               series_id: sid,
               episode_number: n,
               id: idTouched.current ? x.id : suggestEpisodeId(sid, n),
-              access: accessTouched.current ? x.access : defaultAccessFor(n),
             }
           : x,
       );
@@ -121,13 +117,6 @@ export default function EpisodeEdit() {
 
   const set = (patch: Partial<Episode>) => setEp((x) => (x ? { ...x, ...patch } : x));
   const seriesRow = series.data?.find((s) => s.id === ep.series_id);
-  const placement = premiumPlacement({
-    access: ep.access,
-    series_id: ep.series_id,
-    series_exclusive: seriesRow ? seriesRow.exclusive === true : undefined,
-    stored_access: isNew ? undefined : loaded.data?.access,
-    stored_series_id: isNew ? undefined : loaded.data?.series_id,
-  });
 
   const suggest = async () => {
     try {
@@ -155,6 +144,10 @@ export default function EpisodeEdit() {
       stored_access: isNew ? undefined : loaded.data?.access,
       stored_series_id: isNew ? undefined : loaded.data?.series_id,
     });
+    if (draft.status === 'published') {
+      const issue = launchIssue(seriesRow, draft.access);
+      if (issue) return setErr(issue);
+    }
     if (codeState === 'taken') e.app_code = `${draft.app_code} is already used by another episode`;
     setErrors(e);
     if (Object.keys(e).length) {
@@ -280,7 +273,6 @@ export default function EpisodeEdit() {
                       set({
                         episode_number: n,
                         ...(isNew && !idTouched.current && ep.series_id ? { id: suggestEpisodeId(ep.series_id, n) } : {}),
-                        ...(isNew && !accessTouched.current ? { access: defaultAccessFor(n) } : {}),
                       });
                     }}
                   />
@@ -392,39 +384,17 @@ export default function EpisodeEdit() {
               <h2>Access & schedule</h2>
             </div>
             <div className="card-body form-section">
-              <Field label="Who can watch">
-                <Seg<Access>
-                  value={ep.access}
-                  onChange={(v) => {
-                    accessTouched.current = true;
-                    set({ access: v });
-                  }}
-                  options={[
-                    { value: 'free', label: 'Free' },
-                    { value: 'ad', label: 'Ad unlock' },
-                    { value: 'premium', label: 'Premium only' },
-                  ]}
-                />
+              <Field label="Who can watch" error={errors.access}>
+                {ep.access === 'free' ? (
+                  <p className="small">Everyone can watch released episodes of a non-exclusive series.</p>
+                ) : (
+                  <Alert kind="warn">
+                    This episode is restricted. Only change it to Free if you have the rights to release it.
+                    {' '}<button type="button" className="btn sm" onClick={() => set({ access: 'free' })}>Set to Free</button>
+                  </Alert>
+                )}
               </Field>
-              <p className="small muted" style={{ marginTop: -6 }}>
-                {ep.access === 'free'
-                  ? 'Everyone can watch.'
-                  : ep.access === 'ad'
-                    ? 'Free viewers watch a rewarded ad to unlock. One ad opens this and the next ad parts of the series (3 by default). Premium members watch directly.'
-                    : 'Only Premium members. Free viewers see the unlock sheet.'}
-                {isNew && !accessTouched.current ? ' Default for new episodes: parts 1–2 free, 3 onwards ad unlock.' : ''}
-              </p>
-              {seriesRow?.exclusive && (
-                <Alert kind="info">This series is Premium exclusive: every episode is Premium only, whatever is picked here.</Alert>
-              )}
-              {seriesRow && !seriesRow.exclusive && ep.access === 'premium' && (
-                // An older Premium row in a normal series can still be saved (as the database
-                // allows); only making a part Premium here, or moving it, is blocked.
-                <Alert kind={placement === 'warn' ? 'warn' : 'bad'}>
-                  {PREMIUM_OUTSIDE_EXCLUSIVE}
-                  {placement === 'warn' ? ' It was already Premium only, so you can still save other changes.' : ''}
-                </Alert>
-              )}
+              {seriesRow?.exclusive && <Alert kind="warn">Exclusive series cannot be published in the free app.</Alert>}
               <div className="grid grid-2">
                 <Field
                   label="Publish at (IST)"

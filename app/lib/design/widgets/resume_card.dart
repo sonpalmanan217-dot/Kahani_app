@@ -93,7 +93,7 @@ class ResumeCard extends StatelessWidget {
                   ),
                   Text(
                     title,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: KText.forText(KText.bodyStrong.copyWith(height: 20 / 15, color: c.ink), title),
                   ),

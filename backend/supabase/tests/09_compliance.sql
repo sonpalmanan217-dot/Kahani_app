@@ -1,4 +1,5 @@
 -- Store-compliance rules in the database: Premium-only parts only in Exclusive series,
+-- review publishes only free episodes of non-exclusive series (free launch),
 -- deleting a guest removes everything of theirs, analytics withdrawal, retention periods,
 -- and the relabelled 'news' genre.
 begin;
@@ -27,9 +28,47 @@ insert into public.episodes (id, series_id, episode_number, title, access, sourc
 select set_config('kahani.premium_parts_allowed', '', true);
 update public.episodes set title = 'renamed', status = 'published' where id = 'old-prem';
 select t.ok((select title = 'renamed' from public.episodes where id = 'old-prem'), 'an older Premium row can still be edited');
-select t.ok((select count(*) > 0 from public.episodes e join public.series s on s.id = e.series_id
-              where e.source = 'demo' and e.access = 'premium' and not s.exclusive),
-            'demo seed rows are exempt');
+-- Explicitly exercise legacy fixtures instead of shipping paid sample content.
+insert into public.episodes (id, series_id, episode_number, title, access, source)
+  values ('legacy-demo-prem', 'plain-series', 6, 'x', 'premium', 'demo');
+select t.ok(exists (select 1 from public.episodes where id = 'legacy-demo-prem' and access = 'premium'),
+            'older demo fixtures are exempt from production premium placement');
+
+-- ---------------------------------------------------------------- free launch: review publishes only free content
+insert into public.episodes (id, series_id, episode_number, title, access, source, video_url) values
+  ('launch-free', 'plain-series', 10, 'x', 'free', 'hermes', 'https://x/10.mp4'),
+  ('launch-ad',   'plain-series', 11, 'x', 'ad',   'hermes', 'https://x/11.mp4'),
+  ('launch-vip',  'vip-series',    2, 'x', 'free', 'hermes', 'https://x/v2.mp4');
+insert into public.shorts (id, series_id, episode_id, title, video_url) values
+  ('sh-free',  'plain-series', 'launch-free', 'x', 'https://x/s1.mp4'),
+  ('sh-plain', 'plain-series', null,          'x', 'https://x/s2.mp4'),
+  ('sh-ad',    'plain-series', 'launch-ad',   'x', 'https://x/s3.mp4'),
+  ('sh-vip',   'vip-series',   null,          'x', 'https://x/s4.mp4');
+insert into public.series (id, genre, title, exclusive) values ('other-series', 'mythology', 'x', false);
+insert into public.shorts (id, series_id, episode_id, title, video_url) values
+  ('sh-cross', 'other-series', 'launch-free', 'x', 'https://x/s5.mp4');
+set local role service_role;
+select t.fails($$select public.admin_review('episode', array['launch-free','launch-ad'], 'published')$$,
+               'publishing an ad episode is refused (whole batch)', 'Free launch');
+select t.fails($$select public.admin_review('episode', array['launch-vip'], 'published')$$,
+               'publishing a free episode of an exclusive series is refused', 'Free launch');
+select t.fails($$select public.admin_review('episode', array['vip-prem'], 'published')$$,
+               'publishing a Premium-only episode is refused', 'Free launch');
+select t.ok(public.admin_review('episode', array['launch-free'], 'published') = 1, 'a free episode publishes');
+select t.ok(public.admin_review('episode', array['launch-ad', 'launch-vip'], 'rejected') = 2,
+            'restricted episodes can still be rejected or sent back to review');
+select t.fails($$select public.admin_review('short', array['sh-ad'], 'published')$$,
+               'a short linked to an ad episode is refused', 'Free launch');
+select t.fails($$select public.admin_review('short', array['sh-vip'], 'published')$$,
+               'a short of an exclusive series is refused', 'Free launch');
+select t.fails($$select public.admin_review('short', array['sh-cross'], 'published')$$,
+               'a short linked to an episode of another series is refused', 'Free launch');
+select t.ok(public.admin_review('short', array['sh-free', 'sh-plain'], 'published') = 2,
+            'shorts of a normal series, unlinked or linked to a free episode, publish');
+reset role;
+select t.ok((select status from public.episodes where id = 'launch-ad') = 'rejected'
+            and (select status from public.shorts where id = 'sh-ad') <> 'published',
+            'refused rows did not go live');
 
 -- ---------------------------------------------------------------- a guest deletes their data
 insert into auth.users (id, is_anonymous, created_at) values ('00000000-0000-0000-0000-000000000901', true, now());

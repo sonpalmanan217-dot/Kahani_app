@@ -34,6 +34,9 @@ Usage:
 
 Safety rules:
   * Without --approve a NEW row lands as 'pending_review' (not visible in the app).
+  * Free launch: --approve, --approve-id and re-runs of a live row are refused unless the
+    episode's access is 'free' and its series is not exclusive (a short: its series is not
+    exclusive and its linked episode, if any, is free). The app shows nothing else.
   * Re-running for a row that is already 'published' keeps it published
     (fixing a typo never pulls a live episode from the app).
   * publish_at must include a timezone (e.g. +05:30 or Z); naive times are rejected.
@@ -252,16 +255,35 @@ def validate(meta: dict, short: bool) -> None:
         sys.exit("Invalid metadata:\n  - " + "\n  - ".join(errors))
 
 
-def existing_row(base: str, key: str, table: str, row_id: str):
-    url = f"{base}/rest/v1/{table}?id=eq.{urllib.parse.quote(row_id)}&select=id,status"
+def get_row(base: str, key: str, table: str, row_id: str, select: str = "*"):
+    url = f"{base}/rest/v1/{table}?id=eq.{urllib.parse.quote(str(row_id))}&select={select}"
     rows = request("GET", url, key, headers={"Accept": "application/json"}) or []
     return rows[0] if rows else None
 
 
 def require_series(base: str, key: str, series_id: str) -> None:
-    url = f"{base}/rest/v1/series?id=eq.{urllib.parse.quote(series_id)}&select=id"
-    if not request("GET", url, key, headers={"Accept": "application/json"}):
+    if not get_row(base, key, "series", series_id, "id"):
         sys.exit(f"series_id '{series_id}' does not exist. Add it in Supabase > Table Editor > series first.")
+
+
+def launch_issue(base: str, key: str, row: dict, short: bool):
+    """Why `row` must not go live in the free launch app, or None. Same rule as the admin
+    panel and the admin_review RPC: only free episodes of non-exclusive series."""
+    series = get_row(base, key, "series", row.get("series_id", ""), "id,exclusive") or {}
+    if series.get("exclusive") is True:
+        return f"series '{row.get('series_id')}' is exclusive, and the free launch app hides exclusive series"
+    if not short:
+        if row.get("access", "free") != "free":
+            return f"access is '{row.get('access')}', and the free launch app shows only free episodes"
+        return None
+    if row.get("episode_id"):
+        ep = get_row(base, key, "episodes", row["episode_id"], "id,access,series_id") or {}
+        if ep.get("access", "free") != "free":
+            return f"linked episode '{row['episode_id']}' is not free, and the free launch app hides it"
+        ep_series = get_row(base, key, "series", ep.get("series_id", ""), "id,exclusive") or {}
+        if ep_series.get("exclusive") is True:
+            return f"linked episode '{row['episode_id']}' is in an exclusive series, hidden in the free launch app"
+    return None
 
 
 def publish(args) -> None:
@@ -277,6 +299,12 @@ def publish(args) -> None:
     require_series(base, key, row["series_id"])
     if not args.short:
         row["app_code"] = (row.get("app_code") or None)  # '' -> NULL (unique column)
+    # Checked before any upload: never publish (or keep live) what the free app hides.
+    current = get_row(base, key, table, row_id, "id,status,episode_id" if args.short else "id,status,access")
+    if args.approve or (current is not None and current.get("status") == "published"):
+        issue = launch_issue(base, key, {**(current or {}), **row}, args.short)
+        if issue:
+            sys.exit(f"Not published: {issue}. Set access to free and use a non-exclusive series.")
 
     folder = f"{table}/{row_id}"
     if args.video_url:
@@ -300,7 +328,6 @@ def publish(args) -> None:
         else datetime.now(timezone.utc).isoformat()
     row["source"] = "hermes"
 
-    current = existing_row(base, key, table, row_id)
     if args.approve:
         row["status"] = "published"
     elif current is None:
@@ -327,8 +354,12 @@ def approve(row_id: str, short: bool, catalog: bool = True) -> None:
     base = env("SUPABASE_URL").rstrip("/")
     key = secret_key()
     table = "shorts" if short else "episodes"
-    if existing_row(base, key, table, row_id) is None:
+    current = get_row(base, key, table, row_id)
+    if current is None:
         sys.exit(f"No {table} row with id '{row_id}'")
+    issue = launch_issue(base, key, current, short)
+    if issue:
+        sys.exit(f"Not published: {issue}. Set access to free and use a non-exclusive series.")
     url = f"{base}/rest/v1/{table}?id=eq.{urllib.parse.quote(row_id)}"
     request("PATCH", url, key, json.dumps({"status": "published"}).encode(),
             {"Content-Type": "application/json", "Prefer": "return=minimal"})
@@ -347,7 +378,8 @@ def main() -> None:
     p.add_argument("--clip", help="15-second clip for Status/Story sharing (episodes); default: auto + watermark")
     p.add_argument("--no-clip", action="store_true", help="do not auto-generate the share clip")
     p.add_argument("--no-catalog", action="store_true", help="do not call publish-catalog afterwards")
-    p.add_argument("--approve", action="store_true", help="publish immediately (skip review)")
+    p.add_argument("--approve", action="store_true",
+                   help="publish immediately (skip review); free episodes of non-exclusive series only")
     p.add_argument("--approve-id", help="approve an already uploaded row by id")
     p.add_argument("--check", action="store_true", help="only validate --meta, upload nothing")
     a = p.parse_args()

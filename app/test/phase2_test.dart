@@ -11,7 +11,6 @@ import 'package:http/testing.dart';
 import 'package:kahani/data/content_repository.dart';
 import 'package:kahani/design/widgets/secure_video.dart';
 import 'package:kahani/models/models.dart';
-import 'package:kahani/services/ad_service.dart';
 import 'package:kahani/services/auth_service.dart';
 import 'package:kahani/services/download_service.dart';
 import 'package:kahani/services/offline_hls.dart';
@@ -44,7 +43,7 @@ String _jwt(Map<String, Object> claims) {
 const _catalogJson =
     '{"version":3,"generated_at":"2026-12-01T00:00:00Z","genres":[],'
     '"series":[{"id":"s1","genre":"mythology","title":"Karna"}],'
-    '"episodes":[{"id":"e1","series_id":"s1","episode_number":1,"title":"One","publish_at":"2024-01-01T00:00:00Z"}],'
+    '"episodes":[{"id":"e1","series_id":"s1","episode_number":1,"access":"free","title":"One","publish_at":"2024-01-01T00:00:00Z"}],'
     '"shorts":[]}';
 
 /// Records calls; answers with [data] or throws.
@@ -64,7 +63,11 @@ class _FakeRepo implements ContentRepository {
 }
 
 class _CountingCache extends CatalogCache {
-  _CountingCache(SharedPreferences sp, Directory dir) : super(prefs: sp, blobs: BlobStore(dir: () async => dir));
+  _CountingCache(SharedPreferences sp, Directory dir)
+    : super(
+        prefs: sp,
+        blobs: BlobStore(dir: () async => dir),
+      );
   int writes = 0;
 
   @override
@@ -79,7 +82,7 @@ CatalogData _catalog(String episodeId) => CatalogData.fromJson({
     {'id': 's1', 'title': 'S'},
   ],
   'episodes': [
-    {'id': episodeId, 'series_id': 's1', 'title': 'E', 'publish_at': '2024-01-01T00:00:00Z'},
+    {'id': episodeId, 'series_id': 's1', 'access': 'free', 'title': 'E', 'publish_at': '2024-01-01T00:00:00Z'},
   ],
 });
 
@@ -220,7 +223,10 @@ void main() {
       expect(n, 6, reason: 'first try + 5 retries (1, 2, 3, 4, 5 s)');
       expect(seen.skip(1).every((w) => w['w1'] == TokenWait.adUnlock), isTrue);
       expect(t.waits.value, isEmpty, reason: 'cleared once answered');
-      expect(VideoTokenService.defaultAdWatchedRetryDelays.fold(Duration.zero, (a, b) => a + b), const Duration(seconds: 15));
+      expect(
+        VideoTokenService.defaultAdWatchedRetryDelays.fold(Duration.zero, (a, b) => a + b),
+        const Duration(seconds: 15),
+      );
 
       // A part that is only in the batch keeps the short wait (2 retries).
       var m = 0;
@@ -261,10 +267,12 @@ void main() {
       expect(bodies.skip(1).every((b) => b['refresh_premium'] == true), isTrue);
       expect(seen.skip(1), everyElement(TokenWait.premium));
       expect(t.waits.value, isEmpty);
-      expect(
-        VideoTokenService.defaultPremiumRetryDelays,
-        const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 4), Duration(seconds: 8)],
-      );
+      expect(VideoTokenService.defaultPremiumRetryDelays, const [
+        Duration(seconds: 1),
+        Duration(seconds: 2),
+        Duration(seconds: 4),
+        Duration(seconds: 8),
+      ]);
 
       // The server never catches up: four retries, then a denial with its reason.
       var n = 0;
@@ -515,7 +523,10 @@ void main() {
       final sp = await SharedPreferences.getInstance();
       final cache = _CountingCache(sp, blobDir);
       final same = _catalog('e1');
-      final catalog = Catalog(repository: _FakeRepo('cdn', <String>[], data: same), cache: cache);
+      final catalog = Catalog(
+        repository: _FakeRepo('cdn', <String>[], data: same),
+        cache: cache,
+      );
       await catalog.refresh();
       await catalog.refresh();
       await catalog.refresh();
@@ -531,10 +542,13 @@ void main() {
           {'id': 's1', 'title': 'S'},
         ],
         'episodes': [
-          {'id': 'p2', 'series_id': 's1', 'title': 'E', 'publish_at': '2026-01-01T20:00:00Z'},
+          {'id': 'p2', 'series_id': 's1', 'access': 'free', 'title': 'E', 'publish_at': '2026-01-01T20:00:00Z'},
         ],
       });
-      final catalog = Catalog(repository: _FakeRepo('cdn', <String>[], data: same), clock: () => now);
+      final catalog = Catalog(
+        repository: _FakeRepo('cdn', <String>[], data: same),
+        clock: () => now,
+      );
       await catalog.refresh();
       expect(catalog.episodeById('p2'), isNull);
       final v = catalog.version;
@@ -557,7 +571,7 @@ void main() {
           {'id': 'g', 'art': 'asset:assets/art/x.webp'},
         ],
         'episodes': [
-          {'id': 'e', 'poster_url': '/p/episode/e/cd.webp', 'video_url': 'v/e/1/master.m3u8'},
+          {'id': 'e', 'access': 'free', 'poster_url': '/p/episode/e/cd.webp', 'video_url': 'v/e/1/master.m3u8'},
         ],
       }, 'https://media.example/');
       final data = CatalogData.fromJson(out);
@@ -786,10 +800,6 @@ void main() {
       expect(play(EpisodeAccess.premium, days: 7), isTrue);
       expect(play(EpisodeAccess.premium, days: 8), isFalse);
       expect(play(EpisodeAccess.premium, days: -3), isFalse, reason: 'clock wound back');
-    });
-
-    test('AdMob SSV custom data is userId|episodeId', () {
-      expect(AdService.ssvCustomData('u-1', 'karna-02'), 'u-1|karna-02');
     });
   });
 

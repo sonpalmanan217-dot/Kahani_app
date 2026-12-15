@@ -12,7 +12,6 @@ import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
-import '../../services/ad_service.dart';
 import '../../services/analytics.dart';
 import '../../services/auth_service.dart';
 import '../../services/user_sync.dart';
@@ -48,16 +47,12 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
   List<Episode> _episodes = const [];
   int _index = 0;
 
-  /// Another route (sheet, ad break, share) covers the player.
+  /// A sheet or another route covers the player.
   bool _covered = false;
 
   /// App in the background.
   bool _backgrounded = false;
 
-  /// Moving pages from code (play next / episodes sheet): skip the
-  /// lock + ad checks that a finger swipe triggers.
-  bool _programmatic = false;
-  bool _gating = false;
   bool _navBusy = false;
   final Set<String> _touched = {};
   String? _pinned;
@@ -163,42 +158,11 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     final page = pager.page;
     if (page == null || (page - page.round()).abs() > 0.01) return false;
     final i = page.round();
-    if (i != _index) unawaited(_onPageSettled(i));
+    if (i != _index) {
+      setState(() => _index = i);
+      _afterPageSettled(i);
+    }
     return false;
-  }
-
-  Future<void> _onPageSettled(int i) async {
-    final from = _index;
-    setState(() => _index = i);
-    _afterPageSettled(i);
-    if (_programmatic) return;
-    final ep = _at(i);
-    if (ep == null) return;
-    final access = context.read<AccessController>();
-    if (access.gate(ep) != Gate.open) {
-      final ok = await _unlock(ep);
-      if (!ok && mounted && _index == i && _pager!.hasClients) {
-        await _animateTo(from);
-      }
-      return;
-    }
-    if (i > from) await _maybeAdBreak(ep);
-  }
-
-  Future<bool> _unlock(Episode ep) async {
-    if (_gating) return false;
-    _gating = true;
-    try {
-      return await AppNav.showUnlockSheet(context, ep.id);
-    } finally {
-      _gating = false;
-    }
-  }
-
-  Future<void> _maybeAdBreak(Episode next) async {
-    if (!context.read<AdService>().breakDue) return;
-    setState(() => _covered = true); // don't let the next video start under the ad
-    await AppNav.openAdBreak(context, next.id);
   }
 
   /// [jump]: NextUp's "turn the page" already filled the screen with the
@@ -206,15 +170,10 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
   Future<void> _animateTo(int i, {bool jump = false}) async {
     final pager = _pager;
     if (pager == null || !pager.hasClients) return;
-    _programmatic = true;
-    try {
-      if (jump || context.reduceMotion || (i - _index).abs() > 1) {
-        pager.jumpToPage(i);
-      } else {
-        await pager.animateToPage(i, duration: KMotion.slow, curve: KMotion.easeOut);
-      }
-    } finally {
-      _programmatic = false;
+    if (jump || context.reduceMotion || (i - _index).abs() > 1) {
+      pager.jumpToPage(i);
+    } else {
+      await pager.animateToPage(i, duration: KMotion.slow, curve: KMotion.easeOut);
     }
   }
 
@@ -225,16 +184,7 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     if (ep == null || i == _index || _navBusy) return;
     _navBusy = true;
     try {
-      final access = context.read<AccessController>();
-      var unlocked = false;
-      if (access.gate(ep) != Gate.open) {
-        final ok = await _unlock(ep);
-        if (!ok || !mounted) return;
-        unlocked = true;
-      }
-      // Never two full-screen ads back to back (same as the swipe path).
-      if (i == _index + 1 && !unlocked) await _maybeAdBreak(ep);
-      if (!mounted) return;
+      if (!context.read<AccessController>().canPlay(ep)) return;
       await _animateTo(i, jump: jump);
     } finally {
       _navBusy = false;
@@ -303,9 +253,6 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
               next: next,
               total: total,
               locked: access.gate(ep) != Gate.open,
-              premiumLock: access.gate(ep) == Gate.premiumOnly,
-              nextGate: next == null ? null : access.gate(next),
-              nextBatch: next == null || access.gate(next) != Gate.adOrPremium ? 0 : access.adBatch(next).length,
               current: i == _index,
               active: i == _index && !_covered && !_backgrounded,
               heroTag: ep.id == widget.episodeId ? HeroTags.episode(ep.id) : null,
@@ -314,9 +261,6 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
               onPlayNext: () => _goTo(i + 1, jump: true),
               onSwipeNext: () => _goTo(i + 1),
               onEpisodes: _showEpisodes,
-              onUnlock: () async {
-                await _unlock(ep);
-              },
               onReadyForPreload: () => _preloadNext(i),
             );
           },
@@ -352,9 +296,6 @@ class _EpisodePage extends StatefulWidget {
     required this.next,
     required this.total,
     required this.locked,
-    required this.premiumLock,
-    required this.nextGate,
-    required this.nextBatch,
     required this.current,
     required this.active,
     required this.heroTag,
@@ -363,7 +304,6 @@ class _EpisodePage extends StatefulWidget {
     required this.onPlayNext,
     required this.onSwipeNext,
     required this.onEpisodes,
-    required this.onUnlock,
     required this.onReadyForPreload,
   });
 
@@ -372,14 +312,6 @@ class _EpisodePage extends StatefulWidget {
   final Episode? next;
   final int total;
   final bool locked;
-
-  /// Locked for Premium only (gold lock).
-  final bool premiumLock;
-
-  /// The next part's gate (null = last part) and, when one ad unlocks it,
-  /// how many parts that ad opens (85 % teaser copy).
-  final Gate? nextGate;
-  final int nextBatch;
 
   /// On screen, route on top, app in the foreground.
   final bool active;
@@ -396,7 +328,6 @@ class _EpisodePage extends StatefulWidget {
   /// The 85 % teaser: same as a swipe up.
   final VoidCallback onSwipeNext;
   final VoidCallback onEpisodes;
-  final VoidCallback onUnlock;
 
   /// The current video plays well enough to start loading the next one.
   final VoidCallback onReadyForPreload;
@@ -414,9 +345,6 @@ class _EpisodePageState extends State<_EpisodePage> {
 
   /// The server refused this episode for this viewer (HTTP 401/403).
   bool _denied = false;
-
-  /// The refusal is one Premium opens (403 needs_ad / needs_premium).
-  bool _deniedPremiumWouldOpen = false;
 
   /// View counted (bump_view after 5 s watched).
   bool _viewReported = false;
@@ -498,7 +426,7 @@ class _EpisodePageState extends State<_EpisodePage> {
     if (widget.current && !old.current) {
       _preloadAsked = false;
       _onBecameCurrent();
-      // A locked part settled: the lock shakes as the Unlock sheet rises.
+      // Show the unavailable state if access changed while swiping.
       if (widget.locked) {
         _shake++;
         KHaptics.medium();
@@ -593,14 +521,14 @@ class _EpisodePageState extends State<_EpisodePage> {
     } catch (e) {
       if (!mounted) return;
       _loading = false;
-      _failed(denied: e is VideoAccessDenied, premiumWouldOpen: e is VideoAccessDenied && e.premiumWouldOpen);
+      _failed(denied: e is VideoAccessDenied);
     }
   }
 
   /// A load or playback failure: network errors retry on their own (1 s,
   /// then 3 s, resuming where the viewer was); after that, or when the
   /// server refused the episode, the error + Retry shows.
-  void _failed({bool denied = false, bool premiumWouldOpen = false}) {
+  void _failed({bool denied = false}) {
     PlaybackWakelock.set(this, false);
     if (!denied && _retries < 2 && widget.active && !widget.locked) {
       final wait = Duration(seconds: _retries == 0 ? 1 : 3);
@@ -616,7 +544,6 @@ class _EpisodePageState extends State<_EpisodePage> {
     setState(() {
       _error = true;
       _denied = denied;
-      _deniedPremiumWouldOpen = denied && premiumWouldOpen;
     });
   }
 
@@ -672,10 +599,6 @@ class _EpisodePageState extends State<_EpisodePage> {
       _viewReported = true;
       Analytics.I.episodeStart(ep);
       Provider.of<UserSyncService?>(context, listen: false)?.reportView(ep.id);
-    }
-    // NextUp's sponsored card loads in the last 30 s, so it never pops in.
-    if (widget.current && c.value.duration - _lastPos <= const Duration(seconds: 30)) {
-      context.read<AdService>().preloadNextUpAd();
     }
   }
 
@@ -746,7 +669,6 @@ class _EpisodePageState extends State<_EpisodePage> {
     _streakDay = !_todayWasLit && st.week[st.todayIndex] && st.current > 0 ? st.current : null;
     _todayWasLit = true;
     Analytics.I.episodeComplete(ep);
-    context.read<AdService>().onEpisodeCompleted();
     setState(() {
       _ended = true;
       _fast = false;
@@ -768,7 +690,7 @@ class _EpisodePageState extends State<_EpisodePage> {
   // ---------------------------------------------------------------- gestures
 
   void _onTap() {
-    if (widget.locked) return widget.onUnlock();
+    if (widget.locked) return;
     if (_error) return;
     // While the episode is still loading a tap must never pause it: on a slow
     // phone the viewer would otherwise stop the video before it starts.
@@ -836,6 +758,8 @@ class _EpisodePageState extends State<_EpisodePage> {
     final ready = c != null && c.value.isInitialized;
     final series = widget.series;
     final next = widget.next;
+    // Last visible part of a series that plans more: NextUp says so.
+    final moreComing = context.select<Catalog, bool>((cat) => cat.morePartsComing(ep));
     // Loading or buffering: an ember sweep along the progress bar (no
     // spinner over the story).
     final waiting =
@@ -871,14 +795,12 @@ class _EpisodePageState extends State<_EpisodePage> {
     final summary = ep.summaryFor(lang);
     final layers = <Widget>[
       if (whole) Positioned.fill(child: VideoBackdrop(source: ep.poster)),
-      // Poster under the video, both under the veil of a locked part (the
-      // veil wipes away when it unlocks).
+      // Keep the poster visible while video initializes.
       Positioned.fill(
         child: VeilReveal(
           locked: widget.locked,
           lockSize: 56,
           shakeTick: _shake,
-          premium: widget.premiumLock,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -937,40 +859,13 @@ class _EpisodePageState extends State<_EpisodePage> {
           onLongPressCancel: _onLongPressEnd,
         ),
       ),
-      // Waiting on the server after a 403 (just bought Premium, or AdMob's
-      // reward callback is late): say so instead of looking stuck or locked.
-      if (_loading && !_error && _pool.tokens != null)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: Align(
-              alignment: const Alignment(0, -0.12),
-              child: ValueListenableBuilder<Map<String, TokenWait>>(
-                valueListenable: _pool.tokens!.waits,
-                builder: (context, waits, _) => switch (waits[ep.id]) {
-                  null => const SizedBox.shrink(),
-                  final w => _WaitNote(
-                    key: const ValueKey('token-wait'),
-                    text: w == TokenWait.premium ? s.activatingPremium : s.confirmingUnlock,
-                  ),
-                },
-              ),
-            ),
-          ),
-        ),
       // Centre: play/pause glyph, or the error card.
       if (_error)
         Positioned.fill(
           child: Align(
             alignment: const Alignment(0, -0.12),
             child: _ErrorCard(
-              // Store says Premium but the server still refused a lock that
-              // Premium opens: it is catching up (RevenueCat webhook), not a
-              // real lock. A 401 or another reason is a plain "locked".
-              text: _denied
-                  ? (_deniedPremiumWouldOpen && context.read<AccessController>().isPremium
-                        ? s.premiumStillActivating
-                        : s.videoLocked)
-                  : s.videoError,
+              text: _denied ? s.episodeNotFound : s.videoError,
               denied: _denied,
               retryLabel: s.retry,
               onRetry: _manualRetry,
@@ -982,22 +877,6 @@ class _EpisodePageState extends State<_EpisodePage> {
           child: IgnorePointer(
             child: Center(
               child: _PlayPauseFlash(paused: paused, flash: _flash, label: paused ? s.play : s.pause),
-            ),
-          ),
-        ),
-      // Locked: the veil's lock sits in the centre; Unlock just below it.
-      if (widget.locked && !_error)
-        Positioned.fill(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 140),
-              child: KButton(
-                label: s.unlockShort,
-                onTap: widget.onUnlock,
-                expand: false,
-                variant: KButtonVariant.light,
-                icon: Icons.lock_open_rounded,
-              ),
             ),
           ),
         ),
@@ -1064,13 +943,7 @@ class _EpisodePageState extends State<_EpisodePage> {
           bottom: bottom + 30,
           child: _NextTeaser(
             next: next,
-            kicker: switch (widget.nextGate) {
-              Gate.adOrPremium => s.oneAdUnlocks(math.max(1, widget.nextBatch)).toUpperCase(),
-              Gate.premiumOnly => s.premiumOnlyLabel.toUpperCase(),
-              _ => s.nextPartReady(partNumberOf(next)),
-            },
-            locked: widget.nextGate == Gate.adOrPremium || widget.nextGate == Gate.premiumOnly,
-            premium: widget.nextGate == Gate.premiumOnly,
+            kicker: s.nextPartReady(partNumberOf(next)),
             swipe: s.swipeUpShort,
             onTap: widget.onSwipeNext,
           ),
@@ -1087,7 +960,11 @@ class _EpisodePageState extends State<_EpisodePage> {
           loading: waiting,
           previewFraction: QaScreens.posterOnly && widget.current && next != null ? 0.85 : null,
           positionText: (pos, dur) => s.positionOf(formatDuration(pos), formatDuration(dur)),
-          hint: next == null || _teaser ? '' : s.swipeUpFor(next.episodeNumber),
+          hint: next == null || _teaser
+              ? ''
+              : KContentWidth.tight(context, below: 230)
+              ? s.swipeUpShort
+              : s.swipeUpFor(next.episodeNumber),
         ),
       ),
       if (_ended && widget.current)
@@ -1103,6 +980,7 @@ class _EpisodePageState extends State<_EpisodePage> {
                 onClose: widget.onClose,
                 onShare: () => AppNav.showShareSheet(context, ep.id),
                 streakDay: _streakDay,
+                morePartsComing: next == null && moreComing,
               ),
             ),
           ),
@@ -1380,27 +1258,6 @@ class _Rail extends StatelessWidget {
   }
 }
 
-/// "Activating Premium…" / "Confirming your unlock…" while video-token retries.
-class _WaitNote extends StatelessWidget {
-  const _WaitNote({super.key, required this.text});
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
-    child: Container(
-      margin: const EdgeInsets.symmetric(horizontal: KSpace.s8),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(color: const Color(0xB3000000), borderRadius: BorderRadius.circular(KRadius.full)),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: KText.forText(KText.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w600), text),
-      ),
-    ),
-  );
-}
-
 /// Inline error over the poster: a warm-dark card with the reason and Retry.
 class _ErrorCard extends StatelessWidget {
   const _ErrorCard({required this.text, required this.denied, required this.retryLabel, required this.onRetry});
@@ -1506,23 +1363,14 @@ class _PlayPauseFlashState extends State<_PlayPauseFlash> {
 }
 
 /// 85 % teaser: a pill sliding in from the right with the next part's
-/// thumb, "PART 3 · READY" (or how it unlocks) and "Swipe up ↑". Tap = the
+/// thumb, "PART 3 · READY" and "Swipe up ↑". Tap = the
 /// same as a swipe up. One-shot slide, nothing loops over the video.
 class _NextTeaser extends StatefulWidget {
-  const _NextTeaser({
-    required this.next,
-    required this.kicker,
-    required this.swipe,
-    required this.locked,
-    required this.premium,
-    required this.onTap,
-  });
+  const _NextTeaser({required this.next, required this.kicker, required this.swipe, required this.onTap});
 
   final Episode next;
   final String kicker;
   final String swipe;
-  final bool locked;
-  final bool premium;
   final VoidCallback onTap;
 
   @override
@@ -1573,12 +1421,7 @@ class _NextTeaserState extends State<_NextTeaser> with SingleTickerProviderState
                   child: SizedBox(
                     width: 28,
                     height: 46,
-                    child: VeilReveal(
-                      locked: widget.locked,
-                      premium: widget.premium,
-                      lockSize: 12,
-                      child: KImage(widget.next.poster, cacheWidth: KImage.cacheWidthFor(context, 28)),
-                    ),
+                    child: KImage(widget.next.poster, cacheWidth: KImage.cacheWidthFor(context, 28)),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1897,12 +1740,21 @@ class _ScrubBarState extends State<_ScrubBar> with SingleTickerProviderStateMixi
               builder: (context, sec, _) => AnimatedOpacity(
                 opacity: sec < 5 && !dragging ? 1 : 0,
                 duration: KMotion.base,
-                child: Text(
-                  widget.hint,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: hintStyle,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        widget.hint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: hintStyle,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.arrow_upward_rounded, size: 18, color: hintStyle.color, shadows: railLabelShadows),
+                  ],
                 ),
               ),
             ),
@@ -2010,7 +1862,13 @@ class _EpisodesSheet extends StatefulWidget {
 }
 
 class _EpisodesSheetState extends State<_EpisodesSheet> {
-  static const _rowExtent = 104.0;
+  // Account for two title lines, the metadata and vertical padding. A
+  // fixed 104 dp forced every episode title onto one line at large type.
+  double get _rowExtent {
+    final scaler = MediaQuery.textScalerOf(context);
+    return math.max(104, 20 + scaler.scale(15) * 3 + scaler.scale(13) * 1.5);
+  }
+
   late final ScrollController _scroll = ScrollController(
     initialScrollOffset: math.max(0, widget.episodes.indexWhere((e) => e.id == widget.currentId) - 1) * _rowExtent,
   );

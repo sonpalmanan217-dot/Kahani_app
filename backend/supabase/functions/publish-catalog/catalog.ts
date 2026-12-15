@@ -108,21 +108,41 @@ export async function contentHash(c: Catalog): Promise<string> {
   return (await sha256Hex(JSON.stringify(body))).slice(0, 32);
 }
 
-export async function buildCatalog(input: CatalogInput, now: Date): Promise<Catalog> {
+export interface CatalogOptions {
+  /**
+   * Free launch (default): list only free episodes of non-exclusive series, and only Shorts
+   * of those series that link no episode or a listed one, exactly what the free app shows.
+   * Share pages read this file too, so they never advertise a part the app cannot open.
+   * false keeps restricted rows (the pre-launch behavior) for contract tests that still cover them.
+   */
+  freeOnly?: boolean;
+}
+
+export async function buildCatalog(
+  input: CatalogInput,
+  now: Date,
+  { freeOnly = true }: CatalogOptions = {},
+): Promise<Catalog> {
   // Only what is out now: scheduled episodes appear on the first rebuild after publish_at.
   const nowMs = now.getTime();
   const live = (r: Row) => r.status === "published" && Date.parse(String(r.publish_at)) <= nowMs;
 
-  const series = input.series.filter((s) => s.hidden !== true);
+  const series = input.series.filter((s) => s.hidden !== true && !(freeOnly && s.exclusive === true));
   const seriesIds = new Set(series.map((s) => s.id));
   const episodes = input.episodes
-    .filter((e) => live(e) && seriesIds.has(e.series_id) && mediaKind(e) !== "none")
+    .filter((e) =>
+      live(e) && seriesIds.has(e.series_id) && mediaKind(e) !== "none" && (!freeOnly || e.access === "free")
+    )
     .sort((a, b) =>
       String(a.series_id).localeCompare(String(b.series_id)) || Number(a.episode_number) - Number(b.episode_number)
     )
     .map((e) => ({ ...pick(e, EPISODE_FIELDS), media: mediaKind(e) }));
+  const listed = new Map<unknown, unknown>(episodes.map((e: Row) => [e.id, e.series_id]));
   const shorts = input.shorts
-    .filter((s) => live(s) && seriesIds.has(s.series_id) && mediaKind(s) !== "none")
+    .filter((s) =>
+      live(s) && seriesIds.has(s.series_id) && mediaKind(s) !== "none" &&
+      (!freeOnly || !s.episode_id || listed.get(s.episode_id) === s.series_id)
+    )
     .sort((a, b) => Date.parse(String(b.publish_at)) - Date.parse(String(a.publish_at)))
     .map((s) => ({ ...pick(s, SHORT_FIELDS), media: mediaKind(s) }));
   const body = {

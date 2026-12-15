@@ -115,7 +115,7 @@ def everything():
     block(w, "create_episode", 400, **ep, status="published")
     block(w, "create_episode", 400, **ep, media_path="v/abc/pub/master.m3u8")
     r = w.call("create_episode", **ep)
-    assert r["status"] == "pending_review" and r["access"] == "ad"
+    assert r["status"] == "pending_review" and r["access"] == "free"
     block(w, "create_episode", 409, **ep)
     assert w.call("check_app_code", app_code=code)["episode_id"] == e
     assert w.call("list_episodes", series_id=s, status="pending_review", app_code=code)["items"][0]["id"] == e

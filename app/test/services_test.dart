@@ -8,7 +8,6 @@ import 'package:kahani/app/deep_links.dart';
 import 'package:kahani/config.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/models/models.dart';
-import 'package:kahani/services/ad_service.dart';
 import 'package:kahani/services/download_service.dart';
 import 'package:kahani/services/share_service.dart';
 import 'package:kahani/state/access.dart';
@@ -326,43 +325,6 @@ void main() {
       expect(again.isDownloaded('keep'), isTrue);
       expect(await again.localFile('gone'), isNull);
       expect(again.isDownloaded('gone'), isFalse);
-    });
-  });
-
-  group('AdService', () {
-    test('no ads before the SDK is ready, and never for Premium', () {
-      var premium = false;
-      final ads = AdService(isPremium: () => premium);
-      for (var i = 0; i < 6; i++) {
-        ads.onEpisodeCompleted();
-      }
-      expect(ads.policy.completedSinceLast, 6);
-      expect(ads.enabled, isFalse);
-      expect(ads.breakDue, isFalse, reason: 'not initialised (tests, simulator, no consent)');
-      premium = true;
-      expect(ads.policy.isDue(now: DateTime.now(), isPremium: premium), isFalse);
-      ads.dispose();
-    });
-
-    test('a break only follows completed episodes (never mid-story)', () {
-      final p = AdBreakPolicy(every: AppConfig.interstitialEvery, minGap: Duration.zero);
-      // Progress inside an episode never touches the policy; only completions do.
-      expect(p.isDue(now: now, isPremium: false), isFalse);
-      for (var i = 0; i < AppConfig.interstitialEvery - 1; i++) {
-        p.onEpisodeCompleted();
-        expect(p.isDue(now: now, isPremium: false), isFalse);
-      }
-      p.onEpisodeCompleted();
-      expect(p.isDue(now: now, isPremium: false), isTrue);
-      p.onShown(now);
-      expect(p.completedSinceLast, 0);
-      expect(p.isDue(now: now, isPremium: false), isFalse);
-    });
-
-    test('config defaults match the product rules', () {
-      expect(AppConfig.interstitialEvery, 3);
-      expect(AppConfig.shortsNativeAdEvery, 6);
-      expect(AppConfig.interstitialGapMinutes, greaterThan(0));
     });
   });
 

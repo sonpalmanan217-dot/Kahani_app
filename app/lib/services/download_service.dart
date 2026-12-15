@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/models.dart';
+import '../state/catalog.dart';
 import '../state/rules.dart';
 import 'offline_hls.dart';
 import 'platform_extras.dart';
@@ -48,6 +49,7 @@ class DownloadService extends ChangeNotifier {
   DownloadService(
     this._prefs, {
     required this.isPremium,
+    this.freeOnly = false,
     http.Client? client,
     Future<Directory> Function()? baseDir,
     this.tokens,
@@ -64,12 +66,27 @@ class DownloadService extends ChangeNotifier {
     _index = _readIndex();
     _vault = vault ?? OfflineKeyVault(_baseDir);
     _server = server ?? OfflineHlsServer(root: _downloadsDir, vault: _vault);
+    if (freeOnly) {
+      // Saved by an earlier build as ad / Premium: never playable here, so
+      // free the space instead of keeping hidden files.
+      final restricted = [
+        for (final e in _index.entries)
+          if (!_readable(e.value)) e.key,
+      ];
+      if (restricted.isNotEmpty) unawaited(_removeAll(restricted));
+    }
   }
 
   static const _key = 'downloads_v3';
 
   final SharedPreferences _prefs;
   final bool Function() isPremium;
+
+  /// The free release must ignore old grants and restricted offline files.
+  final bool freeOnly;
+  bool _allowed(Episode e) => !freeOnly || (_accessOf(e) == EpisodeAccess.free && !isScheduled(e, _clock().toUtc()));
+  bool _readable(_Entry e) => !freeOnly || e.access == EpisodeAccess.free;
+
   final http.Client _client;
   final Future<Directory> Function() _baseDir;
 
@@ -100,10 +117,25 @@ class DownloadService extends ChangeNotifier {
     final raw = _prefs.getString(_key);
     if (raw == null) return {};
     try {
-      return (jsonDecode(raw) as Map).map(
-        (k, v) => MapEntry(k.toString(), _Entry.fromJson(Map<String, dynamic>.from(v as Map))),
-      );
-    } catch (_) {
+      final data = jsonDecode(raw);
+      if (data is! Map<String, dynamic>) return {};
+      final index = <String, _Entry>{};
+      for (final item in data.entries) {
+        final entry = item.value;
+        if (entry is! Map<String, dynamic>) continue;
+        try {
+          final parsed = _Entry.fromJson(entry);
+          // Never use a saved filename to read or remove a different episode.
+          final stem = _safe(item.key);
+          if (stem.isEmpty || parsed.file != (parsed.isHls ? stem : '$stem.mp4')) continue;
+          index[item.key] = parsed;
+        } on FormatException {
+          // Unrecognized access cannot be used to play a saved file.
+          continue;
+        }
+      }
+      return index;
+    } on FormatException {
       return {};
     }
   }
@@ -124,9 +156,9 @@ class DownloadService extends ChangeNotifier {
   /// The saved mp4 file (null if not downloaded or saved as HLS).
   Future<File?> localFile(String episodeId) async {
     final e = _index[episodeId];
-    if (e == null || e.isHls) return null;
+    if (e == null || !_readable(e) || e.isHls) return null;
     final f = File('${(await _downloadsDir()).path}/${e.file}');
-    if (await f.exists()) return f;
+    if (await f.exists()) return identical(_index[episodeId], e) ? f : null;
     await _drop(episodeId);
     return null;
   }
@@ -137,7 +169,7 @@ class DownloadService extends ChangeNotifier {
   Future<LocalMedia?> localMedia(String episodeId) async {
     if (kIsWeb) return null;
     final e = _index[episodeId];
-    if (e == null) return null;
+    if (e == null || !_readable(e)) return null;
     if (!e.isHls) {
       final f = await localFile(episodeId);
       return f == null ? null : LocalMedia.file(f, watermark: e.watermark);
@@ -148,7 +180,8 @@ class DownloadService extends ChangeNotifier {
       return null;
     }
     final now = _clock().toUtc();
-    final premium = isPremium();
+    final premium = !freeOnly && isPremium();
+    if (!identical(_index[episodeId], e)) return null;
     final ok = offlinePlayable(
       access: e.access,
       isPremium: premium,
@@ -162,7 +195,10 @@ class DownloadService extends ChangeNotifier {
       _index[episodeId] = e.copyWith(verifiedAt: now);
       unawaited(_writeIndex());
     }
-    return LocalMedia.hls(await _server.urlFor(e.file), watermark: e.watermark);
+    final current = _index[episodeId];
+    final url = await _server.urlFor(e.file);
+    if (current == null || !identical(current, _index[episodeId])) return null;
+    return LocalMedia.hls(url, watermark: e.watermark);
   }
 
   Future<void> _drop(String episodeId) async {
@@ -171,29 +207,66 @@ class DownloadService extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool isDownloaded(String episodeId) => _index.containsKey(episodeId);
+  bool isDownloaded(String episodeId) {
+    final entry = _index[episodeId];
+    return entry != null && _readable(entry);
+  }
+
   bool isDownloading(String episodeId) => _running.containsKey(episodeId);
 
   /// 0..1 while downloading, null otherwise.
   double? progressOf(String episodeId) => _progress[episodeId];
 
-  List<String> get downloadedIds => _index.keys.toList();
+  List<String> get downloadedIds => _index.keys.where(isDownloaded).toList();
 
   /// Total size on disk, for "86 MB".
   int get totalBytes => _index.values.fold(0, (a, e) => a + e.bytes);
   int bytesOf(String episodeId) => _index[episodeId]?.bytes ?? 0;
 
   /// Downloaded + in progress.
-  int get usedSlots => _index.length + _running.keys.where((id) => !_index.containsKey(id)).length;
+  int get usedSlots => downloadedIds.length + _running.keys.where((id) => !isDownloaded(id)).length;
   int get freeSlotsLeft => (AppConfig.freeDownloadLimit - usedSlots).clamp(0, AppConfig.freeDownloadLimit);
-  bool get canDownloadMore => isPremium() || freeSlotsLeft > 0;
+  bool get canDownloadMore => (!freeOnly && isPremium()) || freeSlotsLeft > 0;
 
   /// With the backend every episode can be saved (the server decides access);
   /// the demo can only save plain mp4 files.
   /// Never on web (design QA build): there is no app-private storage.
-  bool canDownload(Episode e) => !kIsWeb && (_secure || (!e.isHls && e.videoUrl.startsWith('http')));
+  bool canDownload(Episode e) => !kIsWeb && _allowed(e) && (_secure || (!e.isHls && e.videoUrl.startsWith('http')));
+
+  Future<void>? _clearing;
+
+  /// Close the old playback URLs and remove the index immediately. A write
+  /// already in progress must drain before deleting its temporary files.
+  Future<void> clearViewer() => _clearing ??= _eraseViewer().whenComplete(() => _clearing = null);
+
+  Future<void> _eraseViewer() async {
+    _index.clear();
+    _progress.clear();
+    unawaited(_prefs.remove(_key));
+    final pending = _running.values.toList();
+    notifyListeners();
+    if (kIsWeb) return;
+    try {
+      await _server.close();
+      await Future.wait(
+        pending.map((job) async {
+          try {
+            await job;
+          } catch (_) {}
+        }),
+      );
+      final dir = Directory('${(await _baseDir()).path}/downloads');
+      if (await dir.exists()) await dir.delete(recursive: true);
+      _dir = null;
+      await _vault.erase();
+    } catch (e) {
+      debugPrint('Offline cleanup failed: ${e.runtimeType}');
+    }
+  }
 
   Future<DownloadResult> download(Episode e) {
+    if (_clearing != null) return Future.value(DownloadResult.failed);
+    if (!_allowed(e)) return Future.value(DownloadResult.locked);
     if (isDownloaded(e.id)) return Future.value(DownloadResult.done);
     final running = _running[e.id];
     if (running != null) return running;
@@ -211,6 +284,7 @@ class DownloadService extends ChangeNotifier {
   }
 
   void _report(String id, double p) {
+    if (_clearing != null) return;
     _progress[id] = p.clamp(0.0, 1.0);
     notifyListeners();
   }
@@ -229,6 +303,7 @@ class DownloadService extends ChangeNotifier {
       final sink = tmp.openWrite();
       try {
         await for (final chunk in res.stream) {
+          if (_clearing != null) return DownloadResult.failed;
           sink.add(chunk);
           received += chunk.length;
           if (total > 0 && DateTime.now().difference(lastNotify).inMilliseconds > 150) {
@@ -240,6 +315,7 @@ class DownloadService extends ChangeNotifier {
         await sink.close();
       }
       await tmp.rename(file.path);
+      if (_clearing != null) return DownloadResult.failed;
       _index[e.id] = _Entry(name, received, access: _accessOf(e), verifiedAt: _clock().toUtc(), watermark: watermark);
       await _writeIndex();
       return DownloadResult.done;
@@ -258,6 +334,7 @@ class DownloadService extends ChangeNotifier {
       debugPrint('Offline token refused for ${e.id}: ${err.runtimeType}');
       return err is VideoAccessDenied && err.status == 403 ? DownloadResult.locked : DownloadResult.failed;
     }
+    if (_clearing != null) return DownloadResult.failed;
     if (!source.isHls) return _downloadMp4(e, source.uri, watermark: source.watermark);
 
     final root = await _downloadsDir();
@@ -286,6 +363,7 @@ class DownloadService extends ChangeNotifier {
       final initUri = pl.initUri;
       if (initUri != null) bytes += await _save(_withToken(initUri, source.uri), File('${tmp.path}/init.mp4'));
       for (var i = 0; i < pl.segments.length; i++) {
+        if (_clearing != null) return DownloadResult.failed;
         final (remote, name) = pl.segments[i];
         bytes += await _save(_withToken(remote, source.uri), File('${tmp.path}/$name'));
         _report(e.id, (i + 1) / pl.segments.length);
@@ -295,6 +373,7 @@ class DownloadService extends ChangeNotifier {
       final dest = Directory('${root.path}/$dirName');
       if (await dest.exists()) await dest.delete(recursive: true);
       await tmp.rename(dest.path);
+      if (_clearing != null) return DownloadResult.failed;
       _index[e.id] = _Entry(
         dirName,
         bytes,
@@ -347,17 +426,63 @@ class DownloadService extends ChangeNotifier {
   Future<void> remove(String episodeId) async {
     final e = _index.remove(episodeId);
     if (e != null) {
-      final path = '${(await _downloadsDir()).path}/${e.file}';
-      if (e.isHls) {
-        final d = Directory(path);
-        if (await d.exists()) await d.delete(recursive: true);
-      } else {
-        final f = File(path);
-        if (await f.exists()) await f.delete();
-      }
+      await _deleteFiles(e);
       await _writeIndex();
     }
     notifyListeners();
+  }
+
+  Future<void> _deleteFiles(_Entry e) async {
+    final path = '${(await _downloadsDir()).path}/${e.file}';
+    if (e.isHls) {
+      final d = Directory(path);
+      if (await d.exists()) await d.delete(recursive: true);
+    } else {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    }
+  }
+
+  /// Removes downloads the catalog no longer offers (unpublished, no longer
+  /// Free, or the series became exclusive): the Downloads tab cannot show
+  /// them, so they must not hold download slots or space. Only after a
+  /// successful network refresh that returned episodes; an offline start
+  /// (cached copy), a failed refresh, an empty answer or the bundled sample
+  /// feed keeps every download, and so does a part that is only scheduled by
+  /// this device's clock (a clock set back must not delete it).
+  /// Returns how many were removed.
+  Future<int> pruneMissing(Catalog catalog) {
+    if (catalog.offline || catalog.lastFetch == null || catalog.episodes.isEmpty || catalog.fromDemo) {
+      return Future.value(0);
+    }
+    return _removeAll([
+      for (final id in _index.keys)
+        if (catalog.episodeById(id) == null && !catalog.isUpcoming(id)) id,
+    ]);
+  }
+
+  /// Drops [ids] from the index (saved at once), then deletes their files.
+  Future<int> _removeAll(List<String> ids) async {
+    if (_clearing != null) return 0;
+    final gone = <String, _Entry>{};
+    for (final id in ids) {
+      final e = _index.remove(id);
+      if (e != null) gone[id] = e;
+    }
+    if (gone.isEmpty) return 0;
+    await _writeIndex();
+    notifyListeners();
+    if (kIsWeb) return gone.length;
+    for (final MapEntry(key: id, value: e) in gone.entries) {
+      // Downloaded again meanwhile: the files belong to the new download.
+      if (_index.containsKey(id) || _running.containsKey(id)) continue;
+      try {
+        await _deleteFiles(e);
+      } catch (err) {
+        debugPrint('Offline cleanup failed: ${err.runtimeType}');
+      }
+    }
+    return gone.length;
   }
 
   @override
@@ -396,17 +521,25 @@ class _Entry {
   _Entry copyWith({DateTime? verifiedAt}) =>
       _Entry(file, bytes, kind: kind, access: access, verifiedAt: verifiedAt ?? this.verifiedAt, watermark: watermark);
 
-  factory _Entry.fromJson(Map<String, dynamic> j) => _Entry(
-    '${j['file']}',
-    (j['bytes'] as num?)?.toInt() ?? 0,
-    kind: j['kind'] == 'hls' ? _Kind.hls : _Kind.mp4,
-    access: EpisodeAccess.parse(j['access']),
-    // Older (mp4-only) entries have no date: they were free demo files.
-    verifiedAt: j['verified_at'] is num
-        ? DateTime.fromMillisecondsSinceEpoch((j['verified_at'] as num).toInt(), isUtc: true)
-        : null,
-    watermark: j['watermark'] == true,
-  );
+  factory _Entry.fromJson(Map<String, dynamic> j) {
+    final bytes = j['bytes'] ?? 0;
+    final verified = j['verified_at'] ?? 0;
+    if (bytes is! int || bytes < 0 || verified is! int || verified < 0 || verified > 8640000000000000) {
+      throw const FormatException('Invalid download metadata');
+    }
+    return _Entry(
+      '${j['file']}',
+      bytes,
+      kind: switch (j['kind']) {
+        'hls' => _Kind.hls,
+        'mp4' || null => _Kind.mp4,
+        _ => throw const FormatException('Unknown download format'),
+      },
+      access: EpisodeAccess.parse(j['access']),
+      verifiedAt: DateTime.fromMillisecondsSinceEpoch(verified, isUtc: true),
+      watermark: j['watermark'] == true,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'file': file,

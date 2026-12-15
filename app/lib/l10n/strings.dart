@@ -54,8 +54,10 @@ class S {
   String get somethingWrong => _t('Something went wrong. Please try again.', 'कुछ गड़बड़ हो गई। फिर से कोशिश करें।');
   String get offlineBanner =>
       _t("You're offline. Showing saved stories.", 'आप ऑफ़लाइन हैं। सेव की गई कहानियाँ दिख रही हैं।');
-  String get emptyCatalog =>
-      _t('No stories yet. Pull down to refresh.', 'अभी कोई कहानी नहीं। रीफ़्रेश करने के लिए नीचे खींचें।');
+  String get catalogUnavailable => _t('Stories couldn’t load', 'कहानियाँ लोड नहीं हुईं');
+  String get checkConnection => _t('Check your connection and try again.', 'इंटरनेट कनेक्शन जाँचें और फिर कोशिश करें।');
+  String get emptyCatalogTitle => _t('No stories yet', 'अभी कोई कहानी नहीं');
+  String get emptyCatalog => _t('Check back soon for new episodes.', 'नए एपिसोड के लिए थोड़ी देर बाद फिर देखें।');
   String get comingSoon => _t('Coming soon', 'जल्द आ रहा है');
 
   /// "STEP 1 OF 3"
@@ -80,11 +82,10 @@ class S {
   // ---------------------------------------------------------------- 03 interests
   String get interestsTitle => _t('What do you love watching?', 'आपको क्या देखना पसंद है?');
   // onboarding (ui pass): one pick is enough now (Hindi stays dormant).
-  String get interestsSub =>
-      _t("Pick what you like. We'll show these first.", 'जो पसंद हो चुनें। हम इन्हें पहले दिखाएँगे।');
+  String get interestsSub => _t("Pick at least one genre.", 'जो पसंद हो चुनें। हम इन्हें पहले दिखाएँगे।');
 
-  /// "Continue · 3 selected"
-  String continueSelected(int n) => _t('Continue · $n selected', 'आगे बढ़ें · $n चुने');
+  /// "Continue (3)"
+  String continueSelected(int n) => _t('Continue ($n)', 'आगे बढ़ें ($n)');
 
   /// "Pick 2 more"
   String pickMore(int n) => _t('Pick $n more', '$n और चुनें');
@@ -122,12 +123,13 @@ class S {
 
   /// Login subtitle when sign-in is Google / Apple only (no phone).
   String get socialLoginSub => _t(
-    'Sign in to keep your list and watch progress safe, on this phone and the next. Free, and you can skip it.',
+    'Sign in for free or skip this step.',
     'साइन इन करें ताकि आपकी लिस्ट और देखी गई कहानियाँ इस फ़ोन और अगले फ़ोन पर सुरक्षित रहें। मुफ़्त है, और आप इसे छोड़ भी सकते हैं।',
   );
-  String get loginBenefitList => _t('My List and progress on any phone', 'My List और प्रोग्रेस किसी भी फ़ोन पर');
+  String get loginBenefitList =>
+      _t('Keep your list and progress across phones', 'My List और प्रोग्रेस किसी भी फ़ोन पर');
   String get loginBenefitPremium => _t('Premium stays with your account', 'Premium आपके अकाउंट के साथ रहता है');
-  String get loginBenefitPrivate => _t('We never post anything for you', 'हम आपकी ओर से कभी कुछ पोस्ट नहीं करते');
+  String get loginBenefitPrivate => _t('We never post for you', 'हम आपकी ओर से कभी कुछ पोस्ट नहीं करते');
   String get signInUnavailable => _t(
     "This sign-in option isn't set up yet. Please try later.",
     'यह साइन-इन विकल्प अभी तैयार नहीं है। बाद में कोशिश करें।',
@@ -152,23 +154,23 @@ class S {
   /// Whole sentence (when links are not needed).
   String get termsNotice => '$termsPrefix$terms$and$privacyPolicy$termsSuffix';
 
-  /// First-run notice (Interests, FromInsta, Series on a first-open link):
-  /// [consentPrefix] + [terms] + [and] + [privacyPolicy] + [termsSuffix].
-  /// Kahani is for adults (18+).
-  String get consentPrefix => _t(
-    'By continuing, you confirm you are 18 or older and agree to our ',
-    'आगे बढ़कर आप पुष्टि करते हैं कि आपकी उम्र 18 साल या उससे ज़्यादा है और आप हमारी ',
+  /// The age minimum is part of the terms. No birth date is requested.
+  String get consentPrefix => _t('I’m 13 or older and agree to the ', 'मेरी उम्र कम से कम 13 साल है और मैं ');
+  String get consentSuffix => _t(
+    '. Teens, read both with a parent or guardian.',
+    ' से सहमत हूँ। किशोर इन्हें अपने माता-पिता या अभिभावक के साथ पढ़ें।',
   );
 
-  /// Second sentence of the first-run notice: what is collected once the
-  /// viewer continues (nothing leaves the phone before), and how to stop it.
+  /// Usage sharing is a separate, optional choice in Profile.
   String get consentUsageNote => _t(
-    ' We collect app usage stats and crash reports to improve Kahani; turn this off in Profile.',
-    ' कहानी को बेहतर बनाने के लिए हम ऐप इस्तेमाल के आँकड़े और क्रैश रिपोर्ट लेते हैं; इसे Profile में बंद कर सकते हैं।',
+    'Optional usage stats and crash reports are off by default. Manage them in Profile.',
+    ' इस्तेमाल के आँकड़े और क्रैश रिपोर्ट भेजना शुरू में बंद है। चाहें तो Profile में चालू करें।',
   );
+  String get agreeAndContinue => _t('I agree', 'मैं सहमत हूँ');
+  String get beforeWatching => _t('Before you watch', 'देखने से पहले');
 
   /// Whole first-run notice (semantics, tests).
-  String get consentNotice => '$consentPrefix$terms$and$privacyPolicy$termsSuffix$consentUsageNote';
+  String get consentNotice => '$consentPrefix$terms$and$privacyPolicy$consentSuffix\n\n${consentUsageNote.trimLeft()}';
   String get enterCode => _t('Enter the code', 'कोड डालें');
   String codeSentTo(String phone) => _t('Code sent to $phone', '$phone पर कोड भेजा गया');
   String get verify => _t('Verify', 'पुष्टि करें');
@@ -186,7 +188,7 @@ class S {
   /// Streak pill: "7 days"
   String streakDays(int n) => _t(n == 1 ? '1 day' : '$n days', '$n दिन');
   String get premium => _t('Premium', 'प्रीमियम');
-  String get searchHint => _t('Search stories or codes', 'कहानी या ऐप कोड खोजें');
+  String get searchHint => _t('Stories or codes', 'कहानी या कोड');
   String get forYou => _t('For you', 'आपके लिए');
   String get surpriseMe => _t('Surprise me', 'कुछ नया');
   String get storyWheel => _t('Story wheel', 'कहानियों का पहिया');
@@ -228,7 +230,7 @@ class S {
   String get trailerLabel => _t('Trailer', 'ट्रेलर');
   String get seriesNotFound => _t("This series isn't available yet.", 'यह सीरीज़ अभी उपलब्ध नहीं है।');
   String get nothingToDownload =>
-      _t('No unlocked episodes to download yet.', 'डाउनलोड के लिए कोई खुला एपिसोड नहीं है।');
+      _t('No episodes available to download yet.', 'अभी कोई एपिसोड डाउनलोड के लिए उपलब्ध नहीं है।');
 
   /// "Trailer · 0:45"
   String trailer(String duration) => _t('Trailer · $duration', 'ट्रेलर · $duration');
@@ -293,8 +295,8 @@ class S {
   String get saved => _t('Saved', 'सेव हुआ');
   String get like => _t('Like', 'पसंद');
 
-  /// "Swipe up for Episode 10 ↑"
-  String swipeUpFor(int n) => _t('Swipe up for Episode $n ↑', 'एपिसोड $n के लिए ऊपर स्वाइप करें ↑');
+  /// "Swipe up for Episode 10"
+  String swipeUpFor(int n) => _t('Swipe up for Episode $n', 'एपिसोड $n के लिए ऊपर स्वाइप करें');
   String get videoError => _t("Couldn't play this video.", 'वीडियो नहीं चल पाया।');
   String get videoLocked => _t('This episode is locked for your account.', 'यह एपिसोड आपके अकाउंट के लिए लॉक है।');
 
@@ -316,7 +318,9 @@ class S {
     'स्क्रीन रिकॉर्ड या मिरर होते समय वीडियो छिपा रहता है।',
   );
   String get allCaughtUp => _t("You're all caught up", 'आपने सब देख लिया');
-  String get newEpisodeTomorrow => _t('New episode tomorrow', 'नया एपिसोड कल');
+
+  /// Caught up on the visible parts of a series that plans more.
+  String get morePartsComing => _t('More parts of this story are coming.', 'इस कहानी के और भाग आने वाले हैं।');
   String get backToSeries => _t('Back to series', 'सीरीज़ पर वापस');
 
   /// "1:05 / 1:48"
@@ -339,6 +343,9 @@ class S {
   String get sponsored => _t('SPONSORED', 'प्रायोजित');
 
   // ---------------------------------------------------------------- 09 ad break
+  String get shortBreakCompact => _t('Short break', 'छोटा सा ब्रेक');
+  String get watchAdFree => _t('Watch ad-free', 'बिना विज्ञापन देखें');
+  String get watchStory => _t('Watch full story', 'पूरी कथा देखें');
   String get shortBreak => _t('Short break · story continues soon', 'छोटा सा ब्रेक · कहानी जल्द जारी रहेगी');
 
   /// "Skip in 5"
@@ -413,10 +420,12 @@ class S {
   String get pricesUnavailable => _t("Couldn't load prices from the store.", 'स्टोर से कीमतें लोड नहीं हो पाईं।');
   String get kahaniPremium => _t('KAHANI PREMIUM', 'कहानी प्रीमियम');
   String get premiumHeadline => _t('Every story. No ads.', 'हर कहानी। कोई विज्ञापन नहीं।');
+
   /// Released parts only: Premium never means early access.
-  String get perkAllParts => _t('Every released part unlocked, no ads first', 'हर रिलीज़ भाग अनलॉक, पहले कोई विज्ञापन नहीं');
-  String get perkNoAds => _t('No ads, ever', 'कभी कोई विज्ञापन नहीं');
-  String get perkExclusive => _t('Exclusive series only for Premium', 'सिर्फ़ प्रीमियम के लिए एक्सक्लूसिव सीरीज़');
+  String get perkAllParts => _t('Watch every released episode', 'हर रिलीज़ एपिसोड देखें');
+  String get perkNoAds => _t('Ad-free viewing', 'बिना विज्ञापन देखें');
+  String get perkExclusive => _t('Exclusive series', 'एक्सक्लूसिव सीरीज़');
+
   /// Free viewers can keep a few downloads (FREE_DOWNLOAD_LIMIT): Premium's perk is "unlimited".
   String get perkOffline => _t('Unlimited downloads to watch offline', 'असीमित डाउनलोड, ऑफ़लाइन देखें');
   String get planYearly => _t('Yearly', 'सालाना');
@@ -503,9 +512,9 @@ class S {
   String get tabDownloads => _t('Downloads', 'डाउनलोड');
   String get tabHistory => _t('History', 'इतिहास');
 
-  /// "12 episodes · 86 MB · watch without internet"
+  /// "12 episodes · 86 MB · watch offline"
   String downloadsSummary(int episodes, String size) =>
-      _t('$episodes episodes · $size · watch without internet', '$episodes एपिसोड · $size · बिना इंटरनेट देखें');
+      dotJoin([episodesCount(episodes), size, _t('Watch offline', 'बिना इंटरनेट देखें')]);
 
   /// "Ep 9 of 40"
   String epOfTotal(int n, int total) => _t('Ep $n of $total', 'एपि. $n / $total');
@@ -515,7 +524,7 @@ class S {
   String notStarted(int total) => _t('Not started · $total eps', 'शुरू नहीं किया · $total एपिसोड');
 
   /// "6 eps downloaded · 41 MB"
-  String epsDownloaded(int n, String size) => _t('$n eps downloaded · $size', '$n एपिसोड डाउनलोड · $size');
+  String epsDownloaded(int n, String size) => dotJoin([episodesCount(n), size]);
 
   /// "Watched 2 hrs ago", "Watched yesterday"...
   String watchedAgo(DateTime at, DateTime now) {
@@ -572,6 +581,11 @@ class S {
   String get signInToSave => _t('Sign in to save your stories', 'अपनी कहानियाँ सेव करने के लिए साइन इन करें');
   String get signIn => _t('Sign in', 'साइन इन करें');
   String get signOut => _t('Sign out', 'साइन आउट');
+  String get signOutTitle => _t('Sign out of Kahani?', 'कहानी से साइन आउट करें?');
+  String get signOutBody => _t(
+    'This removes your downloads, history and unsynced changes from this phone. Sign back in to get your synced list and progress.',
+    'इस फ़ोन से आपके डाउनलोड, हिस्ट्री और सिंक न हुए बदलाव हट जाएँगे। अपनी सिंक की हुई लिस्ट और प्रोग्रेस पाने के लिए फिर साइन इन करें।',
+  );
 
   /// Header name when signed in but no name or e-mail is known (Apple
   /// "Hide My Email" without a shared name).
@@ -581,42 +595,22 @@ class S {
   String get deleteAccount => _t('Delete account', 'अकाउंट डिलीट करें');
   String get deleteAccountTitle => _t('Delete your account?', 'अपना अकाउंट डिलीट करें?');
   String get deleteAccountBody => _t(
-    'This permanently deletes your Kahani account and what is saved with it: My List, likes, watch progress and unlocked episodes. '
-        'It does not cancel a Premium subscription: do that in your ${_ios ? 'App Store' : 'Google Play'} subscriptions. This cannot be undone.',
-    'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
-        'Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे ${_ios ? 'App Store' : 'Google Play'} की सब्सक्रिप्शन में रद्द करें। यह वापस नहीं हो सकता।',
-  );
-
-  /// [deleteAccountBody] for a build without Premium (no subscription to cancel).
-  String get deleteAccountBodyBasic => _t(
-    'This permanently deletes your Kahani account and what is saved with it: My List, likes, watch progress and unlocked episodes. '
-        'This cannot be undone.',
-    'इससे आपका कहानी अकाउंट और उसमें सेव सब कुछ हमेशा के लिए मिट जाएगा: My List, लाइक, देखी गई प्रोग्रेस और अनलॉक किए एपिसोड। '
-        'यह वापस नहीं हो सकता।',
+    'This permanently deletes your account, saved list, likes and progress. It also removes history and downloads from this phone.',
+    'आपका अकाउंट, सेव की हुई लिस्ट, लाइक और प्रोग्रेस हमेशा के लिए मिट जाएँगे। इस फ़ोन से हिस्ट्री और डाउनलोड भी हट जाएँगे।',
   );
   String get accountDeleted => _t('Your account was deleted', 'आपका अकाउंट डिलीट हो गया');
 
   // Guests (no sign-in) have a server-side guest ID too: they can erase it.
   String get deleteMyData => _t('Delete my data', 'मेरा डेटा डिलीट करें');
-  String get deleteMyDataNote => _t('Erase this guest ID and its data from our servers', 'यह मेहमान ID और उसका डेटा हमारे सर्वर से मिटाएँ');
+  String get deleteMyDataNote =>
+      _t('Erase this guest ID and its data from our servers', 'यह मेहमान ID और उसका डेटा हमारे सर्वर से मिटाएँ');
   String get deleteMyDataTitle => _t('Delete your guest data?', 'अपना मेहमान डेटा डिलीट करें?');
 
-  /// [premium]: this guest has (or could have) a store subscription.
-  String deleteMyDataBody({required bool premium}) => premium
-      ? _t(
-          'This permanently deletes the data our servers keep for this guest ID: unlocked episodes, your Premium link and usage record. '
-              'My List, history and downloads stay on this phone. It does not cancel a Premium subscription: do that in your App Store subscriptions '
-              '(Restore purchases brings an active one back). This cannot be undone.',
-          'इससे इस मेहमान ID का हमारे सर्वर पर रखा डेटा हमेशा के लिए मिट जाएगा: अनलॉक किए एपिसोड, आपका प्रीमियम लिंक और इस्तेमाल का रिकॉर्ड। '
-              'My List, हिस्ट्री और डाउनलोड इसी फ़ोन पर रहेंगे। Premium सब्सक्रिप्शन इससे रद्द नहीं होता: उसे App Store की सब्सक्रिप्शन में रद्द करें '
-              '(Restore purchases से चालू सब्सक्रिप्शन वापस आ जाता है)। यह वापस नहीं हो सकता।',
-        )
-      : _t(
-          'This permanently deletes the data our servers keep for this guest ID: unlocked episodes and usage record. '
-              'My List, history and downloads stay on this phone. This cannot be undone.',
-          'इससे इस मेहमान ID का हमारे सर्वर पर रखा डेटा हमेशा के लिए मिट जाएगा: अनलॉक किए एपिसोड और इस्तेमाल का रिकॉर्ड। '
-              'My List, हिस्ट्री और डाउनलोड इसी फ़ोन पर रहेंगे। यह वापस नहीं हो सकता।',
-        );
+  String get deleteMyDataBody => _t(
+    'This permanently deletes your guest ID and usage record. It also removes your list, history and downloads from this phone.',
+    'आपकी मेहमान ID और इस्तेमाल का रिकॉर्ड हमेशा के लिए मिट जाएँगे। इस फ़ोन से लिस्ट, हिस्ट्री और डाउनलोड भी हट जाएँगे।',
+  );
+
   String get guestDataDeleted => _t('Your guest data was deleted', 'आपका मेहमान डेटा डिलीट हो गया');
   String get deleteMyDataFailed => _t(
     "Couldn't delete your data. Check your internet and try again.",
@@ -649,7 +643,8 @@ class S {
     'अकाउंट डिलीट नहीं हो सका। इंटरनेट जाँचें और फिर कोशिश करें।',
   );
   String get goPremium => _t('Go Premium', 'प्रीमियम लें');
-  String get goPremiumSub => _t('No ads · every part · unlimited downloads', 'कोई विज्ञापन नहीं · हर भाग · असीमित डाउनलोड');
+  String get goPremiumSub =>
+      _t('No ads · every part · unlimited downloads', 'कोई विज्ञापन नहीं · हर भाग · असीमित डाउनलोड');
   String get tryFree => _t('Try free', 'फ़्री आज़माएँ');
 
   /// "7-day streak"
@@ -705,8 +700,7 @@ class S {
 
   /// "Play Part 2"
   String playPart(String part) => _t('Play $part', '$part चलाएँ');
-  String get skipSetupNote =>
-      _t('New here? We skip setup and play this first.', 'नए हैं? सेटअप छोड़कर पहले यह चलाते हैं।');
+  String get skipSetupNote => _t('No sign-in needed.', 'साइन इन ज़रूरी नहीं है।');
   String get alsoOnlyOnApp => _t('Also only on the app', 'ये भी सिर्फ़ ऐप पर');
   String get fullSeries => _t('Full series', 'पूरी सीरीज़');
 
@@ -719,15 +713,16 @@ class S {
 
   // "Came from Instagram?" code entry (Interests, Home for new viewers).
   String get cameFromInstagram => _t('Came from Instagram?', 'Instagram से आए हैं?');
-  String get enterReelCode => _t('Enter the code from the reel', 'रील वाला कोड डालें');
+  String get enterReelCode => _t('Enter a code or paste a link', 'कोड डालें या लिंक पेस्ट करें');
   String get reelCodeSub => _t(
-    "It's in the reel or its caption, like K482. We'll open that part.",
-    'यह रील या उसके कैप्शन में होता है, जैसे K482। हम वही भाग खोलेंगे।',
+    "Use a code from the reel, like K482, or paste a Kahani story link.",
+    'रील का कोड डालें, जैसे K482, या कहानी का लिंक पेस्ट करें।',
   );
   String get reelCode => _t('Reel code', 'रील कोड');
-  String get reelCodeHint => _t('Code, e.g. K482', 'कोड, जैसे K482');
+  String get reelCodeHint => _t('Code or link', 'कोड या लिंक');
   String get openStory => _t('Open the story', 'कहानी खोलें');
-  String get notACode => _t('Codes look like K482. Check and try again.', 'कोड K482 जैसा होता है। जाँचकर फिर डालें।');
+  String get notACode =>
+      _t('Enter a code like K482 or a Kahani story link.', 'कोड K482 जैसा होता है। जाँचकर फिर डालें।');
 
   // ---------------------------------------------------------------- 17 share
   String get shareThisStory => _t('Share this story', 'यह कहानी शेयर करें');
@@ -778,10 +773,18 @@ class S {
   /// Episode row meta for parts that ran on Instagram.
   String get watchedOnInstagram => _t('On Instagram', 'Instagram पर');
 
-  /// "Parts 3–5 are already here" / "Part 3 is already here"
-  String partsAlreadyHere(int from, int to) => from >= to
-      ? _t('Part $from is already here', 'भाग $from यहाँ पहले से है')
-      : _t('Parts $from–$to are already here', 'भाग $from–$to यहाँ पहले से हैं');
+  /// "Parts 3–5 are already here" / "Part 3 is already here"; "3 more parts
+  /// are already here" when the [parts] numbers skip (a range would promise
+  /// a part this build does not show).
+  String partsAlreadyHere(List<int> parts) {
+    if (parts.isEmpty) return '';
+    final from = parts.first, to = parts.last, n = parts.length;
+    if (n == 1) return _t('Part $from is already here', 'भाग $from यहाँ पहले से है');
+    final consecutive = [for (var i = 1; i < n; i++) parts[i] - parts[i - 1] == 1].every((x) => x);
+    if (consecutive) return _t('Parts $from–$to are already here', 'भाग $from–$to यहाँ पहले से हैं');
+    return _t('$n more parts are already here', 'आगे के $n भाग यहाँ पहले से हैं');
+  }
+
   String get readyToPlay => _t('Ready', 'तैयार');
   String get gettingReady => _t('Getting it ready', 'तैयार हो रहा है');
 
@@ -841,7 +844,7 @@ class S {
 
   /// Under the downloads storage bar: "3 of 5 free downloads left".
   String freeDownloadsLeft(int left, int total) =>
-      _t('$left of $total free downloads left', '$total में से $left फ़्री डाउनलोड बाकी');
+      _t('$left of $total download slots available', '$total में से $left डाउनलोड बाकी');
 
   /// Profile streak card aside when the streak is lit today.
   String get streakLitToday => _t('lit for today', 'आज की लौ जल गई');

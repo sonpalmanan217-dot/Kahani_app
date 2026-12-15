@@ -264,7 +264,7 @@ class _ShareSheetState extends State<ShareSheet> with TickerProviderStateMixin {
               Expanded(
                 child: Text(
                   s.shareThisStory,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: KText.forText(KText.title.copyWith(color: c.ink), s.shareThisStory),
                 ),

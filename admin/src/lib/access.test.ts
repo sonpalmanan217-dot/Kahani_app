@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAccessFor, effectiveAccess } from './access';
+import { emptyEpisode } from '../api/types';
+import { effectiveAccess, launchIssue } from './access';
 
 describe('episode access helpers', () => {
-  it('defaults new episodes: 1–2 free, 3+ ad', () => {
-    expect(defaultAccessFor(0)).toBe('free');
-    expect(defaultAccessFor(1)).toBe('free');
-    expect(defaultAccessFor(2)).toBe('free');
-    expect(defaultAccessFor(3)).toBe('ad');
-    expect(defaultAccessFor(40)).toBe('ad');
+  it('keeps new episodes free even after part two', () => {
+    const draft = emptyEpisode('series');
+    for (const n of [1, 2, 3, 40]) {
+      const part = { ...draft, episode_number: n };
+      expect(part.access).toBe('free');
+      expect(launchIssue({ exclusive: false }, part.access)).toBeNull();
+    }
+  });
+  it('blocks missing series, exclusive series and legacy restricted uploads', () => {
+    expect(launchIssue(undefined)).toBeTruthy();
+    expect(launchIssue({ exclusive: true }, 'free')).toBeTruthy();
+    expect(launchIssue({ exclusive: false }, 'ad')).toBeTruthy();
+    expect(launchIssue({ exclusive: false }, 'premium')).toBeTruthy();
+    expect(launchIssue({ exclusive: true })).toBeTruthy();
   });
   it('exclusive series show every episode as Premium', () => {
     expect(effectiveAccess('free', true)).toBe('premium');

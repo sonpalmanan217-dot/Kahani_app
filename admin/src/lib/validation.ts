@@ -99,7 +99,7 @@ export interface EpisodeDraft {
 
 /** Shown when a Premium-only part is put in a normal series. */
 export const PREMIUM_OUTSIDE_EXCLUSIVE =
-  'Premium-only parts belong in an Exclusive series. Android has no Premium, so this part would be a hole in the story there: use Ad unlock, or move it to an Exclusive series.';
+  'Restricted episodes cannot be shown in this free launch. Choose Free only if you have distribution rights.';
 
 /**
  * Premium-only in a normal series, judged like the database trigger

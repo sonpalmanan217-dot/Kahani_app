@@ -10,13 +10,9 @@ What it checks:
 - "Instagram" never appears in the app name, subtitle, Play short description,
   promotional text or keywords, and both descriptions carry the non-affiliation line;
 - both descriptions say the stories are in Hindi; nothing claims "Hindi and English";
-- the Play page has no Premium / subscription / ad-free / exclusive / trial wording;
-- the App Store copyright has no "©" (Apple adds it);
-- the legal pages don't describe Google Play Billing or "mild horror" / "original fiction";
-- REVENUECAT_ALLOW_SANDBOX stays true in the functions' .env.example, and no doc says to
-  switch sandbox off after approval;
-- the owner docs say the RevenueCat secret key is an API V1 key, say to set the share
-  Worker's PLAY_LIVE = "true" on Play production day, and don't promise "Coming soon on iPhone".
+- neither listing advertises paid access or advertising;
+- the local legal drafts and free launch forms are consistent;
+- the owner docs include the Play production-day link change.
 """
 from __future__ import annotations
 
@@ -94,40 +90,31 @@ def main() -> int:
         mentions = len(re.findall(r"instagram", desc.replace(DISCLAIMER, ""), re.I))
         check(mentions <= 1, f"{label}: description mentions Instagram {mentions} times outside the disclaimer (max 1)")
 
-    # Android v1 has no Premium: nothing on the Play page may sell it.
-    play_text = "\n".join(body for _, body in play.values())
-    for word in ("premium", "subscription", "subscribe", "ad-free", "remove ads", "exclusive", "free trial", "₹"):
-        check(word.lower() not in play_text.lower(), f"play-listing.md: Play text contains '{word}'")
+    for label, listing in (("play-listing.md", play), ("appstore-listing.md", ios)):
+        text = "\n".join(body for _, body in listing.values()).lower()
+        for word in ("premium", "subscription", "subscribe", "ad-free", "remove ads", "exclusive", "free trial",
+                     "₹", "rewarded", "watch an ad", "supported by ads", "admob", "revenuecat", "in-app purchases"):
+            check(word not in text, f"{label}: text contains '{word}'")
+        check(not re.search(r"\bads?\b|\bK[0-9]{2,5}\b", text, re.I), f"{label}: advert or sample code in listing")
 
-    check("©" not in ios.get("Copyright", (None, "©"))[1], "appstore-listing.md: copyright must not contain ©")
-    check("Terms of Use: https://kahani.tracksync.tech/terms" in ios_desc, "appstore-listing.md: Terms link missing")
+    check("©" not in ios.get("Copyright", (None, ""))[1], "appstore-listing.md: copyright must not contain ©")
+    check("https://kahani.tracksync.tech/terms" in ios_desc, "appstore-listing.md: Terms link missing")
 
-    # Legal pages: Android v1 sells nothing; content wording matches the rating answers.
+    # Every public document should match the signed builds.
     for page in ("privacy-policy.md", "terms-of-service.md", "support.md", "delete-account.md"):
         text = (LEGAL / page).read_text(encoding="utf-8")
-        for bad in ("Google Play Billing", "mild horror", "original fiction", "Google Sites", "gmail.com", "workers.dev"):
+        for bad in ("Google Play Billing", "mild horror", "original fiction", "Google Sites", "gmail.com", "workers.dev",
+                    "RevenueCat", "AdMob", "Premium", "ad preferences", "rewarded ads"):
             check(bad.lower() not in text.lower(), f"docs/legal/{page}: contains '{bad}'")
         check(re.search(r"\[[A-Z_]{4,}\]", text) is None, f"docs/legal/{page}: unfilled [PLACEHOLDER]")
 
-    # Sandbox stays on for good (Apple reviews every release with sandbox purchases).
-    env = (ROOT / "backend" / "supabase" / "functions" / ".env.example").read_text(encoding="utf-8")
-    check(re.search(r"^REVENUECAT_ALLOW_SANDBOX=true$", env, re.M) is not None, ".env.example: REVENUECAT_ALLOW_SANDBOX must be true")
-    for doc in ("SUBMIT_TODAY.md", "SUPABASE_SETUP.md", "LAUNCH_CHECKLIST.md", "store/forms.md"):
-        text = (ROOT / "docs" / doc).read_text(encoding="utf-8")
-        check("REVENUECAT_ALLOW_SANDBOX=false" not in text, f"docs/{doc}: says REVENUECAT_ALLOW_SANDBOX=false")
-        check("switch both back" not in text.lower(), f"docs/{doc}: says to switch sandbox back off")
-        check("production only" not in text.lower(), f"docs/{doc}: sets the RevenueCat webhook to Production only")
+        if page != "delete-account.md":
+            check("free to watch" in text.lower() and "no ads" in text.lower(), f"{page}: free wording missing")
 
-    # Owner steps: the RevenueCat secret key must be an API V1 key (the functions call /v1),
-    # and the share Worker's PLAY_LIVE must be flipped on Play production day.
-    for doc in ("SUBMIT_TODAY.md", "LAUNCH_CHECKLIST.md", "store/forms.md"):
-        text = (ROOT / "docs" / doc).read_text(encoding="utf-8")
-        for line in text.splitlines():
-            if "REVENUECAT_SECRET_API_KEY" in line and "sk_" in line:
-                check("V1" in line, f"docs/{doc}: the REVENUECAT_SECRET_API_KEY step must say API version V1")
-        check('PLAY_LIVE = "true"' in text, f"docs/{doc}: must say to set PLAY_LIVE = \"true\" when Play production is approved")
-    check("Coming soon on iPhone" not in (ROOT / "docs" / "LAUNCH_CHECKLIST.md").read_text(encoding="utf-8"),
-          "docs/LAUNCH_CHECKLIST.md: iPhone share pages no longer say 'Coming soon on iPhone'")
+    forms = (STORE / "forms.md").read_text(encoding="utf-8")
+    check('PLAY_LIVE = "true"' in forms, "forms.md: specify how to update the Play link after publication")
+    check("Contains ads" in forms and "Advertising ID" in forms, "forms.md: ad declarations missing")
+    check("13–15" in forms and "16–17" in forms and "18+" in forms, "forms.md: check the intended audience")
 
     for f in failures:
         print("FAIL:", f)

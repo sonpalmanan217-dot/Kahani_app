@@ -7,19 +7,14 @@
 #
 # Options:
 #   --check                  run every check, build nothing
-#   --allow-android-premium  allow a non-empty REVENUECAT_ANDROID_KEY (Android v1
-#                            ships WITHOUT Premium; only for the public-release
-#                            update after the 14-day closed test)
 #   --no-obfuscate           skip Dart obfuscation (default: --obfuscate with
 #                            symbols kept in build/debug-info/<platform>)
 #
 # Config: config/prod.json (git-ignored; start from config/prod.example.json).
 # KAHANI_CONFIG=/path/to/other.json points at another file (e.g. to test the checks).
 #
-# It refuses to build while the config still has <...> placeholders, Google TEST
-# ad ids, empty required values, ALLOW_TEST_ADS / ALLOW_DEMO_FEED = true, a
-# RevenueCat Android key (Android v1 = no Premium), no RevenueCat iOS key for
-# iOS, no Android upload key (android/key.properties) or AdMob app ids.
+# This source tree ships free on both platforms. Reject monetization and
+# demo settings, missing release values and missing Android upload keys.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,16 +34,14 @@ cd "$APP_DIR"
 
 TARGET=all
 CHECK_ONLY=0
-ALLOW_ANDROID_PREMIUM=0
 OBFUSCATE=1
 for arg in "$@"; do
   case "$arg" in
     android | ios | all) TARGET="$arg" ;;
     --check) CHECK_ONLY=1 ;;
-    --allow-android-premium) ALLOW_ANDROID_PREMIUM=1 ;;
     --no-obfuscate) OBFUSCATE=0 ;;
     -h | --help)
-      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -63,7 +56,6 @@ BUILD_IOS=0
 [[ "$TARGET" == all || "$TARGET" == android ]] && BUILD_ANDROID=1
 [[ "$TARGET" == all || "$TARGET" == ios ]] && BUILD_IOS=1
 
-GOOGLE_TEST_PUB="ca-app-pub-3940256099942544"
 ERRORS=()
 WARNINGS=()
 err() { ERRORS+=("$1"); }
@@ -88,8 +80,7 @@ PY_CHECKS=""
 IFS= read -r -d '' PY_CHECKS <<'PY' || true
 import base64, json, re, sys
 
-path, android, ios, allow_android_premium = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4] == "1"
-TEST_PUB = "ca-app-pub-3940256099942544"
+path = sys.argv[1]
 
 def out(kind, msg):
     print(f"{kind}: {msg}")
@@ -119,7 +110,7 @@ def val(k):
 # 1. Placeholders: any <...> left from prod.example.json.
 for k, v in cfg.items():
     if re.search(r"<[^<>]*>", v) or (v.startswith("<") and v.endswith(">")):
-        out("ERROR", f"{k} still has a placeholder: {v}")
+        out("ERROR", f"{k} still has a placeholder")
 
 placeholder = lambda k: bool(re.search(r"<[^<>]*>", val(k)))
 
@@ -128,19 +119,16 @@ EXAMPLES = ["/.../", "...", "you@gmail.com", "abcd.supabase.co", "<account>", "<
 for k, v in cfg.items():
     low = v.lower()
     if v and not placeholder(k) and any(x.lower() in low for x in EXAMPLES):
-        out("ERROR", f"{k} still has example text from prod.example.json: {v}")
+        out("ERROR", f"{k} still has example text from prod.example.json")
 
-# 1c. Numbers. The store listings promise "one ad unlocks the next 3 parts"
-# and "up to 5 downloads"; AD_UNLOCK_EPISODES must also match the Edge
-# Function secret of the same name.
-for k in ["OTP_LENGTH", "AD_UNLOCK_EPISODES", "INTERSTITIAL_EVERY", "INTERSTITIAL_GAP_MINUTES",
-          "SHORTS_NATIVE_AD_EVERY", "FREE_DOWNLOAD_LIMIT", "OFFLINE_GRACE_DAYS"]:
+# Keep the offline limit and documented behavior consistent.
+for k in ["OTP_LENGTH", "FREE_DOWNLOAD_LIMIT", "OFFLINE_GRACE_DAYS"]:
     if val(k) and not re.fullmatch(r"\d+", val(k)):
         out("ERROR", f"{k} must be a whole number, got: {val(k)} (the app would silently use its default)")
-if val("AD_UNLOCK_EPISODES") not in ("", "3"):
-    out("ERROR", f"AD_UNLOCK_EPISODES is {val('AD_UNLOCK_EPISODES')}, but the store listings say one ad unlocks 3 parts (docs/store/*.md). Change both, and the Edge Function secret.")
+    elif val(k) and int(val(k)) <= 0:
+        out("ERROR", f"{k} must be positive")
 if val("FREE_DOWNLOAD_LIMIT") not in ("", "5"):
-    out("WARN", f"FREE_DOWNLOAD_LIMIT is {val('FREE_DOWNLOAD_LIMIT')}: the store listings say up to 5 downloads")
+    out("ERROR", "FREE_DOWNLOAD_LIMIT must match the five downloads in the store and legal drafts")
 
 # 2. Required values.
 for k in ["SUPABASE_URL", "MEDIA_BASE_URL", "TERMS_URL", "PRIVACY_URL", "SUPPORT_EMAIL", "SHARE_BASE_URL"]:
@@ -183,53 +171,25 @@ eff = val("SUPABASE_PUBLISHABLE_KEY") or val("SUPABASE_ANON_KEY")
 if eff and not placeholder("SUPABASE_PUBLISHABLE_KEY") and not eff.startswith(("sb_publishable_", "sb_secret_", "eyJ")):
     out("WARN", "SUPABASE_PUBLISHABLE_KEY does not look like a Supabase publishable key (sb_publishable_...)")
 
-# 3. Release safety switches.
-for k in ["ALLOW_TEST_ADS", "ALLOW_DEMO_FEED"]:
-    if val(k).lower() in ("true", "1", "yes"):
-        out("ERROR", f"{k} is {val(k)}: must be false (or absent) in a store build")
-if val("ADS_ENABLED").lower() == "false":
-    out("WARN", "ADS_ENABLED is false: this build shows no ads (and earns nothing from them)")
-
-# 4. AdMob unit ids: real ids for each platform being built; never Google's test ids.
-for k, v in cfg.items():
-    if k.startswith("ADMOB_") and v.startswith(TEST_PUB):
-        out("ERROR", f"{k} is a Google TEST ad unit ({v})")
-units = ["INTERSTITIAL", "REWARDED", "NATIVE", "BANNER"]
-for plat, on in (("ANDROID", android), ("IOS", ios)):
-    if not on:
-        continue
-    for u in units:
-        k = f"ADMOB_{u}_{plat}"
-        v = val(k)
-        if not v:
-            out("ERROR", f"{k} is empty (the app would fall back to Google's TEST unit and earn nothing)")
-        elif not placeholder(k) and not re.match(r"^ca-app-pub-\d+/\d+$", v):
-            out("ERROR", f"{k} does not look like an ad UNIT id (ca-app-pub-<digits>/<digits>): {v}")
-
-# 5. Premium: Android v1 without, iPhone v1 with.
-rc_android, rc_ios = val("REVENUECAT_ANDROID_KEY"), val("REVENUECAT_IOS_KEY")
-if android and rc_android:
-    if allow_android_premium:
-        out("WARN", "REVENUECAT_ANDROID_KEY is set and --allow-android-premium given: this Android build SELLS Premium")
-        if not rc_android.startswith("goog_"):
-            out("ERROR", f"REVENUECAT_ANDROID_KEY should start with goog_ (got {rc_android[:8]}...)")
-    else:
-        out("ERROR", "REVENUECAT_ANDROID_KEY is set, but Android v1 ships WITHOUT Premium. "
-                     "Empty it, or pass --allow-android-premium (public-release update after the 14-day closed test).")
-if ios:
-    if not rc_ios:
-        out("ERROR", "REVENUECAT_IOS_KEY is empty: iPhone v1 ships WITH Premium (RevenueCat > API keys > appl_...)")
-    elif not placeholder("REVENUECAT_IOS_KEY") and not rc_ios.startswith("appl_"):
-        out("ERROR", f"REVENUECAT_IOS_KEY should start with appl_ (got {rc_ios[:8]}...)")
-    if val("PREMIUM_ENABLED").lower() == "false":
-        out("ERROR", "PREMIUM_ENABLED is false, but iPhone v1 ships WITH Premium")
+# This build has no ad or billing plugins. Stale paid settings are an
+# error so an operator cannot mistake this build for the paid version.
+for key in ("ADS_ENABLED", "PREMIUM_ENABLED", "ALLOW_TEST_ADS", "ASK_IOS_TRACKING", "ALLOW_DEMO_FEED", "KAHANI_QA", "PHONE_LOGIN"):
+    if val(key).lower() not in ("", "false"):
+        out("ERROR", f"{key} must be false or absent for the free release")
+for key, value in cfg.items():
+    if key.upper().startswith(("ADMOB_", "REVENUECAT_")) and value:
+        out("ERROR", f"Remove {key} from the free release configuration")
+for file in ("pubspec.yaml", "pubspec.lock"):
+    with open(file, encoding="utf-8") as f:
+        if re.search(r"^\s*(google_mobile_ads|purchases_flutter|in_app_purchase)\s*:", f.read(), re.M):
+            out("ERROR", f"An advertising or billing plugin is present in {file}")
 
 if not val("GOOGLE_WEB_CLIENT_ID"):
     out("WARN", "GOOGLE_WEB_CLIENT_ID is empty: no Google sign-in in this build")
 if not val("APP_STORE_URL"):
     out("WARN", "APP_STORE_URL is empty (fine for v1; set it once the App Store page exists)")
 PY
-CONFIG_REPORT="$(python3 -I -c "$PY_CHECKS" "$CONFIG" "$BUILD_ANDROID" "$BUILD_IOS" "$ALLOW_ANDROID_PREMIUM")"
+CONFIG_REPORT="$(python3 -I -c "$PY_CHECKS" "$CONFIG")"
 
 while IFS= read -r line; do
   case "$line" in
@@ -238,7 +198,7 @@ while IFS= read -r line; do
   esac
 done <<<"$CONFIG_REPORT"
 
-# ------------------------------------------------------------------ Android signing + AdMob app id
+# ------------------------------------------------------------------ Android signing
 # Prints the value of KEY from a .properties file ('' when absent).
 prop() {
   [[ -f "$2" ]] || return 0
@@ -248,7 +208,7 @@ prop() {
 if [[ $BUILD_ANDROID == 1 ]]; then
   KEY_PROPS="android/key.properties"
   if [[ ! -f "$KEY_PROPS" ]]; then
-    err "android/key.properties is missing (Android upload key). Create the keystore with keytool and the file with storeFile, storePassword, keyAlias, keyPassword: docs/SUBMIT_TODAY.md step 10."
+    err "android/key.properties is missing. Configure the existing Play upload key or set one up for a new app. See docs/store/independent-audit/owner-checklist.md."
   else
     for k in storeFile storePassword keyAlias keyPassword; do
       [[ -n "$(prop "$k" "$KEY_PROPS")" ]] || err "android/key.properties has no $k"
@@ -264,34 +224,23 @@ if [[ $BUILD_ANDROID == 1 ]]; then
     fi
   fi
 
-  # Billing permission vs Premium: Android v1 removes it (AndroidManifest.xml).
-  if grep -q 'com.android.vending.BILLING" tools:node="remove"' android/app/src/main/AndroidManifest.xml; then
-    [[ $ALLOW_ANDROID_PREMIUM == 0 ]] || err "--allow-android-premium, but android/app/src/main/AndroidManifest.xml still removes com.android.vending.BILLING: delete that line so Play Billing works."
-  else
-    [[ $ALLOW_ANDROID_PREMIUM == 1 ]] || err "AndroidManifest.xml no longer removes com.android.vending.BILLING, but this Android build has no Premium: put the tools:node=\"remove\" line back (or pass --allow-android-premium)."
-  fi
-
-  admob_app="$(prop ADMOB_APP_ID android/gradle.properties)"
-  [[ -n "$admob_app" ]] || admob_app="$(prop ADMOB_APP_ID "$HOME/.gradle/gradle.properties")"
-  if [[ -z "$admob_app" ]]; then
-    err "ADMOB_APP_ID is missing from android/gradle.properties. Add the line: ADMOB_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY (AdMob > Apps > Kahani (Android) > App settings > App ID)."
-  elif [[ "$admob_app" == "$GOOGLE_TEST_PUB"* ]]; then
-    err "ADMOB_APP_ID in android/gradle.properties is Google's TEST app id."
-  elif [[ "$admob_app" != *"~"* ]]; then
-    err "ADMOB_APP_ID=$admob_app is not an AdMob APP id (it contains ~, unit ids contain /)."
+  manifest=android/app/src/main/AndroidManifest.xml
+  for permission in com.android.vending.BILLING com.google.android.gms.permission.AD_ID android.permission.ACCESS_ADSERVICES_AD_ID android.permission.ACCESS_ADSERVICES_TOPICS android.permission.ACCESS_ADSERVICES_ATTRIBUTION; do
+    grep -Fq "android:name=\"$permission\" tools:node=\"remove\"" "$manifest" || err "Keep $permission removed in the free Android build."
+  done
+  if grep -Fq 'com.google.android.gms.ads.APPLICATION_ID' "$manifest"; then
+    err "Remove AdMob metadata from the Android manifest."
   fi
 fi
 
-# ------------------------------------------------------------------ iOS AdMob app id + Google sign-in
+# ------------------------------------------------------------------ iOS free build + sign-in
 if [[ $BUILD_IOS == 1 ]]; then
   [[ "$(uname -s)" == Darwin ]] || err "iOS builds need macOS with Xcode."
-  ios_admob="$(sed -n 's/^[[:space:]]*ADMOB_APP_ID[[:space:]]*=[[:space:]]*//p' ios/Flutter/AdMob.xcconfig 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//')"
-  if [[ -z "$ios_admob" ]]; then
-    err "ios/Flutter/AdMob.xcconfig has no ADMOB_APP_ID line (GADApplicationIdentifier in Info.plist reads it)."
-  elif [[ "$ios_admob" == "$GOOGLE_TEST_PUB"* ]]; then
-    err "ios/Flutter/AdMob.xcconfig still has Google's TEST AdMob app id ($ios_admob). Set ADMOB_APP_ID = <your iOS app id ca-app-pub-...~...> there."
-  elif [[ "$ios_admob" != *"~"* ]]; then
-    err "ios/Flutter/AdMob.xcconfig ADMOB_APP_ID=$ios_admob is not an AdMob APP id (it contains ~)."
+  if [[ ! -f ios/Runner/PrivacyInfo.xcprivacy ]] || ! grep -Fq 'PrivacyInfo.xcprivacy in Resources' ios/Runner.xcodeproj/project.pbxproj; then
+    err "Include the Kahani privacy manifest in the Runner target."
+  fi
+  if grep -Eq '<key>(GADApplicationIdentifier|SKAdNetworkItems|NSUserTrackingUsageDescription)</key>' ios/Runner/Info.plist; then
+    err "Remove advertising and tracking settings from the free iOS build."
   fi
   if grep -q "placeholder" ios/Flutter/Google.xcconfig 2>/dev/null && [[ ! -f ios/Flutter/Google.local.xcconfig ]]; then
     warn "ios/Flutter/Google.xcconfig still has placeholder iOS client ids: Google sign-in stays hidden on iPhone."
@@ -299,7 +248,7 @@ if [[ $BUILD_IOS == 1 ]]; then
 fi
 
 # ------------------------------------------------------------------ verdict
-echo "Kahani release build: target=$TARGET  config=$CONFIG  version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)"
+echo "Kahani release build: free target=$TARGET  config=$CONFIG  version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)"
 if ((${#WARNINGS[@]})); then
   for w in "${WARNINGS[@]}"; do echo "  warning: $w"; done
 fi
@@ -331,6 +280,7 @@ if [[ $BUILD_ANDROID == 1 ]]; then
   # shellcheck disable=SC2046
   flutter build appbundle --release --dart-define-from-file="$CONFIG" $(obf_args android)
   echo
+  python3 -I "$SCRIPT_DIR/verify_free_build.py" "$APP_DIR/build/app/outputs/bundle/release/app-release.aab"
   echo "Android bundle: $APP_DIR/build/app/outputs/bundle/release/app-release.aab"
   echo "  Upload it in Play Console > Testing > Closed testing > Create release."
   if [[ $OBFUSCATE == 1 ]]; then
@@ -341,11 +291,23 @@ fi
 if [[ $BUILD_IOS == 1 ]]; then
   echo
   echo "==> iOS .ipa"
+  stamp="$(mktemp "${TMPDIR:-/tmp}/kahani-ipa.XXXXXX")"
+  trap 'rm -f "$stamp"' EXIT
   # shellcheck disable=SC2046
   if flutter build ipa --release --dart-define-from-file="$CONFIG" $(obf_args ios); then
     echo
+    # A prior export must never satisfy this build's verification.
+    fresh=()
+    for ipa in "$APP_DIR"/build/ios/ipa/*.ipa; do
+      if [[ -f "$ipa" && "$ipa" -nt "$stamp" ]]; then fresh+=("$ipa"); fi
+    done
+    if [[ ${#fresh[@]} -ne 1 ]]; then
+      echo "REFUSED: expected one newly exported IPA. Verify the Xcode export and build/ios/ipa/." >&2
+      exit 1
+    fi
+    python3 -I "$SCRIPT_DIR/verify_free_build.py" "${fresh[0]}"
     echo "iOS archive: $APP_DIR/build/ios/archive/Runner.xcarchive"
-    echo "iOS ipa:     $(ls "$APP_DIR"/build/ios/ipa/*.ipa 2>/dev/null | head -n 1 || echo "$APP_DIR/build/ios/ipa/")"
+    echo "iOS ipa:     ${fresh[0]}"
     echo "  Upload with Transporter, or open the .xcarchive in Xcode > Organizer > Distribute App."
   else
     echo >&2

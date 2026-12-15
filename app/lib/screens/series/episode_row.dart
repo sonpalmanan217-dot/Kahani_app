@@ -14,14 +14,11 @@ enum EpisodeMark { play, watched, inProgress, locked }
 
 /// How the state part of the meta line is coloured.
 enum EpisodeStateTone {
-  /// inkMuted ("Watched", "Free", "Premium or watch 1 ad").
+  /// Watched or available.
   muted,
 
   /// Saffron, semibold ("1:03 left").
   accent,
-
-  /// Gold text ("Premium only"): Premium only ever wears gold.
-  gold,
 }
 
 /// Everything a row needs, worked out once from prefs + access.
@@ -34,13 +31,11 @@ class EpisodeRowInfo {
     this.duration,
     this.state,
     this.tone = EpisodeStateTone.muted,
-    this.premiumLock = false,
   });
 
   final EpisodeMark mark;
 
-  /// "1:48 · 40 sec left", "1:30 · Premium or watch 1 ad" (semantics, and the
-  /// meta line when [duration] / [state] are not split out).
+  /// Duration and optional watch progress for accessibility.
   final String meta;
 
   /// 0..1 for an episode in progress.
@@ -50,37 +45,20 @@ class EpisodeRowInfo {
   /// "1:48": the first part of the meta line.
   final String? duration;
 
-  /// "1:03 left" / "Watched" / "1 ad unlocks 3": the second part.
+  /// For example, "1:03 left" or "Watched".
   final String? state;
   final EpisodeStateTone tone;
 
-  /// Locked for Premium only (gold lock).
-  final bool premiumLock;
-
-  /// Row state for [e] (Series.dc.html: Watched / X sec left / Free /
-  /// Premium or watch 1 ad / Premium). [adBatchSize] (first row of an ad
-  /// batch) says how many parts one ad opens; [onInstagram] marks a part
-  /// that ran on Instagram before the app-only parts.
-  static EpisodeRowInfo of(
-    S s,
-    Episode e,
-    UserPrefs prefs,
-    AccessController access, {
-    int? adBatchSize,
-    bool onInstagram = false,
-  }) {
+  /// State and playback progress for a released part.
+  static EpisodeRowInfo of(S s, Episode e, UserPrefs prefs, AccessController access, {bool onInstagram = false}) {
     final dur = formatDuration(e.duration);
     final gate = access.gate(e);
     final locked = gate != Gate.open;
-    // Gold "Premium" look only when Premium can be bought (Gate.premiumOnly
-    // never happens without it); hidden parts are plain locked.
-    final premiumLock = gate == Gate.premiumOnly;
     if (prefs.isCompleted(e.id)) {
       return EpisodeRowInfo(
         mark: EpisodeMark.watched,
         meta: s.dotJoin([dur, s.watched]),
         locked: locked,
-        premiumLock: premiumLock,
         duration: dur,
         state: s.watched,
       );
@@ -106,23 +84,13 @@ class EpisodeRowInfo {
         state: s.watchedOnInstagram,
       );
     }
-    final String state = switch (gate) {
-      Gate.open => e.access == EpisodeAccess.free && !access.isExclusive(e) ? s.free : '',
-      Gate.adOrPremium =>
-        adBatchSize != null && adBatchSize > 1
-            ? s.oneAdUnlocks(adBatchSize)
-            : (access.premiumAvailable ? s.premiumOrAd : s.watchOneAd),
-      Gate.premiumOnly => s.premiumOnlyLabel,
-      Gate.hidden => s.lockedLabel,
-    };
+    final state = locked ? s.lockedLabel : '';
     return EpisodeRowInfo(
       mark: locked ? EpisodeMark.locked : EpisodeMark.play,
       meta: s.dotJoin([dur, state]),
       locked: locked,
-      premiumLock: premiumLock,
       duration: dur,
       state: state,
-      tone: premiumLock ? EpisodeStateTone.gold : EpisodeStateTone.muted,
     );
   }
 }
@@ -130,8 +98,6 @@ class EpisodeRowInfo {
 /// 64x88 thumb + "9. Karna's Last Gift" + "1:48 · 40 sec left".
 /// [highlight] paints the title saffron (episode to continue / now playing).
 /// [onVideo] = white text for the black Episodes sheet in the player.
-/// Locked parts sit under the veil with a lock (gold for Premium only), so
-/// an unlock wipes it away.
 ///
 /// The Series page passes a [leading] story-spine gutter (then the row
 /// needs a bounded height, so the spine line runs edge to edge), a 64x96
@@ -180,7 +146,7 @@ class EpisodeRow extends StatelessWidget {
 
     Widget art = KImage(episode.poster, seed: episode.id, cacheWidth: KImage.cacheWidthFor(context, thumbSize.width));
     if (heroTag != null) art = Hero(tag: heroTag!, child: art);
-    art = VeilReveal(locked: info.locked, premium: info.premiumLock, lockSize: 20, child: art);
+    art = VeilReveal(locked: info.locked, lockSize: 20, child: art);
 
     Widget thumb = SizedBox.fromSize(
       size: thumbSize,
@@ -242,7 +208,7 @@ class EpisodeRow extends StatelessWidget {
               style: KText.forText(KText.bodyStrong.copyWith(color: highlight ? c.primary : ink), title),
             ),
             const SizedBox(height: 2),
-            _MetaLine(info: info, muted: muted, accent: onVideo ? KAccent.emberOnVideo : c.primary, gold: c.goldText),
+            _MetaLine(info: info, muted: muted, accent: onVideo ? KAccent.emberOnVideo : c.primary),
           ],
         );
       },
@@ -289,14 +255,13 @@ class EpisodeRow extends StatelessWidget {
   }
 }
 
-/// Duration and state on one line. Saffron marks progress and gold marks Premium.
+/// Duration and state on one line. Saffron marks progress.
 class _MetaLine extends StatelessWidget {
-  const _MetaLine({required this.info, required this.muted, required this.accent, required this.gold});
+  const _MetaLine({required this.info, required this.muted, required this.accent});
 
   final EpisodeRowInfo info;
   final Color muted;
   final Color accent;
-  final Color gold;
 
   @override
   Widget build(BuildContext context) {
@@ -309,7 +274,6 @@ class _MetaLine extends StatelessWidget {
     final stateStyle = switch (info.tone) {
       EpisodeStateTone.muted => base,
       EpisodeStateTone.accent => base.copyWith(color: accent, fontWeight: FontWeight.w600),
-      EpisodeStateTone.gold => base.copyWith(color: gold, fontWeight: FontWeight.w600),
     };
     return Text.rich(
       TextSpan(

@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, explainError, type Status } from '../api';
+import { api, explainError, type Access, type Status } from '../api';
 import { useCatalog } from '../components/catalogContext';
 import { HlsPlayer } from '../components/HlsPlayer';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/toastContext';
 import { AccessBadge, Alert, Empty, PageHead, Seg, SkeletonRows, Spinner, Thumb } from '../components/ui';
+import { launchIssue } from '../lib/access';
 import { formatDuration, timeAgo } from '../lib/format';
 import { formatIst } from '../lib/ist';
 import { useAsync } from '../lib/useAsync';
@@ -22,7 +23,8 @@ interface Item {
   publish_at: string;
   created_at?: string;
   source: string;
-  access?: string;
+  access?: Access;
+  episode_id?: string | null;
   duration_sec: number;
   hasVideo: boolean;
 }
@@ -60,6 +62,7 @@ export default function Review() {
         }))
       : shorts.map((s) => ({
           kind: 'short',
+          episode_id: s.episode_id,
           id: s.id,
           title: s.title,
           title_en: s.title_en,
@@ -87,6 +90,21 @@ export default function Review() {
     if (status === 'rejected' && ids.length > 1 && !confirm(`Reject ${ids.length} items?`)) return;
     setBusy(ids.length > 1 ? `bulk-${status}` : `${ids[0]}-${status}`);
     try {
+      // Check the entire selection before sending a bulk approval.
+      if (status === 'published') {
+        for (const id of ids) {
+          const item = items.find((i) => i.id === id);
+          if (!item) throw new Error('Refresh the queue before approving this selection.');
+          const issue = launchIssue(series.find((s) => s.id === item.series_id), item.access);
+          if (issue) throw new Error(item.id + ' — ' + issue);
+          if (item.episode_id) {
+            const part = await api.getEpisode(item.episode_id);
+            if (!part || part.series_id !== item.series_id || part.access !== 'free' || part.status !== 'published') {
+              throw new Error('Check the linked episode for ' + item.id + '. Approve that free episode first.');
+            }
+          }
+        }
+      }
       if (tab === 'episode') await api.setEpisodeStatus(ids, status);
       else await api.setShortStatus(ids, status);
       toast.push(`${status === 'published' ? 'Approved' : 'Rejected'} ${ids.length} ${tab === 'episode' ? 'episode' : 'short'}${ids.length > 1 ? 's' : ''}`);

@@ -10,15 +10,11 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../state/catalog.dart';
-import '../../state/access.dart';
 import '../../state/user_prefs.dart';
 
-/// Don't offer an unpublished series or a Premium exclusive in a
-/// market where Premium is unavailable.
-Iterable<Series> wheelStories(BuildContext context, Catalog catalog) {
-  final allowed = context.select<AccessController, bool>((a) => a.isPremium || a.premiumAvailable);
-  return catalog.series.where((s) => (allowed || !s.exclusive) && catalog.firstEpisode(s.id) != null);
-}
+/// The free catalog only includes series with playable episodes.
+Iterable<Series> wheelStories(BuildContext context, Catalog catalog) =>
+    catalog.series.where((s) => !s.exclusive && catalog.firstEpisode(s.id) != null);
 
 /// An invitation in the genre rail. No new tab and no autoplay.
 class SurpriseMe extends StatelessWidget {
@@ -28,12 +24,13 @@ class SurpriseMe extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = S.of(context);
+    final compact = KContentWidth.tight(context, below: 225);
     return Pressable(
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const StoryWheel())),
       child: Center(
         child: Container(
           height: KSize.chipHeight,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 13),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(KRadius.full),
             color: c.primarySoft,
@@ -42,8 +39,7 @@ class SurpriseMe extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.shuffle_rounded, color: c.primary, size: 18),
-              const SizedBox(width: 6),
+              if (!compact) ...[Icon(Icons.shuffle_rounded, color: c.primary, size: 18), const SizedBox(width: 6)],
               Text(
                 s.surpriseMe,
                 style: KText.caption.copyWith(color: c.primary, fontWeight: FontWeight.w600),
@@ -260,7 +256,6 @@ class _WheelState extends State<_Wheel> {
       final e = catalog.resumeEpisode(series.id, prefs);
       return (e, e != null && (prefs.positionOf(e.id) > Duration.zero || e != catalog.firstEpisode(series.id)));
     });
-    final locked = context.select<AccessController, bool>((a) => ep != null && a.gate(ep) != Gate.open);
     void details() => AppNav.openSeries(context, series.id);
     return Column(
       children: [
@@ -268,7 +263,11 @@ class _WheelState extends State<_Wheel> {
         Expanded(
           child: LayoutBuilder(
             builder: (context, box) {
-              final height = math.min(box.maxWidth * 1.06, (box.maxHeight * 0.66).clamp(226.0, 490.0));
+              final forTitle = MediaQuery.textScalerOf(context).scale(74) + 48;
+              final height = math.min(
+                box.maxWidth * 1.06,
+                math.min(box.maxHeight - forTitle, box.maxHeight * 0.66).clamp(180.0, 490.0),
+              );
               return SingleChildScrollView(
                 child: Column(
                   children: [
@@ -344,7 +343,12 @@ class _WheelState extends State<_Wheel> {
                               header: true,
                               child: KDisplayText(
                                 title,
-                                style: KText.marquee.copyWith(fontSize: 34, color: c.ink, height: 1.08),
+                                maxLines: 4,
+                                style: KText.marquee.copyWith(
+                                  fontSize: KContentWidth.tight(context) ? 28 : 34,
+                                  color: c.ink,
+                                  height: 1.08,
+                                ),
                                 textAlign: TextAlign.center,
                               ),
                             ),
@@ -375,9 +379,8 @@ class _WheelState extends State<_Wheel> {
             child: Column(
               children: [
                 KButton(
-                  icon: locked ? Icons.lock_outline_rounded : null,
-                  label: locked
-                      ? s.unlockTitle
+                  label: KContentWidth.tight(context, below: 265)
+                      ? (resume ? s.continueLabel : s.play)
                       : ep == null
                       ? s.play
                       : resume
@@ -483,13 +486,6 @@ class _Poster extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (series.exclusive)
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    right: 12,
-                    child: Align(alignment: Alignment.topLeft, child: ExclusiveBadge(s.premiumExclusiveBadge)),
-                  ),
               ],
             ),
           ),

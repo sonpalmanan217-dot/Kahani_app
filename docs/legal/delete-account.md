@@ -36,8 +36,6 @@ From our servers, **permanently**:
 
 - your sign-in details (Google or Apple ID, name, e-mail address, if you signed in) or your guest ID, and your sign-in sessions (with the IP address and device information recorded for them)
 - My List, likes and watch progress
-- episodes you unlocked with ads, and the rewarded-ad confirmations linked to your account
-- your Premium status on our side
 - your analytics record (first and last active day, how you installed the app)
 - rate-limit counters linked to your account
 
@@ -47,15 +45,13 @@ If you signed in with Apple, we also cancel Kahani's access to your Apple ID.
 
 ## What is kept, and for how long
 
-- **Your subscription is not cancelled.** If you have Premium (sold only in the iPhone app), cancel it yourself, or you will keep being charged: iPhone Settings › your name › Subscriptions › Kahani › Cancel Subscription.
-- **Purchase records** are kept by Apple under its own policies and as tax and accounting law requires. We ask our subscription provider RevenueCat to delete its record for your user ID too, unless a subscription is still running (then e-mail us once it has ended).
 - **Daily usage totals** (for example "1,240 people watched episode 3 today") stay, because they do not identify anyone. They are deleted after 120 to 400 days.
 - **Crash reports** linked to your random user ID are deleted automatically by Firebase Crashlytics after 90 days.
 - **Server and sign-in logs** held by our hosting and video providers (which can include your IP address) are deleted on the provider's schedule, typically within **90 days**.
 - **Backups:** deleted data can remain in our hosting provider's backups for up to **7 days** until they are overwritten.
 - **Support e-mails** you sent us are deleted within **12 months**, unless we need them for a legal claim.
 - **Records the law requires us to keep**, for example to deal with a legal claim or a request from authorities, are kept only as long as needed.
-- **On your phone:** your history, list and downloaded episodes stay on the phone until you uninstall Kahani or clear its data (Android: Settings › Apps › Kahani › Storage › Clear data).
+- **On your phone** the app also clears your local lists, progress, history, recent searches and downloads when you delete your data in the app. Device settings such as your theme remain. An e-mail request cannot remotely clear files on another device. Uninstall Kahani or clear its app data on that device.
 
 ---
 
@@ -64,17 +60,17 @@ If you signed in with Apple, we also cancel Kahani's access to your Apple ID.
 You don't have to delete your whole account to remove some data:
 
 - **My List and likes:** remove a series from My List, or tap a like again to remove it. When you are signed in, the change is saved to your account too.
-- **Usage statistics and crash reports:** turn off **Profile › Share usage data** to stop sending them.
+- **Usage statistics and crash reports** are off by default. If you chose to share them, you can switch them off in **Profile › Share usage data**.
 - **Anything else** (for example your watch progress or your analytics record): e-mail **hello@tracksync.dev** from your account's e-mail address and tell us what to delete. We do it within 7 days.
 
 ---
 
 ## Never signed in?
 
-If you only used Kahani as a guest, there is no account with your name or e-mail, but our server still keeps a **guest record**: a random guest ID, ad unlocks, Premium status (if you bought it as a guest), usage dates and short-lived security records (sign-in session details, rewarded-ad confirmations, rate-limit counters). It does not include your name, e-mail or phone number.
+If you watch as a guest, the server stores a random guest ID, sign-in session details and security counters. If you opted into optional reporting it can also hold a usage record. A guest ID does not include your name, e-mail or phone number.
 
 - **Delete it now:** Profile › **Delete my data** (see Option 1), or e-mail us your **Support ID** (Option 2).
-- **Otherwise** it is **deleted automatically, with its data, after 12 months without use** (unless it has Premium that is still active).
+- Our daily cleanup automatically deletes the guest record and associated data after **12 months without use**.
 - Uninstalling the app removes everything stored on your phone, but not the guest record on our server.
 
 ---

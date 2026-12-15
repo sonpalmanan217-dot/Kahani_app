@@ -37,13 +37,13 @@ import 'package:kahani/design/widgets/widgets.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/screens/insta/from_insta_screen.dart';
 import 'package:kahani/screens/home/home_screen.dart';
+import 'package:kahani/screens/home/story_wheel.dart';
+import 'package:kahani/services/auth_service.dart';
 import 'package:kahani/screens/insta/reel_code.dart';
 import 'package:kahani/screens/library/my_list_screen.dart';
-import 'package:kahani/screens/money/premium_screen.dart';
-import 'package:kahani/screens/money/unlock_sheet.dart';
 import 'package:kahani/screens/onboarding/interests_screen.dart';
 import 'package:kahani/screens/onboarding/login_screen.dart';
-import 'package:kahani/screens/player/ad_break_screen.dart';
+import 'package:kahani/screens/onboarding/legal_notice.dart';
 import 'package:kahani/screens/player/next_up_overlay.dart';
 import 'package:kahani/screens/player/player_screen.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
@@ -343,6 +343,24 @@ class _Run {
     return found;
   }
 
+  // Overflow checks alone miss an ellipsis on an actionable label. A
+  // story synopsis may be shortened, a button must say what it does.
+  void checkLabels() {
+    final controls = find.byWidgetPredicate((w) => w is KButton || w.key == const ValueKey('home-search-hint'));
+    final labels = find.descendant(of: controls, matching: find.byType(RichText));
+    for (final element in labels.evaluate()) {
+      if (!(ModalRoute.of(element)?.isCurrent ?? true)) continue;
+      final paragraph = element.renderObject;
+      if (paragraph is! RenderParagraph || !paragraph.hasSize || !paragraph.didExceedMaxLines) continue;
+      record(
+        FlutterErrorDetails(
+          exception: 'truncated action: "${paragraph.text.toPlainText()}"',
+          library: 'responsive_matrix labels',
+        ),
+      );
+    }
+  }
+
   /// LAYOUT_SHOTS=/some/dir flutter test … saves a PNG of every screen
   /// (for eyeballing tablet / landscape layouts; images may still be
   /// placeholders because decoding is async in widget tests).
@@ -368,6 +386,7 @@ class _Run {
     try {
       await body();
       checkTapTargets();
+      checkLabels();
       await shot();
       if (shows != null && shows.evaluate().isEmpty) {
         record(FlutterErrorDetails(exception: 'driver: $name was not on screen', library: 'responsive_matrix driver'));
@@ -384,7 +403,104 @@ class _Run {
   }
 }
 
-Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hindi = false}) async {
+/// These routes need a long press or a specific library / sign-in state.
+/// Use actual taps and verify the destination, including the nested sheet.
+Future<void> _visitMenus(_Run run) async {
+  const s = S.en;
+  final tester = run.tester;
+  final sheet = find.byType(KBottomSheet);
+  final hold = find.byWidgetPredicate((w) => w is Pressable && w.onLongPress != null);
+  final instagram = find.byWidgetPredicate((w) => w is SectionHeader && w.title == s.fromInstagramRow);
+  Future<void> settle() => advance(tester, const Duration(milliseconds: 800));
+
+  Future<void> open(Finder finder, {bool long = false}) async {
+    // Build lazy Profile and Downloads rows before bringing them into
+    // view, including on very short landscape viewports.
+    if (finder.evaluate().isEmpty) {
+      final list = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down);
+      await tester.scrollUntilVisible(finder, 140, scrollable: list.first);
+    }
+    final target = finder.first;
+    await tester.ensureVisible(target);
+    await settle();
+    if (long) {
+      await tester.longPress(target.hitTestable());
+    } else {
+      await tester.tap(target.hitTestable());
+    }
+    await settle();
+  }
+
+  Future<void> library(String tab) async {
+    run.ctx.read<ShellController>().tab = AppTab.myList;
+    await settle();
+    await open(find.text(tab));
+  }
+
+  await run.visit('surprise me', () async {
+    await open(find.byType(SurpriseMe));
+    await settle();
+  }, shows: find.byType(StoryWheel));
+
+  await run.visit('from instagram grid', () async {
+    await open(find.descendant(of: instagram, matching: find.text(s.seeAll)));
+    await run.scrollAll();
+  }, shows: find.descendant(of: sheet, matching: find.byType(GridView)));
+
+  await run.visit('episode preview menu', () async {
+    await open(hold, long: true);
+    await run.scrollAll();
+  }, shows: find.descendant(of: sheet, matching: find.text(s.share)));
+
+  for (final tab in [s.tabSaved, s.tabDownloads]) {
+    await run.visit('$tab menu', () async {
+      await library(tab);
+      await open(hold, long: true);
+      await run.scrollAll();
+    }, shows: find.descendant(of: sheet, matching: find.text(s.remove)));
+  }
+
+  await run.visit('remove download confirmation', () async {
+    await library(s.tabDownloads);
+    await open(hold, long: true);
+    await open(find.descendant(of: sheet, matching: find.text(s.remove)));
+    await run.scrollAll();
+  }, shows: find.text(s.removeDownloadConfirm));
+
+  await run.visit('clear history confirmation', () async {
+    await library(s.tabHistory);
+    await open(find.text(s.clearHistory));
+    await run.scrollAll();
+  }, shows: find.text(s.clearHistoryConfirm));
+
+  await run.visit('appearance sheet', () async {
+    run.ctx.read<ShellController>().tab = AppTab.profile;
+    await settle();
+    await open(find.text(s.darkMode), long: true);
+    await run.scrollAll();
+  }, shows: find.text(s.themeSystem));
+
+  await run.visit('delete account confirmation', () async {
+    final auth = run.ctx.read<AuthService>();
+    if (!auth.isDemo) throw StateError('Matrix sign-in requires the local demo');
+    final result = auth.signInWithApple();
+    await settle();
+    await result;
+    run.ctx.read<ShellController>().tab = AppTab.profile;
+    await settle();
+    await open(find.text(s.deleteAccount));
+    await run.scrollAll();
+  }, shows: find.text(s.deleteAccountTitle));
+
+  await run.visit('sign out confirmation', () async {
+    run.ctx.read<ShellController>().tab = AppTab.profile;
+    await settle();
+    await open(find.text(s.signOut));
+    await run.scrollAll();
+  }, shows: find.text(s.signOutTitle));
+}
+
+Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hindi = false, bool dark = false}) async {
   final run = _Run(tester, d, scale, hindi: hindi);
   final previousOnError = FlutterError.onError;
   FlutterError.onError = run.record;
@@ -393,7 +509,13 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     // Phones: dark posters + notch. bootApp sets a 390x844 view; override it.
     await bootApp(
       tester,
-      storage: returningViewer,
+      storage: {
+        ...returningViewer,
+        if (dark) 'theme_mode_v3': 'dark',
+        // A completed local entry exercises both Downloads sheets. Its file
+        // is never opened and the removal prompt is always cancelled.
+        'downloads_v3': '{"mahabharat-untold-01":{"file":"mahabharat-untold-01.mp4","access":"free","bytes":12400000}}',
+      },
       seed: (p) async {
         for (var i = 1; i <= 8; i++) {
           await p.markCompleted('mahabharat-untold-0$i');
@@ -414,6 +536,8 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     addTearDown(tester.view.reset);
     tester.platformDispatcher.textScaleFactorTestValue = scale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pump(const Duration(milliseconds: 300));
+    await run.shot();
     await passSplash(tester);
     await advance(tester, const Duration(milliseconds: 600));
 
@@ -441,11 +565,26 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
             run.ctx.read<ShellController>().tab = tab;
           }
           await advance(tester, const Duration(milliseconds: 1500));
+          if (tab == AppTab.shorts && d.size.width == 300 && scale == 2 && !hindi) {
+            final clip = catalog.shorts.first;
+            final story = catalog.seriesById(clip.seriesId)!;
+            final part = catalog.episodeById(clip.episodeId)?.episodeNumber ?? 1;
+            final number = s.episodeOf(part, catalog.episodeCount(story)).toUpperCase();
+            final heading = find.text(story.titleFor(s.lang).toUpperCase()).first;
+            final line = find.text(number).first;
+            expect(tester.getSize(heading).width, greaterThan(60));
+            expect(tester.getBottomLeft(heading).dy, lessThanOrEqualTo(tester.getTopLeft(line).dy));
+          }
           if (tab == AppTab.myList) {
-            await run.scrollAll();
-            await run.tapText(s.tabDownloads);
-            await run.scrollAll();
-            await run.tapText(s.tabHistory);
+            for (final entry in {'saved': s.tabDownloads, 'downloads': s.tabHistory}.entries) {
+              run.screen = 'library ${entry.key}';
+              await run.scrollAll();
+              run.checkTapTargets();
+              run.checkLabels();
+              await run.shot();
+              await run.tapText(entry.value);
+            }
+            run.screen = 'library history';
           }
           if (tab != AppTab.shorts) await run.scrollAll();
         },
@@ -460,12 +599,22 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
       );
     }
 
-    // First-run Terms notice on Series / FromInsta / Interests (accepted on
-    // leave, so shown again for each).
-    Future<void> forgetLegal() => run.ctx.read<UserPrefs>().debugForgetLegal();
+    await run.visit('terms and privacy confirmation', () async {
+      await run.ctx.read<UserPrefs>().debugForgetLegal();
+      unawaited(confirmLegal(run.ctx));
+      await advance(tester);
+      for (final key in ['accept-terms', 'cancel-terms']) {
+        final choice = find.byKey(ValueKey(key));
+        expect(choice.hitTestable(), findsOneWidget, reason: key);
+        final rect = tester.getRect(choice);
+        expect(rect.top, greaterThanOrEqualTo(run.device.top), reason: key);
+        expect(rect.bottom, lessThanOrEqualTo(run.device.size.height - run.device.bottom + 0.5), reason: key);
+      }
+      await run.scrollAll();
+    }, shows: find.byKey(const ValueKey('accept-terms')));
+    await run.ctx.read<UserPrefs>().acceptLegal();
 
     await run.visit('series', () async {
-      await forgetLegal();
       if (hindi) {
         await run.push(const SeriesScreen(seriesId: 'mahabharat-untold'));
       } else {
@@ -495,7 +644,7 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
       await run.tapText(s.episodes);
       await advance(tester, const Duration(milliseconds: 800));
       await run.scrollAll();
-    }, shows: find.byType(PlayerScreen));
+    }, shows: find.byType(KBottomSheet));
 
     final ep9 = catalog.episodeById('mahabharat-untold-09')!;
     await run.visit('next-up', () async {
@@ -530,13 +679,11 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
           ),
         ),
       );
+      expect(find.text(last.titleFor(s.lang)), findsOneWidget);
+      expect(find.text('New episode tomorrow'), findsNothing);
+      expect(find.text('नया एपिसोड कल'), findsNothing);
       await run.scrollAll();
     }, shows: find.byType(NextUpOverlay));
-
-    await run.visit('ad-break (fallback)', () async {
-      await run.push(const AdBreakScreen(nextEpisodeId: 'mahabharat-untold-10', previewFallback: true));
-      await advance(tester, const Duration(seconds: 1));
-    }, shows: find.byType(AdBreakScreen));
 
     await run.visit('search (empty)', () async {
       await run.push(const SearchScreen());
@@ -555,31 +702,6 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
       }, shows: find.byType(SearchScreen));
     }
 
-    await run.visit('premium', () async {
-      await run.push(const PremiumScreen());
-      await run.scrollAll();
-    }, shows: find.byType(PremiumScreen));
-
-    for (final id in ['mahabharat-untold-11', 'monsoon-letters-04']) {
-      await run.visit('unlock sheet $id', () async {
-        if (hindi) {
-          unawaited(
-            showKSheet<bool>(
-              run.ctx,
-              builder: (_) => StringsScope(
-                strings: S.hi,
-                child: UnlockSheet(episodeId: id),
-              ),
-            ),
-          );
-        } else {
-          unawaited(AppNav.showUnlockSheet(run.ctx, id));
-        }
-        await advance(tester, const Duration(milliseconds: 1200));
-        await run.scrollAll();
-      }, shows: find.byType(UnlockSheet));
-    }
-
     for (final kb in [false, true]) {
       await run.visit('share sheet${kb ? ' (keyboard open)' : ''}', () async {
         unawaited(
@@ -592,7 +714,6 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     }
 
     await run.visit('from-insta', () async {
-      await forgetLegal();
       await run.push(const FromInstaScreen(episodeId: 'mahabharat-untold-02'));
       await run.scrollAll();
     }, shows: find.byType(FromInstaScreen));
@@ -606,7 +727,6 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
     }, shows: find.byType(TextField));
 
     await run.visit('interests', () async {
-      await forgetLegal();
       await run.push(const InterestsScreen());
       await run.scrollAll();
     }, shows: find.byType(InterestsScreen));
@@ -636,6 +756,21 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
         LoginScreen.debugPhoneLogin = null;
       }
     }, shows: find.byType(LoginScreen));
+
+    // The hidden menu labels inherit the root app language (English).
+    if (!hindi && (dark || scale == 2 || (scale == 1 && d.size.width == 390))) {
+      await _visitMenus(run);
+    }
+
+    // A first visit shares the search row with the reel-code ticket.
+    await run.visit('home with reel shortcut', () async {
+      await run.ctx.read<UserPrefs>().clearHistory();
+      if (hindi) await run.push(const Scaffold(body: HomeScreen()));
+      await advance(tester);
+      if (find.byKey(const ValueKey('home-search-hint')).evaluate().isEmpty) {
+        throw StateError('missing search action');
+      }
+    }, shows: find.byWidgetPredicate((w) => w is ReelCodePrompt && w.compact));
 
     run.screen = 'shutdown';
     await shutDown(tester);
@@ -715,6 +850,25 @@ void main() {
           timeout: const Timeout(Duration(minutes: 3)),
         );
       }
+    }
+  });
+
+  group('Dark Android', () {
+    for (final device in [_devices.first, _devices[5], _devices[9]]) {
+      final d = _Device(
+        '${device.name} dark free',
+        device.size,
+        device.dpr,
+        top: device.top,
+        bottom: device.bottom,
+        left: device.left,
+        right: device.right,
+      );
+      testWidgets(
+        d.name,
+        (tester) => _runMatrix(tester, d, d.size.width == 412 ? 1.0 : 2.0, dark: true),
+        timeout: const Timeout(Duration(minutes: 3)),
+      );
     }
   });
 

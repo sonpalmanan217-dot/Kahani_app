@@ -67,7 +67,7 @@ const SCRIPT = `
   var b=document.body;
   if(b.dataset.p==="other"&&/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)b.dataset.p="ios";
   var btn=document.getElementById("ios-install");
-  if(!btn)return;
+  if(!btn||!btn.hasAttribute("data-copy"))return;
   btn.addEventListener("click",function(e){
     var marker=btn.getAttribute("data-copy"),href=btn.getAttribute("href"),done=false;
     function go(){if(!done){done=true;location.href=href;}}
@@ -157,10 +157,10 @@ ${
   if (p.appStoreUrl) {
     const copy = target ? ` data-copy="${esc(clipboardMarker(target, p.origin ?? ""))}"` : "";
     ios = `<div class="p-ios">
-<a class="btn" id="ios-install" href="${esc(p.appStoreUrl)}"${copy}>${watchLabel}</a>
+<a class="btn" id="ios-install" href="${esc(p.appStoreUrl)}"${copy}>${target ? 'Copy link and get the app<span class="hi" lang="hi">लिंक कॉपी करें और ऐप पाएँ</span>' : watchLabel}</a>
 ${
   target
-    ? `${both("We'll open your story right after install.", "इंस्टॉल के बाद आपकी कहानी सीधे खुलेगी।", "note")}
+    ? `${both("After installing, paste the link in the app’s reel code field or reopen this page.", "इंस्टॉल करने के बाद रील कोड की जगह लिंक पेस्ट करें या यह पेज फिर खोलें।", "note")}
 <a class="btn2" href="${esc(appLink(target))}">${alreadyLabel}</a>`
     : ""
 }

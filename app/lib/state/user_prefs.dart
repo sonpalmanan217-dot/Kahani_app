@@ -42,13 +42,15 @@ class UserPrefs extends ChangeNotifier {
   static const _kLastPlayed = 'last_played_v3';
   static const _kDemoPremium = 'demo_premium_v3';
 
-  /// When the viewer first continued past the Terms & Privacy notice
+  /// When the viewer explicitly accepted the Terms & Privacy notice
   /// (ISO-8601, UTC). Bump the version if the Terms change materially so
   /// everyone sees the notice again.
-  static const kLegalAccepted = 'legal_accepted_v1';
+  // v1 counted dismissals. v2 used the previous audience and ad policy.
+  // v3 covered advertising and subscriptions. Ask again for the free terms.
+  static const kLegalAccepted = 'legal_accepted_v4';
 
-  /// "Share usage data" (Profile): our analytics + Crashlytics. On by default.
-  static const kShareUsage = 'share_usage_v1';
+  /// "Share usage data" (Profile): our analytics + Crashlytics. Explicit opt-in only.
+  static const kShareUsage = 'share_usage_opt_in_v4';
 
   late bool _onboardingDone;
   late List<String> _interests;
@@ -79,7 +81,7 @@ class UserPrefs extends ChangeNotifier {
     _days = (_p.getStringList(_kDays) ?? const []).toSet();
     _lastPlayed = _p.getString(_kLastPlayed);
     _legalAcceptedAt = _p.getString(kLegalAccepted);
-    _shareUsage = _p.getBool(kShareUsage) ?? true;
+    _shareUsage = _p.getBool(kShareUsage) ?? false;
   }
 
   static Map<String, int> _decodeIntMap(String? raw) {
@@ -149,9 +151,7 @@ class UserPrefs extends ChangeNotifier {
     await _p.setString(_kTheme, m.name);
   }
 
-  /// The viewer has seen the "By continuing you agree to our Terms and
-  /// Privacy Policy" notice and carried on (Interests, FromInsta, Series on a
-  /// first-open link, or Login). Shown until then.
+  /// The viewer explicitly agreed to the age and terms notice.
   bool get legalAccepted => _legalAcceptedAt != null;
 
   /// When [legalAccepted] was recorded (null if not yet).
@@ -356,6 +356,42 @@ class UserPrefs extends ChangeNotifier {
 
   bool get demoPremium => _p.getBool(_kDemoPremium) ?? false;
   Future<void> setDemoPremium(bool v) => _p.setBool(_kDemoPremium, v);
+
+  /// A previous viewer's choices must never seed a different person's
+  /// account. Drop the in-memory values and cancel any delayed flush before
+  /// notifying other listeners. Device preferences and setup stay in place.
+  void clearViewer() {
+    _flush?.cancel();
+    _flush = null;
+    _myList = {};
+    _likes = {};
+    _history = [];
+    _progress = {};
+    _completed = {};
+    _days = {};
+    _lastPlayed = null;
+    _interests = [];
+    _shareUsage = false;
+    _inProgress = null;
+    _streak = null;
+    for (final key in [
+      _kMyList,
+      _kLikes,
+      _kHistory,
+      _kProgress,
+      _kCompleted,
+      _kDays,
+      _kLastPlayed,
+      _kInterests,
+      _kDemoPremium,
+      'recent_searches_v3',
+      kShareUsage,
+      'share_usage_v1',
+    ]) {
+      unawaited(_p.remove(key));
+    }
+    notifyListeners();
+  }
 
   // ---- Account sync (lib/services/user_sync.dart) ----
 

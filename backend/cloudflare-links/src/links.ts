@@ -57,13 +57,9 @@ export function referrerFor(t: Target): string {
 }
 
 /**
- * Text copied to the iPhone clipboard; the app reads it once on first launch.
- * With the page's origin it is the share link itself (`https://<host>/k482`,
- * `https://<host>/e/<id>`): iOS can see that the clipboard holds a web URL
- * without the "Allow Paste" prompt (UIPasteboard.detectPatterns), so the app
- * can skip the read for installs that did not come from a share page.
- * Without an origin: the older `kahani:K482` / `kahani:e/<id>` marker (the app
- * accepts both).
+ * The share page copies this value only on an explicit installation tap.
+ * A viewer can paste the HTTPS story URL (or an older Kahani marker) into
+ * the reel code field. There is no clipboard lookup at app launch.
  */
 export function clipboardMarker(t: Target, origin = ""): string {
   const o = origin.replace(/\/+$/, "");

@@ -1,5 +1,0 @@
-// AdMob iOS app id, read by Info.plist (GADApplicationIdentifier = $(ADMOB_APP_ID)).
-// Default: Google's TEST app id. Replace with your own ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY
-// before an App Store build; it must belong to the same AdMob app as the ADMOB_*_IOS unit ids.
-// Note: in xcconfig files "//" starts a comment, so the id contains no slashes (only "~").
-ADMOB_APP_ID = ca-app-pub-3940256099942544~1458002511

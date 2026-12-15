@@ -224,7 +224,7 @@ void main() {
     List<Object?> sources(Analytics a) =>
         a.queued.where((e) => e['n'] == 'install_source').map((e) => (e['p'] as Map)['source']).toList();
 
-    test('Android referrer / iPhone clipboard', () async {
+    test('Android referrer / iPhone link', () async {
       final a = make(await _prefs())..appOpen(newViewer: true);
       expect(a.queued.first['p'], {'first': true});
       a.installChecked(link: Uri.parse('kahani://code/K482'));
@@ -233,7 +233,7 @@ void main() {
       final b = make(await _prefs(), platform: TargetPlatform.iOS)
         ..appOpen(newViewer: true)
         ..installChecked(link: Uri.parse('kahani://code/K482'));
-      expect(sources(b), ['clipboard']);
+      expect(sources(b), ['link']);
     });
 
     test('opened by a share link', () async {

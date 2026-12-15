@@ -125,7 +125,7 @@ class _KBottomSheetState extends State<KBottomSheet> {
     // every dark stage).
     final onSurface = !c.isLight;
     final bg = onSurface ? c.surface : c.bg;
-    final handle = c.border;
+    final handle = c.inkMuted.withValues(alpha: 0.42);
     final media = MediaQuery.of(context);
     // Content budget: 92% of the room above the keyboard, never under the
     // status bar. Same as before while the keyboard is down.
@@ -140,6 +140,7 @@ class _KBottomSheetState extends State<KBottomSheet> {
           onVerticalDragUpdate: widget.onDismiss == null
               ? null
               : (d) => setState(() => _drag = (_drag + d.delta.dy).clamp(0, 600)),
+          onVerticalDragCancel: () => setState(() => _drag = 0),
           onVerticalDragEnd: widget.onDismiss == null
               ? null
               : (d) {

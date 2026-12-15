@@ -4,9 +4,7 @@
 // loops in a settled screen) and no timers are left pending.
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kahani/config.dart';
 import 'package:kahani/design/widgets/widgets.dart';
-import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart' hide Thumb;
@@ -88,13 +86,6 @@ void main() {
     }
     // Dark label on the play gradient's darkest stop.
     expect(contrast(KAccent.onPlay, const Color(0xFFEC7F30)), greaterThan(4.5));
-  });
-
-  test('demo prices: ₹199/month, ₹999/year', () {
-    expect(AppConfig.demoPrices.monthly, '₹199');
-    expect(AppConfig.demoPrices.yearly, '₹999');
-    expect(AppConfig.demoPrices.savePercent, 58);
-    expect(S.en.perMonth(AppConfig.demoPrices.monthly), '₹199/mo');
   });
 
   test('Devanagari gets taller lines; Latin keeps the scale', () {

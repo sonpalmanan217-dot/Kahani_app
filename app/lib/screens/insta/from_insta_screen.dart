@@ -14,7 +14,6 @@ import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
-import '../onboarding/legal_notice.dart';
 
 /// Screen 16 · Arrived from an Instagram reel / share link: THE JUMP.
 ///
@@ -24,9 +23,7 @@ import '../onboarding/legal_notice.dart';
 /// Part 2 starts loading at once and the gradient Play button pops the
 /// moment it is ready. Below: the next parts already here.
 ///
-/// A share link on first open skips setup and lands here, so this is where a
-/// new viewer meets the Terms & Privacy notice ([LegalNotice], under Play);
-/// leaving the page (Play, a part, Close) records acceptance.
+/// AppNav checks the age and terms decision before opening a first-run link.
 class FromInstaScreen extends StatelessWidget {
   const FromInstaScreen({super.key, required this.episodeId});
 
@@ -84,7 +81,10 @@ class FromInstaScreen extends StatelessWidget {
 }
 
 /// Poster block: 62 % of the screen (mockup 523 of 844).
-double _posterHeight(BuildContext context) => (MediaQuery.sizeOf(context).height * 0.62).clamp(300.0, 600.0);
+double _posterHeight(BuildContext context) {
+  final fraction = KContentWidth.tight(context) ? 0.46 : 0.62;
+  return (MediaQuery.sizeOf(context).height * fraction).clamp(262.0, 600.0);
+}
 
 /// The body rises 96 dp into the poster's faded foot.
 const double _overlap = 96;
@@ -124,7 +124,7 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
     final ep = widget.episode;
     final access = context.read<AccessController>();
     if (!access.canPlay(ep)) {
-      // Locked: the player opens the unlock sheet. Nothing to load.
+      // An unavailable episode must never be preloaded.
       _settled = true;
       return;
     }
@@ -204,9 +204,14 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
     final title = episode.titleFor(l);
     final duration = formatDuration(episode.duration);
 
+    final compact = KContentWidth.tight(context, below: 380);
     final stops = <ThreadStop>[
-      if (n > 1) ThreadStop(label: '${s.partN(n - 1)} · ${s.threadOnInstagram}', state: SpineState.watched),
-      ThreadStop(label: '${s.partN(n)} · ${s.threadNow}', state: SpineState.current),
+      if (n > 1)
+        ThreadStop(
+          label: compact ? s.partN(n - 1) : '${s.partN(n - 1)} · ${s.threadOnInstagram}',
+          state: SpineState.watched,
+        ),
+      ThreadStop(label: compact ? s.partN(n) : '${s.partN(n)} · ${s.threadNow}', state: SpineState.current),
       if (next != null) ThreadStop(label: s.partN(partNumberOf(next)), state: _stateOf(access, next)),
     ];
 
@@ -268,10 +273,13 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
                       Row(
                         children: [
                           Flexible(
-                            child: KMetaLine([
-                              genre?.titleFor(l) ?? '',
-                              duration,
-                            ], style: KText.caption.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted)),
+                            child: KMetaLine(
+                              compact && episode.hasCode && genre != null
+                                  ? ['${genre.titleFor(l)}\n$duration']
+                                  : [genre?.titleFor(l) ?? '', duration],
+                              maxLines: 2,
+                              style: KText.caption.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted),
+                            ),
                           ),
                           if (episode.hasCode) ...[
                             const SizedBox(width: 12),
@@ -292,11 +300,10 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
                     style: KText.captionSoft.copyWith(color: c.inkMuted),
                   ),
                 ],
-                const LegalNotice(acceptOnLeave: true, padding: EdgeInsets.only(top: 12)),
                 if (series != null && nextParts.isNotEmpty) ...[
                   const SizedBox(height: 28),
                   _MoreHeader(
-                    title: s.partsAlreadyHere(partNumberOf(nextParts.first), partNumberOf(nextParts.last)),
+                    title: s.partsAlreadyHere([for (final e in nextParts) partNumberOf(e)]),
                     action: s.fullSeries,
                     onAction: () => AppNav.openSeries(context, series.id),
                   ),
@@ -332,8 +339,7 @@ class _ContentState extends State<_Content> with TickerProviderStateMixin {
 
 SpineState _stateOf(AccessController access, Episode e) => switch (access.gate(e)) {
   Gate.open => SpineState.open,
-  Gate.adOrPremium => SpineState.ad,
-  Gate.premiumOnly => SpineState.premium,
+  Gate.adOrPremium || Gate.premiumOnly => SpineState.upcoming,
   Gate.hidden => SpineState.upcoming,
 };
 
@@ -645,53 +651,45 @@ class _MoreHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Semantics(
-            header: true,
-            child: Text(
-              title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: KText.forText(KText.heading.copyWith(color: c.ink), title),
-            ),
-          ),
-        ),
-        Pressable(
-          onTap: onAction,
-          semanticLabel: action,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
-            child: Padding(
-              padding: const EdgeInsets.only(left: KSpace.s3),
-              child: Align(
-                alignment: Alignment.centerRight,
-                widthFactor: 1,
-                heightFactor: 1,
-                child: Text(
-                  action,
-                  maxLines: 1,
-                  style: KText.caption.copyWith(
-                    fontSize: 14,
-                    height: 20 / 14,
-                    fontWeight: FontWeight.w600,
-                    color: c.primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    final stack = KContentWidth.tight(context, below: 370);
+    final heading = Semantics(
+      header: true,
+      child: Text(title, style: KText.forText(KText.heading.copyWith(color: c.ink), title)),
     );
+    final link = Pressable(
+      onTap: onAction,
+      semanticLabel: action,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: KSize.tapTarget, minHeight: KSize.tapTarget),
+        child: Align(
+          alignment: stack ? Alignment.centerLeft : Alignment.centerRight,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            action,
+            style: KText.forText(
+              KText.caption.copyWith(fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w600, color: c.primary),
+              action,
+            ),
+          ),
+        ),
+      ),
+    );
+    return stack
+        ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [heading, link])
+        : Row(
+            children: [
+              Expanded(child: heading),
+              const SizedBox(width: KSpace.s3),
+              link,
+            ],
+          );
   }
 }
 
 /// A next part already in the app: 112×196 poster, veiled with a lock when
 /// locked, "PART 3" + its state at the foot. Tap → the player (which opens
-/// the unlock sheet for a locked part).
+/// unavailable parts are filtered by the catalog).
 class _PartCard extends StatelessWidget {
   const _PartCard({required this.episode});
 
@@ -707,21 +705,12 @@ class _PartCard extends StatelessWidget {
     final prefs = context.read<UserPrefs>();
     final gate = access.gate(episode);
     final locked = gate != Gate.open;
-    // Gold Premium look only where Premium can be bought (never on Android v1).
-    final premium = gate == Gate.premiumOnly || (gate == Gate.hidden && access.premiumAvailable);
     final n = partNumberOf(episode);
     final String state;
     if (prefs.isCompleted(episode.id)) {
       state = s.watched;
     } else {
-      state = switch (gate) {
-        Gate.open => episode.access == EpisodeAccess.free && !access.isExclusive(episode) ? s.free : s.readyToPlay,
-        Gate.adOrPremium => s.oneAdUnlocks(
-          access.adBatch(episode).where((e) => access.gate(e) == Gate.adOrPremium).length.clamp(1, 99),
-        ),
-        Gate.premiumOnly => s.premiumOnlyLabel,
-        Gate.hidden => access.premiumAvailable ? s.premiumOnlyLabel : s.lockedLabel,
-      };
+      state = locked ? s.lockedLabel : s.readyToPlay;
     }
     final progress = prefs.progressFraction(episode.id, episode.durationSec);
     const radius = BorderRadius.all(Radius.circular(KRadius.lg));
@@ -736,7 +725,6 @@ class _PartCard extends StatelessWidget {
             children: [
               VeilReveal(
                 locked: locked,
-                premium: premium,
                 lockSize: 22,
                 child: KImage(episode.poster, seed: episode.id, cacheWidth: KImage.cacheWidthFor(context, width)),
               ),
@@ -763,9 +751,7 @@ class _PartCard extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: KText.forText(
-                            KText.caption.copyWith(
-                              color: premium ? KAccent.goldOnBlack : Colors.white.withValues(alpha: 0.88),
-                            ),
+                            KText.caption.copyWith(color: Colors.white.withValues(alpha: 0.88)),
                             state,
                           ),
                         ),

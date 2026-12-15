@@ -106,7 +106,14 @@ class VideoRailButton extends StatelessWidget {
               style: style,
               child:
                   labelWidget ??
-                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: style),
+                  Padding(
+                    // Keep the label distinct from both the summary and screen edge.
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(label, maxLines: 1, textAlign: TextAlign.center, style: style),
+                    ),
+                  ),
             ),
           ],
         ),

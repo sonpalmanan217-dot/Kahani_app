@@ -30,16 +30,17 @@ import 'supabase_headers.dart';
 /// Off when there is no backend (demo) and in tests. Call sites use the
 /// global [Analytics.I] one-liners; before [Analytics.install] they do nothing.
 ///
-/// The viewer can opt out (Profile › "Share usage data", [allowed]): nothing
+/// Collection requires an opt-in (Profile › "Share usage data", [allowed]): nothing
 /// is queued or sent while that is off, and the waiting queue is deleted.
 ///
-/// Until the viewer continues past the first-run 18+/Terms notice ([held]),
+/// Until the viewer continues past the first-run Terms notice ([held]),
 /// events only wait in memory: nothing is saved or sent, and they are gone
 /// if the app closes first.
 class Analytics {
   Analytics(
     this._prefs, {
     required Future<String?> Function({bool forceRefresh}) accessToken,
+    this.viewerId,
     bool? enabled,
     bool allowed = true,
     bool held = false,
@@ -62,7 +63,12 @@ class Analytics {
        _clock = clock ?? DateTime.now {
     _allowed = allowed;
     _held = held;
-    _load();
+    _owner = viewerId?.call();
+    if (!_allowed) {
+      _discard();
+    } else if (viewerId == null || _owner != null) {
+      _load();
+    }
   }
 
   bool _held = false;
@@ -87,6 +93,7 @@ class Analytics {
   /// `--dart-define=ANALYTICS=false` turns analytics off.
   static const enabledByConfig = bool.fromEnvironment('ANALYTICS', defaultValue: true);
 
+  static const ownerKey = 'analytics_owner_v1';
   static const queueKey = 'analytics_queue_v1';
   static const seenKey = 'analytics_seen_v1';
   static const startedKey = 'analytics_started_v1';
@@ -106,7 +113,8 @@ class Analytics {
   static void install(Analytics? a) => _instance = a;
 
   Analytics._off()
-    : _prefs = null,
+    : viewerId = null,
+      _prefs = null,
       _token = _noToken,
       enabled = false,
       _allowed = false,
@@ -120,6 +128,12 @@ class Analytics {
       maxQueue = 0;
 
   static Future<String?> _noToken({bool forceRefresh = false}) async => null;
+
+  // Production supplies the Supabase user ID separately from its rotating
+  // token. A null ID while auth is restoring cannot own or send an event.
+  final String? Function()? viewerId;
+  String? _owner;
+  int _generation = 0;
 
   final SharedPreferences? _prefs;
   final Future<String?> Function({bool forceRefresh}) _token;
@@ -171,21 +185,51 @@ class Analytics {
   /// analytics record ([forget], best effort); turning it back on starts fresh.
   set allowed(bool v) {
     if (v == _allowed) return;
+    final wasOwner = viewerId == null || (_owner != null && viewerId!() == _owner);
     _allowed = v;
-    if (v) return;
+    if (v) {
+      _owner = viewerId?.call();
+      if (viewerId == null || _owner != null) _load();
+      return;
+    }
+    _discard();
+    if (enabled && wasOwner) unawaited(forget());
+  }
+
+  /// Rebind after auth changes. No old batch can migrate to a new token,
+  /// even if the previous account's sends finish after the switch.
+  void viewerChanged() {
+    if (viewerId == null) return;
+    final next = viewerId!();
+    if (_owner == next) return;
+    if (_owner != null) _discard();
+    _owner = next;
+    if (next != null && _allowed) _load();
+  }
+
+  /// Session teardown is a local reset, not a request to erase any
+  /// newly signed-in viewer's server analytics.
+  void clearViewer() {
+    _allowed = false;
+    _discard();
+  }
+
+  void _discard() {
+    _generation++;
     _queue.clear();
+    _started.clear();
     _pendingId = null;
-    _pendingCount = 0;
-    _firstOpen = false;
-    _installPending = false;
+    _pendingCount = _seq = 0;
+    _salt = '';
+    _firstOpen = _installPending = _forceRefresh = false;
+    _lastOpen = _backoffUntil = null;
     _saveTimer?.cancel();
     _saveTimer = null;
     final p = _prefs;
-    if (p != null && enabled) {
-      unawaited(p.remove(queueKey));
-      unawaited(p.remove(installPendingKey));
+    if (p == null || !enabled) return;
+    for (final key in [queueKey, startedKey, installPendingKey, saltKey, seenKey, ownerKey]) {
+      if (p.containsKey(key)) unawaited(p.remove(key));
     }
-    if (enabled) unawaited(forget());
   }
 
   /// Deletes the viewer's analytics record on the server (POST
@@ -194,16 +238,24 @@ class Analytics {
   /// e-mail route in the privacy policy. Waits for a batch already on its way,
   /// so that batch cannot re-create the record afterwards. Never throws.
   Future<bool> forget() async {
+    final generation = _generation;
+    final owner = _owner;
+    bool current() => generation == _generation && (viewerId == null || (owner != null && owner == viewerId!()));
     final client = _client;
     if (!enabled || client == null || _forgetEndpoint.isEmpty) return false;
     try {
       await _sending;
     } catch (_) {}
     try {
+      if (!current()) return false;
       final token = await _token();
-      if (token == null || token.isEmpty) return false;
+      if (!current() || token == null || token.isEmpty) return false;
       final res = await client
-          .post(Uri.parse(_forgetEndpoint), headers: supabaseHeaders(accessToken: token, json: true), body: '{}')
+          .post(
+            Uri.parse(_forgetEndpoint),
+            headers: supabaseHeaders(accessToken: token, json: true),
+            body: '{}',
+          )
           .timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) debugPrint('analytics_forget: HTTP ${res.statusCode}');
       return res.statusCode == 200;
@@ -214,15 +266,22 @@ class Analytics {
   }
 
   /// Configured on AND allowed by the viewer.
-  bool get _on => enabled && _allowed;
+  bool get _on {
+    if (!enabled || !_allowed) return false;
+    viewerChanged();
+    return viewerId == null || _owner != null;
+  }
 
   void _load() {
     final p = _prefs;
     if (p == null || !enabled) return;
     try {
-      final raw = _allowed ? p.getString(queueKey) : null;
-      // Opted out: a queue left from before is never sent.
-      if (!_allowed) unawaited(p.remove(queueKey));
+      if (viewerId != null && p.getString(ownerKey) != _owner) {
+        // Also reject pre-upgrade queues without an owner.
+        _discard();
+        unawaited(p.setString(ownerKey, _owner!));
+      }
+      final raw = p.getString(queueKey);
       if (raw != null) {
         final m = jsonDecode(raw) as Map<String, dynamic>;
         _seq = (m['seq'] as num?)?.toInt() ?? 0;
@@ -246,7 +305,7 @@ class Analytics {
         unawaited(p.setString(saltKey, _salt));
       }
     } catch (e) {
-      debugPrint('Analytics: bad queue, reset ($e)');
+      debugPrint('Analytics: bad queue, reset (${e.runtimeType})');
       _queue.clear();
     }
   }
@@ -295,15 +354,14 @@ class Analytics {
   }
 
   /// After the first-open install handoff (install_handoff.dart): [link] is
-  /// what the Play referrer (Android) or the clipboard marker (iPhone)
-  /// brought; [openedByLink] = the app was opened by a share link. Without
+  /// the Android Play referrer result. On iPhone there is no passive clipboard read; [openedByLink] = the app was opened by a share link. Without
   /// either, the source stays open until the viewer types an app code
   /// ('code') or leaves the app ('organic').
   void installChecked({Uri? link, bool openedByLink = false}) {
     if (!_on || !_firstOpen) return;
     _firstOpen = false;
     if (link != null) {
-      _sendInstallSource(_platform == TargetPlatform.iOS ? 'clipboard' : 'referrer');
+      _sendInstallSource(_platform == TargetPlatform.iOS ? 'link' : 'referrer');
     } else if (openedByLink) {
       _sendInstallSource('link');
     } else {
@@ -412,11 +470,12 @@ class Analytics {
   }
 
   Future<void> _send() async {
+    final generation = _generation;
     final until = _backoffUntil;
     if (until != null && _clock().isBefore(until)) return;
     try {
       final token = await _token(forceRefresh: _forceRefresh);
-      if (token == null || _queue.isEmpty || !_allowed) return;
+      if (!_on || _held || generation != _generation || token == null || token.isEmpty || _queue.isEmpty) return;
       _forceRefresh = false;
       final count = _pendingId != null ? math.min(_pendingCount, _queue.length) : math.min(maxBatch, _queue.length);
       if (_pendingId == null || count != _pendingCount) {
@@ -436,7 +495,7 @@ class Analytics {
           .timeout(const Duration(seconds: 15));
       // Opted out while this batch was on its way: the queue was already
       // deleted (and may hold new events if switched back on); leave it be.
-      if (!_allowed || _pendingId != sentId) return;
+      if (!_on || generation != _generation || _pendingId != sentId) return;
       final code = res.statusCode;
       if (code == 200 || code == 400 || code == 413) {
         // Counted (or never countable): drop it.
@@ -452,6 +511,7 @@ class Analytics {
       final retry = int.tryParse(res.headers['retry-after'] ?? '');
       _backoffUntil = _clock().add(code == 429 ? Duration(seconds: retry ?? 900) : Duration(seconds: retry ?? 60));
     } catch (e) {
+      if (generation != _generation) return;
       // Offline / slow: the queue stays for the next try.
       _backoffUntil = _clock().add(const Duration(seconds: 30));
     }

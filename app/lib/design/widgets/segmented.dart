@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../haptics.dart';
@@ -40,30 +42,58 @@ class KSegmented extends StatelessWidget {
     final h = height < scaler.scale(22) + 16 ? scaler.scale(22) + 16 : height;
     return Container(
       height: h,
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(color: track, borderRadius: BorderRadius.circular(KRadius.full)),
-      child: Stack(
-        children: [
-          AnimatedAlign(
-            duration: reduce ? Duration.zero : const Duration(milliseconds: 240),
-            curve: Curves.easeOut,
-            alignment: Alignment(n == 1 ? 0 : -1 + 2 * index / (n - 1), 0),
-            child: FractionallySizedBox(
-              widthFactor: 1 / n,
-              heightFactor: 1,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: thumb,
-                  borderRadius: BorderRadius.circular(KRadius.full),
-                  boxShadow: onDark ? null : c.cardShadow,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // Keep the same type size across the tabs. First give a longer
+          // word (Downloads) more room, then scale the whole set if needed.
+          final style = KText.bodyStrong;
+          final widths = <double>[];
+          for (final label in labels) {
+            final painter = TextPainter(
+              text: TextSpan(text: label, style: style),
+              textDirection: Directionality.of(context),
+              textScaler: scaler,
+              maxLines: 1,
+            )..layout();
+            widths.add(painter.width.ceilToDouble());
+            painter.dispose();
+          }
+          final room = box.maxWidth;
+          final equal = widths.reduce(math.max) + 12 <= room / n;
+          final total = widths.fold<double>(0, (sum, w) => sum + w);
+          final fit = ((room - 12 * n) / math.max(total, 1)).clamp(0.0, 1.0);
+          final gap = (room - total * fit) / n;
+          final starts = [0.0];
+          for (final w in widths) {
+            starts.add(starts.last + (equal ? room / n : w * fit + gap));
+          }
+          final fontSize = style.fontSize!;
+          final labelScaler = TextScaler.linear(scaler.scale(fontSize) * fit / fontSize);
+          return Stack(
+            children: [
+              AnimatedPositionedDirectional(
+                duration: reduce ? Duration.zero : const Duration(milliseconds: 240),
+                curve: Curves.easeOut,
+                start: starts[index],
+                width: starts[index + 1] - starts[index],
+                top: 4,
+                bottom: 4,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: thumb,
+                    borderRadius: BorderRadius.circular(KRadius.full),
+                    boxShadow: onDark ? null : c.cardShadow,
+                  ),
                 ),
               ),
-            ),
-          ),
-          Row(
-            children: [
               for (var i = 0; i < n; i++)
-                Expanded(
+                PositionedDirectional(
+                  start: starts[i],
+                  width: starts[i + 1] - starts[i],
+                  top: 0,
+                  bottom: 0,
                   child: Semantics(
                     button: true,
                     selected: i == index,
@@ -77,21 +107,18 @@ class KSegmented extends StatelessWidget {
                         onChanged(i);
                       },
                       child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: AnimatedDefaultTextStyle(
-                            duration: KMotion.micro,
-                            style: KText.bodyStrong.copyWith(color: i == index ? active : idle),
-                            child: Text(labels[i], maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler),
-                          ),
+                        child: AnimatedDefaultTextStyle(
+                          duration: KMotion.micro,
+                          style: style.copyWith(color: i == index ? active : idle),
+                          child: Text(labels[i], maxLines: 1, textScaler: labelScaler),
                         ),
                       ),
                     ),
                   ),
                 ),
             ],
-          ),
-        ],
+          );
+        },
       ),
     );
   }

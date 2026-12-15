@@ -1,10 +1,4 @@
-// A build without this platform's RevenueCat key (Android v1) must show no
-// Premium at all: no pill, crown, "Go Premium" row, price, upsell, Premium
-// option in the unlock sheet, Premium labels, and no exclusive series (not
-// even by link or app code). Premium-access parts of normal series are not
-// shown either: the server only opens them with Premium, so an ad must never
-// be offered for them (the rest of their series stays).
-// The positive test proves the same screens DO show Premium when it is on.
+// Restricted rows from older releases must never advertise an unavailable feature.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -18,12 +12,9 @@ import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/screens/home/home_screen.dart';
 import 'package:kahani/screens/insta/from_insta_screen.dart';
-import 'package:kahani/screens/money/premium_screen.dart';
-import 'package:kahani/screens/player/ad_break_screen.dart';
 import 'package:kahani/screens/player/player_screen.dart';
 import 'package:kahani/screens/search/search_screen.dart';
 import 'package:kahani/screens/series/series_screen.dart';
-import 'package:kahani/services/premium_service.dart';
 import 'package:kahani/state/access.dart';
 import 'package:kahani/state/catalog.dart';
 import 'package:kahani/state/rules.dart';
@@ -37,8 +28,7 @@ const s = S.en;
 /// "The Last Local" becomes a Premium exclusive (the demo feed has none).
 const _exclusiveId = 'last-train';
 
-/// "The Hill Road House": part 4 is `access: premium` in the demo feed,
-/// part 3 is `access: ad`.
+/// The fixture deliberately restricts parts 3 and 4 of The Hill Road House.
 const _premiumSeries = 'hill-road-house';
 const _premiumPart = 'hill-road-house-04';
 const _adPart = 'hill-road-house-03';
@@ -55,7 +45,13 @@ class _ExclusiveRepo implements ContentRepository {
       series: [
         for (final x in d.series) x.id == _exclusiveId ? Series.fromJson({...x.toJson(), 'exclusive': true}) : x,
       ],
-      episodes: d.episodes,
+      episodes: [
+        for (final e in d.episodes)
+          if (e.id == _adPart || e.id == _premiumPart)
+            Episode.fromJson({...e.toJson(), 'access': e.id == _adPart ? 'ad' : 'premium'})
+          else
+            e,
+      ],
       shorts: d.shorts,
     );
   }
@@ -131,7 +127,11 @@ List<String> _premiumLeaks(WidgetTester tester) {
   final leaks = <String>[];
   for (final t in _texts(tester)) {
     final lower = t.toLowerCase();
-    if (lower.contains('premium') || t.contains('प्रीमियम')) leaks.add('text "$t"');
+    if (RegExp(
+      r'\b(premium|subscribe|restore purchases|watch (one |a short |an )?ad|sponsored|report an ad)\b|प्रीमियम|विज्ञापन',
+    ).hasMatch(lower)) {
+      leaks.add('text "$t"');
+    }
     if (_price.hasMatch(t)) leaks.add('price "$t"');
     for (final title in _exclusiveTitles) {
       if (t.contains(title)) leaks.add('exclusive title "$title" in "$t"');
@@ -142,7 +142,6 @@ List<String> _premiumLeaks(WidgetTester tester) {
     ('CrownIcon', find.byType(CrownIcon)),
     ('ExclusiveBadge', find.byType(ExclusiveBadge)),
     ('crown icon', find.byIcon(Icons.workspace_premium_rounded)),
-    ('PremiumScreen', find.byType(PremiumScreen)),
   ]) {
     if (f.evaluate().isNotEmpty) leaks.add(name);
   }
@@ -189,15 +188,11 @@ Future<void> _back(WidgetTester tester) async {
 }
 
 void main() {
-  tearDown(() => PremiumService.debugAvailableOverride = null);
-
-  testWidgets('Premium unavailable: no Premium UI and no exclusive series anywhere', (tester) async {
-    PremiumService.debugAvailableOverride = false;
+  testWidgets('Free launch excludes ads, offers and restricted stories across navigation', (tester) async {
     await _boot(tester);
     final ctx = _ctx(tester);
     final catalog = ctx.read<Catalog>();
     final access = ctx.read<AccessController>();
-    expect(ctx.read<PremiumService>().available, isFalse);
     expect(access.premiumAvailable, isFalse);
     expect(_exclusiveTitles, contains('The Last Local'));
 
@@ -207,11 +202,10 @@ void main() {
     expect(catalog.byCode(_exclusiveCode), isNull);
     expect(catalog.shorts.where((x) => x.seriesId == _exclusiveId), isEmpty);
     expect(catalog.seriesById(_premiumSeries), isNotNull);
-    // A Premium-access part is not offered at all (no ad the server would
-    // refuse); its ad part is still there and takes an ad.
+    // Neither restriction may be bypassed or advertised in the free build.
     expect(catalog.episodeById(_premiumPart), isNull);
     expect(catalog.episodesOf(_premiumSeries).map((e) => e.id), isNot(contains(_premiumPart)));
-    expect(access.gate(catalog.episodeById(_adPart)!), Gate.adOrPremium);
+    expect(catalog.episodeById(_adPart), isNull);
     expect(
       gateFor(
         Episode.fromJson({'id': 'x', 'series_id': _premiumSeries, 'episode_number': 9, 'access': 'premium'}),
@@ -289,35 +283,13 @@ void main() {
     expect(find.text(s.watchOneAd), findsNothing);
     await advance(tester, const Duration(seconds: 3)); // toast gone
 
-    // Unlock sheet for an ad part of the same series: an ad, never Premium.
-    unawaited(AppNav.openPlayer(ctx, _adPart));
-    await advance(tester);
-    expect(find.text(s.watchShortAd).evaluate().length + find.text(s.watchOneAd).evaluate().length, 1);
-    expect(find.text(s.getPremium), findsNothing);
-    expect(_premiumLeaks(tester), isEmpty, reason: 'Premium UI in the unlock sheet');
-    await tester.tap(find.text(s.notNow));
+    await AppNav.openPlayer(ctx, _adPart);
     await advance(tester);
     expect(find.byType(PlayerScreen), findsNothing);
-
-    // Ad break (fallback layout): no "Watch without ads · Premium".
-    unawaited(
-      _nav(tester).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const AdBreakScreen(nextEpisodeId: _adPart, previewFallback: true),
-        ),
-      ),
-    );
-    await advance(tester, const Duration(milliseconds: 1200));
-    expect(find.byType(AdBreakScreen), findsOneWidget);
-    expect(find.text(s.watchWithoutAds), findsNothing);
-    expect(_premiumLeaks(tester), isEmpty, reason: 'Premium UI on the ad break');
-    await _back(tester);
-
-    // The paywall cannot be opened.
-    final paywall = AppNav.openPremium(ctx);
-    await advance(tester);
-    expect(await paywall, isFalse);
-    expect(find.byType(PremiumScreen), findsNothing);
+    expect(_premiumLeaks(tester), isEmpty);
+    for (final route in ['/premium', '/ad-break', '/unlock']) {
+      expect(onGenerateRoute(RouteSettings(name: route)), isNull);
+    }
 
     // Links and codes to the exclusive series do not open it.
     final seriesLink = AppNav.openLink(ctx, const LinkTarget(seriesId: _exclusiveId));
@@ -349,46 +321,6 @@ void main() {
       expect(_premiumLeaks(tester), isEmpty, reason: 'Premium UI for link $t');
       await _back(tester);
     }
-
-    expectNoErrors(tester);
-    await shutDown(tester);
-  });
-
-  testWidgets('Premium available: the same screens show Premium and the exclusive series', (tester) async {
-    PremiumService.debugAvailableOverride = true;
-    await _boot(tester);
-    final ctx = _ctx(tester);
-    final catalog = ctx.read<Catalog>();
-    final access = ctx.read<AccessController>();
-    expect(ctx.read<PremiumService>().available, isTrue);
-    expect(catalog.seriesById(_exclusiveId)?.exclusive, isTrue);
-    expect(catalog.byCode(_exclusiveCode)?.seriesId, _exclusiveId);
-    expect(access.gate(catalog.episodeById(_premiumPart)!), Gate.premiumOnly);
-
-    // Home: the header pill and the exclusive series on a shelf.
-    expect(find.byType(PremiumPill), findsOneWidget);
-    final (homeLeaks, homeSeen) = await _sweep(tester);
-    expect(homeLeaks, isNotEmpty);
-    expect(homeSeen.any((t) => t.contains('The Last Local')), isTrue);
-
-    // Profile: the Go Premium card.
-    await goToTab(tester, AppTab.profile);
-    await _sweep(tester);
-    expect(find.text(s.goPremium), findsOneWidget);
-    await goToTab(tester, AppTab.home);
-
-    // Unlock sheet for the Premium-access part offers Premium.
-    unawaited(AppNav.openPlayer(ctx, _premiumPart));
-    await advance(tester);
-    expect(find.text(s.getPremium), findsOneWidget);
-    await tester.tap(find.text(s.notNow));
-    await advance(tester);
-
-    // The exclusive series page with its gold badge.
-    unawaited(AppNav.openSeries(ctx, _exclusiveId));
-    await advance(tester, const Duration(seconds: 2));
-    expect(find.byType(ExclusiveBadge), findsWidgets);
-    await _back(tester);
 
     expectNoErrors(tester);
     await shutDown(tester);

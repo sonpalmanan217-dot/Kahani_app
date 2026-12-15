@@ -22,20 +22,104 @@ Future<void> openLegalPage(BuildContext context, Uri uri) async {
   if (!ok && context.mounted) AppNav.toast(context, S.of(context).couldNotOpen);
 }
 
-/// "By continuing, you confirm you are 18 or older and agree to our Terms
-/// and Privacy Policy. We collect app usage stats and crash reports…" on the
-/// first screen every new viewer sees
-/// (Interests, FromInsta / Series when a link skipped setup). Terms and
-/// Privacy Policy open [AppConfig.termsUri] / [AppConfig.privacyUri]; a link
-/// that is not configured is plain text, never a dead link.
-///
-/// Shown until [UserPrefs.legalAccepted]. The screen records acceptance when
-/// the viewer continues; with [acceptOnLeave] leaving the screen (Play, a
-/// part, Close…) counts as continuing too.
-class LegalNotice extends StatefulWidget {
-  const LegalNotice({super.key, this.acceptOnLeave = false, this.padding = EdgeInsets.zero});
+/// A decision must come from the affirmative button. Closing a sheet,
+/// following a link or disposing a screen never records acceptance.
+Future<bool> confirmLegal(BuildContext context) async {
+  final prefs = context.read<UserPrefs>();
+  if (prefs.legalAccepted) return true;
+  // A second deep link can arrive while a decision is already on screen.
+  if (_deciding[prefs] == true) return false;
+  _deciding[prefs] = true;
+  try {
+    final accepted = await showKSheet<bool>(context, builder: (_) => const _LegalSheet());
+    if (accepted != true || !context.mounted) return false;
+    await prefs.acceptLegal();
+    return true;
+  } finally {
+    _deciding[prefs] = null;
+  }
+}
 
-  final bool acceptOnLeave;
+final _deciding = Expando<bool>();
+
+/// Keep both choices in reach, including with large type and in landscape.
+/// If a keyboard leaves very little room, the entire sheet can scroll.
+class _LegalSheet extends StatelessWidget {
+  const _LegalSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final accept = KButton(
+      key: const ValueKey('accept-terms'),
+      label: s.agreeAndContinue,
+      onTap: () => Navigator.of(context).pop(true),
+    );
+    final cancel = KButton(
+      key: const ValueKey('cancel-terms'),
+      label: s.cancel,
+      variant: KButtonVariant.secondary,
+      onTap: () => Navigator.of(context).pop(false),
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final compact = bounds.maxHeight < 520 || KContentWidth.tight(context);
+        final sideBySide = bounds.maxWidth >= 480;
+        final actions = sideBySide
+            ? Row(
+                children: [
+                  Expanded(child: cancel),
+                  const SizedBox(width: 12),
+                  Expanded(child: accept),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [accept, const SizedBox(height: 8), cancel],
+              );
+        final copy = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                s.beforeWatching,
+                textAlign: TextAlign.center,
+                style: KText.forText(
+                  (compact ? KText.heading : KText.title).copyWith(color: context.colors.ink),
+                  s.beforeWatching,
+                ),
+              ),
+            ),
+            SizedBox(height: compact ? 8 : 14),
+            const LegalNotice(),
+          ],
+        );
+        final pinActions = bounds.maxHeight >= (sideBySide ? 164 : 236);
+        final content = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (pinActions) Flexible(child: SingleChildScrollView(child: copy)) else copy,
+            SizedBox(height: compact ? 10 : 16),
+            actions,
+          ],
+        );
+        return Padding(
+          padding: compact ? const EdgeInsets.fromLTRB(16, 4, 16, 10) : const EdgeInsets.fromLTRB(20, 10, 20, 18),
+          child: pinActions ? content : SingleChildScrollView(child: content),
+        );
+      },
+    );
+  }
+}
+
+/// The notice has no side effects. Terms and Privacy open the configured
+/// pages and remain plain text when no destination is available.
+class LegalNotice extends StatefulWidget {
+  const LegalNotice({super.key, this.padding = EdgeInsets.zero});
+
   final EdgeInsetsGeometry padding;
 
   @override
@@ -45,35 +129,15 @@ class LegalNotice extends StatefulWidget {
 class _LegalNoticeState extends State<LegalNotice> {
   late final TapGestureRecognizer _termsTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.termsUri);
   late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()..onTap = () => _open(AppConfig.privacyUri);
-  UserPrefs? _prefs;
-  bool _shown = false;
 
   void _open(Uri? uri) {
     if (uri != null) unawaited(openLegalPage(context, uri));
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _prefs ??= context.read<UserPrefs>();
-    // Another page pushed on top (a part, the series, a sheet) also counts as
-    // continuing: the viewer may never come back to pop this one.
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) _acceptLater();
-  }
-
-  /// Records acceptance outside the build / teardown (listeners rebuild).
-  void _acceptLater() {
-    final prefs = _prefs;
-    if (!widget.acceptOnLeave || !_shown || prefs == null || prefs.legalAccepted) return;
-    scheduleMicrotask(() => unawaited(prefs.acceptLegal()));
-  }
-
-  @override
   void dispose() {
     _termsTap.dispose();
     _privacyTap.dispose();
-    _acceptLater();
     super.dispose();
   }
 
@@ -81,7 +145,6 @@ class _LegalNoticeState extends State<LegalNotice> {
   Widget build(BuildContext context) {
     final accepted = context.select<UserPrefs, bool>((p) => p.legalAccepted);
     if (accepted) return const SizedBox.shrink();
-    _shown = true;
     final s = S.of(context);
     final c = context.colors;
     final terms = AppConfig.termsUri;
@@ -92,10 +155,7 @@ class _LegalNoticeState extends State<LegalNotice> {
       decoration: TextDecoration.underline,
       decorationColor: c.inkMuted,
     );
-    final style = KText.forText(
-      KText.caption.copyWith(fontSize: 12, height: 18 / 12, fontWeight: FontWeight.w400, color: c.inkMuted),
-      s.consentPrefix,
-    );
+    final style = KText.forText(KText.body.copyWith(fontSize: 14, height: 20 / 14, color: c.inkMuted), s.consentPrefix);
     return Padding(
       key: const ValueKey('legal-notice'),
       padding: widget.padding,
@@ -115,8 +175,8 @@ class _LegalNoticeState extends State<LegalNotice> {
               style: privacy == null ? null : linkStyle,
               recognizer: privacy == null ? null : _privacyTap,
             ),
-            TextSpan(text: s.termsSuffix),
-            TextSpan(text: s.consentUsageNote),
+            TextSpan(text: s.consentSuffix),
+            TextSpan(text: '\n\n${s.consentUsageNote.trimLeft()}'),
           ],
         ),
         textAlign: TextAlign.center,
