@@ -404,4 +404,54 @@ void main() {
     expect(PlatformExtras.lowRamFrom(meminfo: '', cores: 8), isFalse);
     expect(debugDefaultTargetPlatformOverride, isNull);
   });
+  test('a fresh retry (error or stalled start) gets a new token and the key file instead of ik=1', () async {
+    var calls = 0;
+    final tokens = VideoTokenService(
+      accessToken: ({bool forceRefresh = false}) async => 'jwt',
+      enabled: true,
+      functionsUrl: 'https://fn.example',
+      client: MockClient((req) async {
+        calls++;
+        return http.Response(
+          '{"url":"https://media.example/v/a/1/master.m3u8?t=T$calls","expires_at":4102444800,"watermark":false}',
+          200,
+        );
+      }),
+    );
+    final pool = VideoPool(tokens: tokens, platform: TargetPlatform.android);
+    // First start: never becomes ready (the page's first-frame watchdog
+    // gives up on it).
+    unawaited(pool.episode(_ep('a')).then<void>((_) {}, onError: (_) {}));
+    await _settle();
+    expect(Uri.parse(fake.sources[0]!).queryParameters['ik'], '1');
+    fake.autoInit = true;
+    await pool.episode(_ep('a'), fresh: true);
+    expect(calls, 2, reason: 'a fresh token, not the cached one');
+    final retry = Uri.parse(fake.sources[1]!);
+    expect(retry.queryParameters['t'], 'T2');
+    expect(retry.queryParameters['ik'], isNull, reason: 'plain key file on the retry');
+    expect(fake.disposed, contains(0), reason: 'the stalled player is dropped');
+    expect(pool.inlineKeyFor('a'), isFalse);
+    expect(pool.inlineKeyFor('b'), isTrue, reason: 'one bad video does not switch the inline key off');
+    await pool.episode(_ep('b'), fresh: true);
+    expect(pool.inlineKeyFor('b'), isFalse);
+    expect(
+      pool.inlineKeyFor('c'),
+      isTrue,
+      reason: 'error retries (a flaky network looks the same) never switch it off for every video',
+    );
+    await pool.episode(_ep('c'), fresh: true, stalled: true);
+    expect(pool.inlineKeyFor('d'), isTrue, reason: 'one stalled video is not enough');
+    await pool.episode(_ep('d'), fresh: true, stalled: true);
+    expect(pool.inlineKeyFor('e'), isFalse, reason: 'two videos stalled with ik=1: off for the session');
+    pool.dispose();
+  });
+
+  test('a fresh retry keeps a healthy, playing slot', () async {
+    fake.autoInit = true;
+    final pool = VideoPool();
+    final c = await pool.episode(_ep('a'));
+    expect(identical(await pool.episode(_ep('a'), fresh: true), c), isTrue);
+    pool.dispose();
+  });
 }

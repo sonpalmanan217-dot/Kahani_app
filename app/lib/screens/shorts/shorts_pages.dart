@@ -83,6 +83,10 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   bool _failed = false;
   bool _userPaused = false;
   int _token = 0;
+
+  /// The [_token] of the load on its way, if any.
+  int? _loadingToken;
+  bool get _loading => _loadingToken != null && _loadingToken == _token;
   int _autoRetries = 0;
   bool _healthy = false;
 
@@ -94,6 +98,18 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
 
   /// The video was ready when the page appeared: no fade from the poster.
   bool _instant = false;
+
+  /// The reel shows a picture (ready, and playing past 0:00 or preloaded).
+  bool _framed = false;
+
+  /// Last seen buffering state (the loading ring follows it).
+  bool _buffering = false;
+
+  /// No first frame [videoFirstFrameTimeout] after the reel should have
+  /// started: one retry with a fresh token and the plain key file.
+  Timer? _frameWatch;
+  bool _stallRetried = false;
+  final _played = VideoProgressWatch();
 
   /// Double-tap love: pops the heart even when already liked.
   int _likePop = 0;
@@ -169,6 +185,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     if (pre != null && pre.value.isInitialized && !pre.value.hasError) {
       _attach(pre);
       _instant = true;
+      _framed = true;
     }
     if (widget.active) {
       _apply();
@@ -200,6 +217,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       _detach();
       _resetWatch();
       _failed = false;
+      _stallRetried = false;
       _userPaused = false;
       _instant = false;
       _healthy = false;
@@ -229,6 +247,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
         _healthy = false;
         _firstFrameSent = false;
         _armed = false;
+        _stallRetried = false;
       }
       _apply();
     }
@@ -238,6 +257,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   void dispose() {
     if (widget.active) _saveOnLeave(ep.id);
     _guard?.cancel();
+    _frameWatch?.cancel();
     _hintTimer?.cancel();
     _controller?.removeListener(_onValue);
     _controller = null;
@@ -263,13 +283,55 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     if (identical(c, _controller)) return;
     _controller?.removeListener(_onValue);
     _controller = c..addListener(_onValue);
+    final v = c.value;
+    _framed = v.isInitialized && v.position > Duration.zero;
+    _buffering = v.isBuffering;
+    _played.reset();
     _syncProgress();
   }
 
   void _detach() {
     _controller?.removeListener(_onValue);
     _controller = null;
+    _framed = false;
+    _buffering = false;
     _progress.bind(null);
+  }
+
+  /// Watches for the first frame while the reel should be playing.
+  void _syncFrameWatch() {
+    final want = !QaScreens.posterOnly && widget.active && !_failed && !_userPaused && !_played.moved;
+    if (!want) {
+      _frameWatch?.cancel();
+      _frameWatch = null;
+    } else {
+      _frameWatch ??= Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+    }
+  }
+
+  /// Still no picture after [videoFirstFrameTimeout]: drop the player and
+  /// try once more with a fresh token and the key file; then the error.
+  /// A load still on its way (no player yet; the pool's load timeout ends
+  /// one that never gets ready) or a download still growing gets another
+  /// period instead.
+  void _onNoFirstFrame() {
+    _frameWatch = null;
+    if (!mounted || _played.moved || !widget.active || _failed || _userPaused) return;
+    final c = _controller;
+    if ((c == null && _loading) || (c != null && _played.keepWaiting(c.value))) {
+      _frameWatch = Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+      return;
+    }
+    if (c != null && c.value.isPlaying) unawaited(c.pause());
+    _dropPlayer();
+    if (!_stallRetried) {
+      _stallRetried = true;
+      unawaited(_load(fresh: true, stalled: true));
+      return;
+    }
+    _token++; // a load still on its way is ignored
+    PlaybackWakelock.set(this, false);
+    setState(() => _failed = true);
   }
 
   /// While this reel plays, re-check once a second that its controller is
@@ -327,13 +389,25 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     _apply();
   }
 
-  Future<void> _load() async {
+  /// Detaches the player and gives its pool slot back, so a `fresh` load
+  /// makes a new one (the pool keeps a slot that looks healthy).
+  void _dropPlayer() {
+    final c = _controller;
+    setState(_detach);
+    if (c != null && identical(_pool.peek(_key), c)) _pool.release(_key);
+  }
+
+  /// [fresh]: a retry after an error or a stalled start (a new token, the
+  /// plain key file; see [VideoPool.episode]). [stalled]: the retry after
+  /// [_onNoFirstFrame].
+  Future<void> _load({bool fresh = false, bool stalled = false}) async {
     if (QaScreens.posterOnly) return;
     final token = ++_token;
+    _loadingToken = token;
     try {
       // Same path as the episode player: offline copy or `video-token`
       // kind 'episode', from the saved position.
-      final c = await _pool.episode(ep, startAt: _prefs.positionOf(ep.id));
+      final c = await _pool.episode(ep, startAt: _prefs.positionOf(ep.id), fresh: fresh, stalled: stalled);
       if (!mounted || token != _token) return;
       setState(() {
         _attach(c);
@@ -349,6 +423,8 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       }
     } catch (_) {
       if (mounted && token == _token) setState(() => _failed = true);
+    } finally {
+      if (_loadingToken == token) _loadingToken = null;
     }
   }
 
@@ -370,7 +446,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       if (identical(_pool.peek(_key), c)) _pool.release(_key);
       if (widget.active && _autoRetries++ < 1) {
         setState(() {});
-        unawaited(_load());
+        unawaited(_load(fresh: true));
       } else {
         // The story bar stays (the story is still one tap away).
         setState(() => _failed = true);
@@ -378,6 +454,14 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       return;
     }
     _track(c, v);
+    if (_played.update(v)) _syncFrameWatch();
+    final framed = _framed || (v.isInitialized && v.position > Duration.zero);
+    if (framed != _framed || v.isBuffering != _buffering) {
+      setState(() {
+        _framed = framed;
+        _buffering = v.isBuffering;
+      });
+    }
     if (!_firstFrameSent && v.isInitialized && (_instant || v.position > Duration.zero)) {
       _firstFrameSent = true;
       widget.onFirstFrame?.call();
@@ -487,8 +571,10 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
 
   void _retry() {
     _autoRetries = 0;
+    _stallRetried = false;
+    _dropPlayer();
     setState(() => _failed = false);
-    unawaited(_load());
+    unawaited(_load(fresh: true));
   }
 
   // ---------------------------------------------------------------- gestures
@@ -498,7 +584,11 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   void _onTap() {
     _pausedBeforeTap = _userPaused;
     if (_hint) setState(() => _hint = false);
-    if (_failed) return;
+    if (_failed) {
+      // "Couldn't play. Tap to retry."
+      _retry();
+      return;
+    }
     // Still loading: a tap never pauses a reel before it starts; the
     // controls show for a moment instead.
     if (!_valid) {
@@ -659,6 +749,20 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     final sharp = _sharp = _sharp || widget.sharpPoster || widget.active || c != null;
     final paused = _userPaused && c != null;
     final controls = !_failed && (_pinned || _chrome.showsControls);
+    // Loading, buffering or no picture yet: the ring (after 280 ms; 400 ms
+    // for a stall mid-reel) and the sweep along the progress line.
+    final pictured = _instant || _framed;
+    final buffering = c != null && c.value.isBuffering;
+    final waiting = !QaScreens.posterOnly && widget.active && !_failed && (c == null || buffering || !pictured);
+    final ring = waiting && !_userPaused && !(controls && c != null);
+    // Starting: 280 ms; ready but the first frame is late: 1.2 s; a stall
+    // after the picture: 400 ms. A fast start shows nothing.
+    final ringDelay = c == null || (buffering && !pictured)
+        ? videoLoaderDelay
+        : buffering
+        ? videoStallDelay
+        : videoFrameWaitDelay;
+    _syncFrameWatch();
     // Clean view hides the bar while playing; pausing shows everything.
     final showBar = series != null && shown && (!clean || controls || _failed);
     final showPill = series != null && shown && (showBar || _pastContinue);
@@ -723,6 +827,12 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
               semanticTapHint: (paused ? s.play : s.pause).toLowerCase(),
               semanticActions: {CustomSemanticsAction(label: s.like): _like},
             ),
+            // Loading / stalled: the ring in the middle of the frame (never
+            // in the caption zone), never over the paused play glyph.
+            Center(
+              key: const ValueKey('loading'),
+              child: VideoLoadingRing(loading: ring, delay: ringDelay),
+            ),
 
             if (_failed)
               Align(
@@ -734,9 +844,9 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 32),
                       child: Text(
-                        s.videoError,
+                        s.videoErrorTapRetry,
                         textAlign: TextAlign.center,
-                        style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), s.videoError),
+                        style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), s.videoErrorTapRetry),
                       ),
                     ),
                     const SizedBox(height: KSpace.s3),
@@ -847,14 +957,14 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
 
             // Playback progress (ember), flush with the tab bar. Clean view
             // hides it while playing.
-            if (c != null && (!clean || controls))
+            if ((c != null || waiting) && (!clean || controls))
               Positioned(
                 key: const ValueKey('line'),
                 left: 0,
                 right: 0,
                 bottom: 0,
                 height: 3,
-                child: _ProgressLine(controller: c),
+                child: _ProgressLine(controller: c, loading: waiting),
               ),
           ],
         );
@@ -927,21 +1037,29 @@ class _VideoCover extends StatelessWidget {
 
 /// 3 dp ember progress; rebuilds only itself on each video tick.
 class _ProgressLine extends StatelessWidget {
-  const _ProgressLine({required this.controller});
-  final VideoPlayerController controller;
+  const _ProgressLine({required this.controller, this.loading = false});
+
+  /// Null while the reel loads (the line only sweeps).
+  final VideoPlayerController? controller;
+
+  /// Loading or stalled: the ember sweep.
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
+    final c = controller;
     return IgnorePointer(
       child: RepaintBoundary(
-        child: ValueListenableBuilder<VideoPlayerValue>(
-          valueListenable: controller,
-          builder: (context, v, _) {
-            final total = v.duration.inMilliseconds;
-            final f = total <= 0 ? 0.0 : (v.position.inMilliseconds / total).clamp(0.0, 1.0);
-            return EmberProgress(value: f, height: 3, radius: 0, onVideo: true);
-          },
-        ),
+        child: c == null
+            ? EmberProgress(value: 0, height: 3, radius: 0, onVideo: true, buffering: loading)
+            : ValueListenableBuilder<VideoPlayerValue>(
+                valueListenable: c,
+                builder: (context, v, _) {
+                  final total = v.duration.inMilliseconds;
+                  final f = total <= 0 ? 0.0 : (v.position.inMilliseconds / total).clamp(0.0, 1.0);
+                  return EmberProgress(value: f, height: 3, radius: 0, onVideo: true, buffering: loading);
+                },
+              ),
       ),
     );
   }

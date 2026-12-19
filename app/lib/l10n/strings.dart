@@ -86,11 +86,18 @@ class S {
   // onboarding (ui pass): one pick is enough now (Hindi stays dormant).
   String get interestsSub => _t("Pick at least one genre.", 'जो पसंद हो चुनें। हम इन्हें पहले दिखाएँगे।');
 
+  /// When more than one pick is needed: "Pick at least 2 genres."
+  String interestsSubN(int n) => _t('Pick at least $n genres.', 'कम से कम $n शैलियाँ चुनें।');
+
   /// "Continue (3)"
   String continueSelected(int n) => _t('Continue ($n)', 'आगे बढ़ें ($n)');
 
   /// "Pick 2 more"
   String pickMore(int n) => _t('Pick $n more', '$n और चुनें');
+
+  /// Nothing picked yet: "Pick a genre" / "Pick 2 genres" ("Pick 1 more"
+  /// read as if one was already needed on top).
+  String pickGenres(int n) => n <= 1 ? _t('Pick a genre', 'एक शैली चुनें') : _t('Pick $n genres', '$n शैलियाँ चुनें');
 
   /// Fallback genre names when the catalog has none (content genres carry their own titles).
   String genreName(String id) => switch (id) {
@@ -340,6 +347,13 @@ class S {
   /// "Swipe up for Episode 10"
   String swipeUpFor(int n) => _t('Swipe up for Episode $n', 'एपिसोड $n के लिए ऊपर स्वाइप करें');
   String get videoError => _t("Couldn't play this video.", 'वीडियो नहीं चल पाया।');
+
+  /// Screen readers: the video is loading (the ring over the story).
+  String get videoLoading => _t('Loading', 'लोड हो रहा है');
+
+  /// The error card / Stories error: the whole screen retries on a tap.
+  String get videoErrorTapRetry =>
+      _t("Couldn't play. Tap to retry.", 'वीडियो नहीं चल पाया। फिर से चलाने के लिए टैप करें।');
   String get videoLocked => _t('This episode is locked for your account.', 'यह एपिसोड आपके अकाउंट के लिए लॉक है।');
 
   /// Player, right after a purchase while the server hears about it.

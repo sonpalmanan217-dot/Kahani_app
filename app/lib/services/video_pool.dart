@@ -113,8 +113,24 @@ class VideoPool {
   /// (no buffering from 0:00) and a seek covers players that ignore that.
   /// Throws [VideoAccessDenied] when the server refuses the episode, and
   /// [VideoReleased] when it was released before it was ready.
-  Future<VideoPlayerController> episode(Episode e, {Duration startAt = Duration.zero}) async {
+  ///
+  /// [fresh]: a retry after an error or a stalled start. A slot that is not
+  /// playing well is dropped, the cached token is thrown away (a new one is
+  /// asked for) and this video stops using the inline key (`ik=1`, see
+  /// [withInlineKey]) for the rest of the session: its players read the key
+  /// file like any HLS player.
+  /// [stalled]: the retry is for a player that was ready but never played
+  /// forward. Only those count towards switching the inline key off for
+  /// every video ([inlineKeyFor]); network errors (which look the same as
+  /// any other player error) never do.
+  Future<VideoPlayerController> episode(
+    Episode e, {
+    Duration startAt = Duration.zero,
+    bool fresh = false,
+    bool stalled = false,
+  }) async {
     final key = e.id;
+    if (fresh) _freshStart(key, MediaKind.episode, e.id, stalled: stalled);
     _dropBroken(key);
     if (_slots.containsKey(key)) return _get(key, null, startAt: startAt);
     final gen = _genOf(key);
@@ -128,7 +144,7 @@ class VideoPool {
     final uri = src.direct ? src.uri : withStartOffset(src.uri, startAt, length: e.duration);
     return _get(
       key,
-      () => (_create(uri), src.watermark),
+      () => (_create(uri, inlineKey: inlineKeyFor(key)), src.watermark),
       startAt: startAt,
       kind: MediaKind.episode,
       expiresAt: src.expiresAt,
@@ -145,11 +161,37 @@ class VideoPool {
     _checkGen(key, gen);
     return _get(
       key,
-      () => (_create(src.uri, short: true), src.watermark),
+      () => (_create(src.uri, short: true, inlineKey: inlineKeyFor(key)), src.watermark),
       kind: MediaKind.short,
       expiresAt: src.expiresAt,
       loop: true,
     );
+  }
+
+  /// Keys whose players must not use the inline key (they failed or
+  /// stalled with it once).
+  final Set<String> _plainKey = {};
+
+  /// Keys whose players stalled (ready, "playing", no progress) and were
+  /// retried.
+  final Set<String> _stalled = {};
+
+  /// Two different videos stalled with the inline key: this phone's player
+  /// may not take `data:` keys at all, so no video uses them for the session.
+  bool _inlineKeyOff = false;
+
+  /// Whether a new player for [key] asks for the inline key.
+  bool inlineKeyFor(String key) => !_inlineKeyOff && !_plainKey.contains(key);
+
+  void _freshStart(String key, MediaKind kind, String id, {bool stalled = false}) {
+    final s = _slots[key];
+    if (s != null && (!s.done || s.failed || s.controller.value.hasError || !s.controller.value.isInitialized)) {
+      s.failed = true;
+      release(key);
+    }
+    tokens?.invalidate(kind, id);
+    _plainKey.add(key);
+    if (stalled && _stalled.add(key) && _stalled.length >= 2) _inlineKeyOff = true;
   }
 
   Future<PlaybackSource> _source(MediaKind kind, String id, String url) {
@@ -411,13 +453,13 @@ class VideoPool {
     return VideoPlayerController.networkUrl(m.uri!, formatHint: VideoFormat.hls, videoPlayerOptions: _opts);
   }
 
-  VideoPlayerController _create(Uri u, {bool short = false}) {
+  VideoPlayerController _create(Uri u, {bool short = false, bool inlineKey = true}) {
     final opts = short ? _shortOpts : _opts;
     if (u.scheme == 'asset') {
       return VideoPlayerController.asset(u.toString().substring(6), videoPlayerOptions: opts);
     }
     return VideoPlayerController.networkUrl(
-      withInlineKey(u, android: _android),
+      withInlineKey(u, android: _android && inlineKey),
       formatHint: u.path.endsWith('.m3u8') ? VideoFormat.hls : null,
       videoPlayerOptions: opts,
     );

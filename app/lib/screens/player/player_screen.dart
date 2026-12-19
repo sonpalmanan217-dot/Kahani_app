@@ -126,8 +126,16 @@ class _PlayerScreenState extends State<PlayerScreen> with RouteAware, WidgetsBin
     if (mounted) setState(() => _covered = true);
   }
 
+  /// Only a real trip to the background stops the story. `inactive` is the
+  /// window losing focus while still on screen: Android's own "Viewing full
+  /// screen" confirmation (shown when the bars hide), the notification
+  /// shade, a permission or call dialog, iOS Control Centre. Treating it as
+  /// background paused the story and brought the bars back, which removed
+  /// the confirmation, which gave the focus back, which hid the bars again:
+  /// a loop every ~2 s that kept the video from playing.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
     final bg = state != AppLifecycleState.resumed;
     if (bg != _backgrounded) setState(() => _backgrounded = bg);
   }
@@ -468,6 +476,16 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
   /// The video was ready when the page appeared (preloaded): no fade-in.
   bool _instant = false;
 
+  /// No first frame [videoFirstFrameTimeout] after the page started playing:
+  /// one retry with a fresh token and the plain key file ([_onNoFirstFrame]).
+  Timer? _frameWatch;
+  bool _stallRetried = false;
+  final _played = VideoProgressWatch();
+
+  /// Bumped by every load and by a stall retry, so an older load that
+  /// finishes late is ignored.
+  int _loadGen = 0;
+
   Episode get ep => widget.episode;
 
   @override
@@ -497,6 +515,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     }
     final st = _prefs.streak;
     _todayWasLit = st.week[st.todayIndex];
+    _stallRetried = false;
     _nearEnd = QaScreens.posterOnly && widget.next != null;
     if (!_userPaused) _chrome.hide();
     _revealTimer?.cancel();
@@ -561,6 +580,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
   void dispose() {
     _tick?.cancel();
     _retryTimer?.cancel();
+    _frameWatch?.cancel();
     _revealTimer?.cancel();
     _hintTimer?.cancel();
     PlayerSession.cleanView.removeListener(_onCleanView);
@@ -582,17 +602,71 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     _c?.removeListener(_onValue);
     _c = c..addListener(_onValue);
     _progress.bind(c);
+    _played.reset();
     // A new player has drawn nothing yet: the poster shows until it does.
     _hasFrame = c.value.isInitialized && c.value.position > Duration.zero;
   }
 
-  /// Retry button: a fresh round of automatic retries.
+  /// Retry button (or a tap anywhere on the error): a fresh round of
+  /// automatic retries.
   void _manualRetry() {
     _retries = 0;
+    _stallRetried = false;
     unawaited(_acquire());
   }
 
-  Future<void> _acquire({bool retry = false}) async {
+  /// Watches for the first frame while the page should be playing.
+  void _syncFrameWatch() {
+    final want =
+        !QaScreens.posterOnly &&
+        widget.active &&
+        !widget.locked &&
+        !_error &&
+        !_userPaused &&
+        !_ended &&
+        !_played.moved &&
+        _retryTimer == null;
+    if (!want) {
+      _frameWatch?.cancel();
+      _frameWatch = null;
+    } else {
+      _frameWatch ??= Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+    }
+  }
+
+  /// Still no picture after [videoFirstFrameTimeout] (a token the CDN
+  /// refuses without an error, an inline key the phone's player chokes on,
+  /// a decoder that never starts): drop this player and try once more with
+  /// a fresh token and the key file; then "Couldn't play" + Retry.
+  /// A load still on its way, or a download still growing, is not stuck: it
+  /// gets another period (the pool's load timeout ends a load that never
+  /// gets ready, with an error and the usual retries).
+  void _onNoFirstFrame() {
+    _frameWatch = null;
+    if (!mounted || _played.moved || !widget.active || widget.locked || _error || _userPaused || _ended) return;
+    final c = _c;
+    if ((c == null && _loading) || (c != null && _played.keepWaiting(c.value))) {
+      _frameWatch = Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+      return;
+    }
+    // The stuck player stops at once (its release disposes it later).
+    if (c != null && c.value.isPlaying) unawaited(c.pause());
+    // Whatever is still loading is abandoned.
+    _loadGen++;
+    _loading = false;
+    if (!_stallRetried) {
+      _stallRetried = true;
+      unawaited(_acquire(retry: true, stalled: true));
+      return;
+    }
+    _retries = 2; // no more automatic retries: show the error now
+    _pause();
+    _failed();
+  }
+
+  /// [stalled]: the retry after [_onNoFirstFrame] (counts towards switching
+  /// the inline key off, see [VideoPool.episode]).
+  Future<void> _acquire({bool retry = false, bool stalled = false}) async {
     if (QaScreens.posterOnly) return;
     var resumeAt = _prefs.positionOf(ep.id);
     final broken = retry || _error || (_c?.value.hasError ?? false);
@@ -619,21 +693,23 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     if (_loading) return;
     _retryTimer?.cancel();
     _retryTimer = null;
+    final gen = ++_loadGen;
     setState(() {
       _loading = true;
       _error = false;
       _denied = false;
     });
     try {
-      final c = await _pool.episode(ep, startAt: resumeAt);
-      if (!mounted) return;
+      // After a failure: a fresh token and the plain key file.
+      final c = await _pool.episode(ep, startAt: resumeAt, fresh: broken, stalled: stalled);
+      if (!mounted || gen != _loadGen) return;
       _attach(c);
       _loading = false;
       _releasedRetries = 0;
       setState(() {});
       _sync();
     } on VideoReleased {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       _loading = false;
       // Evicted / released while loading (fast swipes): ask again if this
       // page is still the one on screen.
@@ -643,7 +719,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
         setState(() {});
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       _loading = false;
       _failed(denied: e is VideoAccessDenied);
     }
@@ -742,6 +818,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
       if (!_error && _retryTimer == null && !_loading) _failed();
       return;
     }
+    if (_played.update(v)) _syncFrameWatch();
     _maybePreloadNext(v);
     if (v.isPlaying && !v.isBuffering) _maybeHint(v);
     final frame = _hasFrame || (v.isInitialized && v.position > Duration.zero);
@@ -828,7 +905,13 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
   /// Tap: pause and show everything, or play and clear the screen. Acts at
   /// once (the double-tap check runs after, see [_onDoubleTap]).
   void _onTap() {
-    if (widget.locked || _error) return;
+    if (widget.locked) return;
+    if (_error) {
+      // A tap anywhere retries, like the card's Retry (never for an episode
+      // the server refused: that cannot succeed).
+      if (!_denied) _manualRetry();
+      return;
+    }
     _pausedBeforeTap = _userPaused;
     if (_hint) setState(() => _hint = false);
     // While the episode is still loading a tap must never pause it: on a slow
@@ -978,10 +1061,19 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     final next = widget.next;
     // Last visible part of a series that plans more: NextUp says so.
     final moreComing = context.select<Catalog, bool>((cat) => cat.morePartsComing(ep));
-    // Loading or buffering: an ember sweep along the progress line (no
-    // spinner over the story).
+    // Loading, buffering or no picture yet: an ember sweep along the
+    // progress line, and (after a short delay) the loading ring.
+    final pictured = _instant || _hasFrame;
+    final buffering = ready && c.value.isBuffering;
     final waiting =
-        !QaScreens.posterOnly && widget.active && !widget.locked && !_error && (!ready || c.value.isBuffering);
+        !QaScreens.posterOnly && widget.active && !widget.locked && !_error && (!ready || buffering || !pictured);
+    // Starting: 280 ms; ready but the first frame is late: 1.2 s; a stall
+    // after the picture: 400 ms. A fast start shows nothing.
+    final ringDelay = !ready || (buffering && !pictured)
+        ? videoLoaderDelay
+        : buffering
+        ? videoStallDelay
+        : videoFrameWaitDelay;
     final paused = _userPaused && !_ended && !widget.locked && !_error;
     final pinned = chromePinned(context);
     final clean = PlayerSession.cleanView.value;
@@ -989,8 +1081,14 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     final forced = widget.locked || _error;
     final controls = !_ended && (pinned || forced || _chrome.showsControls);
     final band = !controls && !_ended && !widget.locked && !_error;
-    // Bars hide while the story plays; back on pause, cover and end.
+    // The ring: never over the paused play glyph (the seek bar shows the
+    // loading state there).
+    final ring = waiting && !paused && !_ended && !(controls && ready);
+    // Bars hide while the story plays; back on pause, cover and end. Set
+    // once per change (PlayerSystemUi ignores repeats), never by buffering,
+    // progress, the reveal or the chrome peek.
     PlayerSystemUi.set(this, widget.active && !_userPaused && !_ended && !forced && !pinned);
+    _syncFrameWatch();
 
     // Unless cover would crop only a sliver (16:9 phones), the whole video
     // shows over a soft poster: the art runs to its edges.
@@ -1080,6 +1178,14 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
             if (next != null) CustomSemanticsAction(label: s.nextPart): widget.onSwipeNext,
             if (widget.hasPrevious) CustomSemanticsAction(label: s.previousPart): widget.onSwipePrev,
           },
+        ),
+      ),
+      // Loading / stalled: the ring in the middle of the frame (below the
+      // caption zone's 22 %), after 280 ms (400 ms for a stall mid-story).
+      Positioned.fill(
+        key: const ValueKey('loading'),
+        child: Center(
+          child: VideoLoadingRing(loading: ring, delay: ringDelay),
         ),
       ),
       // The error card.

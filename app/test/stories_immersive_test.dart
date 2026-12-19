@@ -38,6 +38,12 @@ class _FakeVideo extends VideoPlayerPlatform {
   final playing = <int>{};
   final speeds = <int, double>{};
 
+  int get created => _next;
+
+  /// Slow network: players stay loading until [holdInit] is cleared (held
+  /// ones never initialise).
+  bool holdInit = false;
+
   @override
   Future<void> init() async {}
   @override
@@ -48,14 +54,18 @@ class _FakeVideo extends VideoPlayerPlatform {
   int _open() {
     final id = _next++;
     late final StreamController<VideoEvent> c;
+    final hold = holdInit;
     c = StreamController<VideoEvent>(
-      onListen: () => c.add(
-        VideoEvent(
-          eventType: VideoEventType.initialized,
-          duration: const Duration(seconds: 90),
-          size: const Size(1080, 1920),
-        ),
-      ),
+      onListen: () {
+        if (hold) return;
+        c.add(
+          VideoEvent(
+            eventType: VideoEventType.initialized,
+            duration: const Duration(seconds: 90),
+            size: const Size(1080, 1920),
+          ),
+        );
+      },
     );
     streams[id] = c;
     return id;
@@ -540,5 +550,83 @@ void main() {
       }
     }
     tester.platformDispatcher.clearTextScaleFactorTestValue();
+  });
+  testWidgets('loading: a centred ring (Loading) after 280 ms on a slow reel, the line sweeps; gone with the picture', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    fake.holdInit = true;
+    await _open(tester);
+    final ring = find.descendant(of: _page, matching: find.byType(CircularProgressIndicator));
+    expect(ring, findsOneWidget);
+    expect(find.bySemanticsLabel(s.videoLoading), findsOneWidget);
+    final page = _pageRect(tester);
+    final zone = captionZone(videoFrameRect(page.size));
+    final r = tester.getRect(ring);
+    expect(r.top - page.top, greaterThan(zone.bottom), reason: 'never in the caption zone');
+    expect(r.center.dx, closeTo(page.center.dx, 1));
+    expect(r.center.dy, closeTo(page.center.dy, 1));
+    expect(
+      find.descendant(of: _page, matching: find.byWidgetPredicate((w) => w is EmberProgress && w.buffering)),
+      findsOneWidget,
+      reason: 'the progress line sweeps while loading',
+    );
+    expect(find.descendant(of: _page, matching: find.byType(VideoLoadingRing)).hitTestable(), findsNothing);
+    semantics.dispose();
+    await shutDown(tester);
+  });
+
+  testWidgets('loading: a playing reel shows no ring; a stall shows it after 400 ms', (tester) async {
+    fake.positions[0] = const Duration(milliseconds: 300);
+    await _open(tester);
+    final ring = find.descendant(of: _page, matching: find.byType(CircularProgressIndicator));
+    expect(fake.playing, {0});
+    expect(ring, findsNothing);
+    fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await advance(tester, const Duration(milliseconds: 300));
+    expect(ring, findsNothing, reason: 'a hiccup shows nothing');
+    await advance(tester, const Duration(milliseconds: 200));
+    expect(ring, findsOneWidget);
+    fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+    await advance(tester, const Duration(milliseconds: 100));
+    expect(ring, findsNothing);
+    await shutDown(tester);
+  });
+
+  testWidgets('ready but no progress in 12 s: a new player with a fresh start, then "Couldn\'t play. Tap to retry"', (
+    tester,
+  ) async {
+    // Ready and "playing", but the position never moves: the pool would
+    // keep this healthy-looking slot, so the page must give it back.
+    await _open(tester);
+    final first = fake.created;
+    expect(fake.playing, {first - 1});
+    await advance(tester, const Duration(seconds: 10, milliseconds: 200));
+    expect(fake.created, first + 1, reason: 'a new player, not the stuck one again');
+    expect(fake.playing, {first});
+    expect(find.text(s.videoErrorTapRetry), findsNothing);
+    await advance(tester, const Duration(seconds: 12));
+    expect(find.text(s.videoErrorTapRetry), findsOneWidget);
+    expect(find.descendant(of: _page, matching: find.byType(CircularProgressIndicator)), findsNothing);
+    expect(fake.created, first + 1, reason: 'no endless retries');
+    expect(fake.playing, isEmpty);
+    fake.positions[first + 1] = const Duration(milliseconds: 300);
+    await tester.tapAt(_middle(tester) + const Offset(0, 120));
+    await advance(tester, const Duration(seconds: 1));
+    expect(fake.created, first + 2, reason: 'a tap retries with a new player too');
+    expect(find.text(s.videoErrorTapRetry), findsNothing);
+    expect(fake.playing, contains(first + 1));
+    await shutDown(tester);
+  });
+
+  testWidgets('a slow reel that is still loading is never thrown away', (tester) async {
+    fake.holdInit = true;
+    await _open(tester);
+    final first = fake.created;
+    await advance(tester, const Duration(seconds: 30));
+    expect(fake.created, first, reason: 'left to the pool\'s own load timeout');
+    expect(find.text(s.videoErrorTapRetry), findsNothing);
+    expect(find.descendant(of: _page, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
+    await shutDown(tester);
   });
 }

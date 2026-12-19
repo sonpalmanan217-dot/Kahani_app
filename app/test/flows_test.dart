@@ -24,7 +24,7 @@ void main() {
     expect(find.text(s.chooseLanguageTitle), findsNothing);
 
     // CTA stays disabled until a genre is picked.
-    expect(find.text(s.pickMore(1)), findsOneWidget);
+    expect(find.text(s.pickGenres(1)), findsOneWidget);
     for (final g in ['Mythology', 'Suspense', 'Horror']) {
       await tester.ensureVisible(find.text(g).first);
       await tester.pump();

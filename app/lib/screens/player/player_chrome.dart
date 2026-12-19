@@ -614,6 +614,221 @@ class VideoHairline extends StatelessWidget {
   );
 }
 
+// ==================================================================== loading
+
+/// A start faster than this shows no loading ring at all.
+const videoLoaderDelay = Duration(milliseconds: 280);
+
+/// A stall after the first frame shows the ring only once it lasts this long
+/// (a hiccup between two segments shows nothing).
+const videoStallDelay = Duration(milliseconds: 400);
+
+/// Ready and playing but no picture yet (the poster still shows): the ring
+/// waits this long, as the first frame normally lands within ~0.5 s.
+const videoFrameWaitDelay = Duration(milliseconds: 1200);
+
+/// A ready player that has not played forward by then (or a player error):
+/// the page retries once with a fresh token and the plain key file, then
+/// shows "Couldn't play". Loading and growing downloads are not counted, see
+/// [VideoProgressWatch.keepWaiting].
+const videoFirstFrameTimeout = Duration(seconds: 12);
+
+/// Watches a playing video for real progress: the position moving forward by
+/// a playback-sized step (a seek or a resume jump does not count), so a
+/// player that is "playing" without ever drawing a frame is caught.
+class VideoProgressWatch {
+  Duration? _last;
+  bool _moved = false;
+  Duration _buffered = Duration.zero;
+
+  /// The video has played forward since [reset].
+  bool get moved => _moved;
+
+  void reset() {
+    _last = null;
+    _moved = false;
+    _buffered = Duration.zero;
+  }
+
+  /// At a [videoFirstFrameTimeout] check: true = give the start another
+  /// period instead of retrying. A player that is not initialised yet is
+  /// still loading (the pool's own load timeout ends that one with an error),
+  /// and a buffering one whose download grew since the last check is slow,
+  /// not stuck: weak networks keep what they already fetched. Only a ready
+  /// player that neither plays forward nor downloads is retried.
+  bool keepWaiting(VideoPlayerValue v) {
+    if (!v.isInitialized) return true;
+    var end = Duration.zero;
+    for (final r in v.buffered) {
+      if (r.end > end) end = r.end;
+    }
+    final grew = end > _buffered;
+    _buffered = end;
+    return v.isBuffering && grew;
+  }
+
+  /// Feeds a controller value; returns true when [moved] just turned true.
+  bool update(VideoPlayerValue v) {
+    if (_moved || !v.isInitialized) return false;
+    final p = v.position;
+    final last = _last;
+    _last = p;
+    if (last == null || !v.isPlaying) return false;
+    final step = p - last;
+    if (step > Duration.zero && step <= const Duration(seconds: 2)) {
+      _moved = true;
+      return true;
+    }
+    return false;
+  }
+}
+
+/// The loading state over a story: a 38 dp ring (white at 85 %) on a soft
+/// dark 56 dp disc, centred on the frame (never in the caption zone). It
+/// appears only after [delay] of [loading], so a fast start shows nothing,
+/// and goes at once when loading ends. Reduce motion: a still ring. Screen
+/// readers hear "Loading" (a live region). Never takes a touch.
+class VideoLoadingRing extends StatefulWidget {
+  const VideoLoadingRing({super.key, required this.loading, this.delay = videoLoaderDelay});
+
+  final bool loading;
+  final Duration delay;
+
+  @override
+  State<VideoLoadingRing> createState() => _VideoLoadingRingState();
+}
+
+class _VideoLoadingRingState extends State<VideoLoadingRing> {
+  Timer? _timer;
+  bool _shown = false;
+
+  /// How long this loading spell has been waited out so far (the delay may
+  /// change meanwhile: loading → no frame yet → stalled).
+  Duration _waited = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  /// The delay got shorter while waiting (no picture yet → buffering): the
+  /// ring shows by then even if the running [_timer] would end later.
+  Timer? _sooner;
+
+  @override
+  void didUpdateWidget(VideoLoadingRing old) {
+    super.didUpdateWidget(old);
+    if (old.loading != widget.loading || old.delay != widget.delay) _sync();
+    if (widget.delay > old.delay) {
+      _sooner?.cancel();
+      _sooner = null;
+    }
+    if (widget.loading && !_shown && _timer != null && widget.delay < old.delay) {
+      // At least [_waited] has passed already (the running timer's own part
+      // is not counted, so this is never earlier than the new delay).
+      _sooner?.cancel();
+      final left = widget.delay - _waited;
+      if (left <= Duration.zero) {
+        _show();
+      } else {
+        _sooner = Timer(left, () {
+          _sooner = null;
+          if (mounted && widget.loading && !_shown) setState(_show);
+        });
+      }
+    }
+  }
+
+  void _show() {
+    _timer?.cancel();
+    _timer = null;
+    _sooner?.cancel();
+    _sooner = null;
+    _shown = true;
+  }
+
+  void _sync() {
+    if (!widget.loading) {
+      _timer?.cancel();
+      _timer = null;
+      _sooner?.cancel();
+      _sooner = null;
+      _shown = false;
+      _waited = Duration.zero;
+      return;
+    }
+    if (_shown || _timer != null) return;
+    _wait(widget.delay - _waited);
+  }
+
+  void _wait(Duration d) {
+    if (d <= Duration.zero) {
+      _show();
+      return;
+    }
+    _timer = Timer(d, () {
+      _timer = null;
+      _waited += d;
+      if (!mounted || !widget.loading) return;
+      final left = widget.delay - _waited;
+      if (left > Duration.zero) {
+        _wait(left);
+      } else {
+        setState(_show);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _sooner?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_shown) return const SizedBox.shrink();
+    final still = context.reduceMotion;
+    final ring = Container(
+      width: 56,
+      height: 56,
+      decoration: const BoxDecoration(color: Color(0x66000000), shape: BoxShape.circle),
+      alignment: Alignment.center,
+      child: SizedBox.square(
+        dimension: 38,
+        child: CircularProgressIndicator(
+          // Reduce motion: a still three-quarter ring on a faint track.
+          value: still ? 0.75 : null,
+          strokeWidth: 3,
+          strokeCap: StrokeCap.round,
+          color: const Color(0xD9FFFFFF),
+          backgroundColor: still ? const Color(0x33FFFFFF) : Colors.transparent,
+        ),
+      ),
+    );
+    return IgnorePointer(
+      child: Semantics(
+        key: const ValueKey('video-loading'),
+        container: true,
+        liveRegion: true,
+        label: S.of(context).videoLoading,
+        child: ExcludeSemantics(
+          child: still
+              ? ring
+              : TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 160),
+                  builder: (context, t, child) => Opacity(opacity: t, child: child),
+                  child: ring,
+                ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A short line or pill in the bottom band (part reveal, first-time hint,
 /// 2×). [boxed] = on a 55 % black pill (hint, 2×) for 4.5:1 contrast.
 class VideoBandLabel extends StatelessWidget {

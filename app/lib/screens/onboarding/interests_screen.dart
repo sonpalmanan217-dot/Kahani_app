@@ -15,7 +15,7 @@ import 'onboarding_widgets.dart';
 
 /// 03 Interests (Jump Cut, follows the theme: paper by default), step 1 of
 /// 2. An adaptive grid of genre art tiles with art-tinted shadows; pick at
-/// least [_minPicks] to continue (→ Login), or Skip (finishes setup straight
+/// least [interestPicksNeeded] to continue (→ Login), or Skip (finishes setup straight
 /// to Home). "Came from Instagram?" opens the part for a reel code instead:
 /// it sits under the title. Continue, Skip and a reel code all require the
 /// same explicit confirmation before a new viewer can start watching.
@@ -27,6 +27,16 @@ class InterestsScreen extends StatefulWidget {
 }
 
 const _minPicks = 1;
+
+/// Genres a viewer must pick to continue: [preferred], but never more than
+/// the genres that have a story to watch ([available]; the whole grid when
+/// none is known yet), so a small catalog (one genre at launch) is never a
+/// dead end that only Skip gets out of.
+@visibleForTesting
+int interestPicksNeeded({required int available, required int shown, int preferred = _minPicks}) {
+  final cap = available > 0 ? available : shown;
+  return math.max(0, math.min(preferred, cap));
+}
 
 class _Topic {
   const _Topic(this.id, this.primary, this.art);
@@ -55,8 +65,11 @@ class _InterestsScreenState extends State<InterestsScreen> {
 
   Future<void> _continue() => _proceed(skip: false);
 
+  /// Picks needed with the catalog on screen ([interestPicksNeeded]).
+  int _needed = _minPicks;
+
   Future<void> _proceed({required bool skip}) async {
-    if (_saving || (!skip && _picked.length < _minPicks)) return;
+    if (_saving || (!skip && _picked.length < _needed)) return;
     setState(() => _saving = true);
     try {
       if (!await confirmLegal(context) || !mounted) return;
@@ -84,8 +97,11 @@ class _InterestsScreenState extends State<InterestsScreen> {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final topics = _topics(context, s);
+    // Genres with at least one visible story (0 before the catalog loads).
+    final available = context.select<Catalog, int>((c) => c.genres.where((g) => c.byGenre(g.id).isNotEmpty).length);
+    final needed = _needed = interestPicksNeeded(available: available, shown: topics.length);
     final n = _picked.where((id) => topics.any((t) => t.id == id)).length;
-    final ready = n >= _minPicks;
+    final ready = n >= needed;
     // First screen of setup: no back button unless something is underneath.
     final canPop = Navigator.of(context).canPop();
     final top = MediaQuery.paddingOf(context).top;
@@ -98,7 +114,11 @@ class _InterestsScreenState extends State<InterestsScreen> {
       gap: compact ? 12 : 20,
       stickyFooter: true,
       footer: OnboardingCta(
-        label: ready ? s.continueSelected(n) : s.pickMore(_minPicks - n),
+        label: ready
+            ? s.continueSelected(n)
+            : n == 0
+            ? s.pickGenres(needed)
+            : s.pickMore(needed - n),
         busy: _saving,
         onTap: ready ? _continue : null,
       ),
@@ -112,7 +132,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
             step: 1,
             total: 2,
             title: s.interestsTitle,
-            subtitle: s.interestsSub,
+            subtitle: needed > 1 ? s.interestsSubN(needed) : s.interestsSub,
             // Skip shares the kicker's line instead of an empty top-bar row.
             trailing: canPop ? null : OnboardingTextAction(label: s.skip, onTap: _skip),
           ),

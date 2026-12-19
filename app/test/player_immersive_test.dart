@@ -138,6 +138,24 @@ Future<UserPrefs> _open(
   return prefs;
 }
 
+/// [_open] for 2 s, calling [watch] after every frame.
+Future<void> _openWatching(WidgetTester tester, void Function() watch) async {
+  tester.view.physicalSize = const Size(390, 844) * 3;
+  tester.view.devicePixelRatio = 3;
+  tester.view.padding = const FakeViewPadding(top: 47 * 3, bottom: 34 * 3);
+  addTearDown(tester.view.reset);
+  SharedPreferences.setMockInitialValues({...returningViewer, 'video_hint_seen_v1': true});
+  final prefs = UserPrefs(await SharedPreferences.getInstance());
+  await tester.pumpWidget(KahaniApp(prefs: prefs, repository: FileRepo(), platformServices: false));
+  await passSplash(tester);
+  unawaited(AppNav.openPlayer(tester.element(find.byType(AppShell)), _ep));
+  for (var i = 0; i < 80; i++) {
+    await tester.pump(const Duration(milliseconds: 25));
+    watch();
+  }
+  expect(find.byType(PlayerScreen), findsOneWidget);
+}
+
 Finder get _actions => find.byType(VideoActionButton);
 Finder get _seek => find.byType(VideoSeekBar);
 Finder get _hairline => find.byType(VideoHairline);
@@ -560,6 +578,209 @@ void main() {
     expect(find.byType(NextUpOverlay), findsOneWidget, reason: 'still counting at 3 s');
     await advance(tester, const Duration(seconds: 4));
     expect(find.byType(NextUpOverlay), findsNothing);
+    await shutDown(tester);
+  });
+
+  testWidgets('focus loss ("Viewing full screen", the shade) never pauses or flips the bars; 30 s set them once', (
+    tester,
+  ) async {
+    await _open(tester);
+    await tester.pump();
+    expect(PlayerSystemUi.isImmersive, isTrue);
+    final before = List.of(_uiModes);
+    expect(before.where((m) => m == 'SystemUiMode.immersiveSticky'), hasLength(1));
+
+    // Android's full-screen confirmation takes the window focus: the app
+    // goes `inactive` while the story stays on screen.
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await advance(tester, const Duration(milliseconds: 600));
+    expect(fake.playing, {0}, reason: 'still playing under the confirmation');
+    expect(PlayerSystemUi.isImmersive, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    // 30 s of playback: progress ticks, a buffering hiccup, the reveal
+    // ending, a peek of the controls from a tap while loading — none of it
+    // touches the system bars.
+    for (var i = 0; i < 60; i++) {
+      fake.positions[0] = Duration(milliseconds: 500 * (i + 1));
+      if (i == 10) fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+      if (i == 12) fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+      await advance(tester, const Duration(milliseconds: 500));
+    }
+    expect(_uiModes, before, reason: 'no system UI call at all while playing');
+    expect(fake.created, 1, reason: 'playing fine: no retry');
+    expect(fake.playing, {0});
+
+    // A real trip to the background pauses and brings the bars back.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await advance(tester, const Duration(milliseconds: 200));
+    expect(fake.playing, isEmpty);
+    expect(PlayerSystemUi.isImmersive, isFalse);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await advance(tester, const Duration(milliseconds: 200));
+    expect(fake.playing, {0}, reason: 'plays again when the app is back');
+    expect(PlayerSystemUi.isImmersive, isTrue);
+    await shutDown(tester);
+  });
+
+  testWidgets('loading: a centred ring (Loading) after 280 ms, never in the caption zone; gone with the picture', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    fake.holdInit = true;
+    await _open(tester);
+    final ring = find.byType(CircularProgressIndicator);
+    expect(ring, findsOneWidget, reason: 'still initialising after 2 s');
+    expect(find.bySemanticsLabel(s.videoLoading), findsOneWidget, reason: 'screen readers hear "Loading"');
+    expect(tester.widget<CircularProgressIndicator>(ring).value, isNull, reason: 'spinning');
+    final zone = captionZone(videoFrameRect(const Size(390, 844)));
+    final r = tester.getRect(ring);
+    expect(r.top, greaterThan(zone.bottom));
+    expect(r.center.dx, closeTo(195, 1));
+    expect(r.center.dy, closeTo(422, 1));
+    expect(r.width, inInclusiveRange(36, 40));
+    expect(
+      find.byWidgetPredicate((w) => w is EmberProgress && w.buffering),
+      findsOneWidget,
+      reason: 'the hairline sweeps too',
+    );
+    // A tap while loading never pauses; the ring takes no touch.
+    expect(find.byType(VideoLoadingRing).hitTestable(), findsNothing);
+
+    fake.releaseInit();
+    await advance(tester, const Duration(milliseconds: 100));
+    expect(ring, findsOneWidget, reason: 'ready, picture not drawn yet');
+    fake.positions[0] = const Duration(milliseconds: 400);
+    await advance(tester, const Duration(milliseconds: 600));
+    expect(ring, findsNothing);
+    expect(find.bySemanticsLabel(s.videoLoading), findsNothing);
+    expect(find.byWidgetPredicate((w) => w is EmberProgress && w.buffering), findsNothing);
+
+    // A stall mid-story: nothing for a hiccup, the ring past 400 ms.
+    fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await advance(tester, const Duration(milliseconds: 300));
+    expect(ring, findsNothing);
+    await advance(tester, const Duration(milliseconds: 200));
+    expect(ring, findsOneWidget);
+    fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+    await advance(tester, const Duration(milliseconds: 100));
+    expect(ring, findsNothing);
+    semantics.dispose();
+    await shutDown(tester);
+  });
+
+  testWidgets('loading: a shorter wait cuts the running delay (no picture yet → buffering)', (tester) async {
+    Widget ring(Duration delay) => MaterialApp(
+      home: Center(child: VideoLoadingRing(loading: true, delay: delay)),
+    );
+    final spinner = find.byType(CircularProgressIndicator);
+    await tester.pumpWidget(ring(videoFrameWaitDelay));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpWidget(ring(videoLoaderDelay));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(spinner, findsNothing, reason: 'not before the new delay');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(spinner, findsOneWidget, reason: 'by 280 ms, not after the old 1.2 s');
+    await tester.pumpWidget(const MaterialApp(home: Center(child: VideoLoadingRing(loading: false))));
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('loading: a fast start shows no ring at all', (tester) async {
+    fake.positions[0] = const Duration(milliseconds: 300);
+    var seen = false;
+    await _openWatching(tester, () => seen = seen || find.byType(CircularProgressIndicator).evaluate().isNotEmpty);
+    expect(fake.playing, {0});
+    expect(seen, isFalse);
+    await shutDown(tester);
+  });
+
+  testWidgets('loading: reduce motion shows a still ring', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    fake.holdInit = true;
+    await _open(tester);
+    final ring = tester.widget<CircularProgressIndicator>(find.byType(CircularProgressIndicator));
+    expect(ring.value, isNotNull, reason: 'no spinning with reduce motion');
+    await shutDown(tester);
+  });
+
+  testWidgets('ready but no progress in 12 s: one fresh retry, then "Couldn\'t play" + Retry; a tap retries', (
+    tester,
+  ) async {
+    // Ready and "playing", but the position never moves (a decoder that
+    // never starts, a token the CDN refuses without an error).
+    await _open(tester);
+    expect(fake.created, 1);
+    expect(fake.playing, {0});
+    await advance(tester, const Duration(seconds: 9));
+    expect(fake.created, 1, reason: 'a slow start gets its 12 s');
+    await advance(tester, const Duration(seconds: 1, milliseconds: 200));
+    expect(fake.created, 2, reason: 'retried once with a fresh start');
+    expect(find.text(s.videoError), findsNothing);
+    await advance(tester, const Duration(seconds: 2));
+    expect(fake.playing, {1}, reason: 'the stuck player is gone');
+    expect(find.byType(CircularProgressIndicator), findsOneWidget, reason: 'still no picture');
+    await advance(tester, const Duration(seconds: 10));
+    expect(find.text(s.videoError), findsOneWidget);
+    expect(find.text(s.retry), findsOneWidget);
+    expect(find.text(s.videoErrorTapRetry), findsNothing, reason: 'the card has its own Retry button');
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(PlayerSystemUi.isImmersive, isFalse, reason: 'the close button is back with the bars');
+    expect(fake.created, 2, reason: 'no endless retries');
+
+    // A tap anywhere on the video retries too.
+    fake.positions[2] = const Duration(milliseconds: 300);
+    await tester.tapAt(const Offset(195, 720));
+    await advance(tester, const Duration(seconds: 1));
+    expect(fake.created, 3);
+    expect(find.text(s.videoError), findsNothing);
+    expect(fake.playing, {2});
+    await shutDown(tester);
+  });
+
+  testWidgets('a slow load or a growing download is never thrown away', (tester) async {
+    // Still loading after 30 s (weak network): left to the pool's own
+    // load timeout, no retry from the page.
+    fake.holdInit = true;
+    await _open(tester);
+    await advance(tester, const Duration(seconds: 30));
+    expect(fake.created, 1, reason: 'the load keeps what it fetched');
+    expect(find.text(s.videoError), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    fake.releaseInit();
+    await advance(tester, const Duration(milliseconds: 100));
+
+    // Ready, then buffering while the download keeps growing: still waits.
+    fake.streams[0]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    for (var i = 1; i <= 30; i++) {
+      fake.streams[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, Duration(milliseconds: 200 * i))],
+        ),
+      );
+      await advance(tester, const Duration(seconds: 1));
+    }
+    expect(fake.created, 1, reason: 'slow but moving');
+    // The download stops growing: stuck, so the retry comes.
+    await advance(tester, const Duration(seconds: 24));
+    expect(fake.created, 2);
+    await shutDown(tester);
+  });
+
+  testWidgets('a player error retries on its own with a fresh start before the error shows', (tester) async {
+    await _open(tester);
+    fake.streams[0]!.addError(PlatformException(code: 'VideoError', message: 'Source error'));
+    await advance(tester, const Duration(milliseconds: 1500));
+    expect(fake.created, 2, reason: 'retried after 1 s');
+    expect(find.text(s.videoError), findsNothing);
+    expect(fake.playing, contains(1), reason: 'the new player plays');
     await shutDown(tester);
   });
 
