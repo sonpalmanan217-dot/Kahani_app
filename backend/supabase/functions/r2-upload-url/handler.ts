@@ -10,6 +10,9 @@
 // Poster / art (public through the Worker, cached forever, so the name contains a hash):
 //   POST { purpose: "poster", kind: "series"|"episode"|"short"|"genre", target_id, ext?: "webp"|"jpg"|"png", hash? }
 //   -> { upload_url, method: "PUT", key: "p/<kind>/<id>/<hash>.<ext>", public_url, expires_in }
+//   With variant: "w240"|"w720" (ext "webp", hash required) the key is
+//   "p/<kind>/<id>/<hash>_<variant>.webp": the small WebP copies the app loads
+//   (naming rule shared with backend/media/poster_variants.py).
 import { adminOrService } from "../_shared/auth.ts";
 import { json, preflight, withCors } from "../_shared/cors.ts";
 import { randomId } from "../_shared/encoding.ts";
@@ -30,6 +33,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 // ffmpeg (package_hls.py) reads all of these; keep in sync with admin/src/lib/validation.ts VIDEO_EXT.
 const VIDEO_EXT = ["mp4", "mov", "m4v", "webm", "mkv"];
 const IMAGE_EXT = ["webp", "jpg", "jpeg", "png"];
+const POSTER_VARIANTS = ["w240", "w720"];
 const TABLE: Record<string, string> = { episode: "episodes", short: "shorts", series: "series", genre: "genres" };
 export const VIDEO_URL_TTL = 6 * 3600; // large files on slow links
 export const POSTER_URL_TTL = 15 * 60;
@@ -87,10 +91,18 @@ export function createUploadHandler(deps: UploadDeps): (req: Request) => Promise
     if (purpose === "poster") {
       if (!(kind in TABLE)) return json({ error: "bad_request", detail: "kind" }, 400);
       if (!IMAGE_EXT.includes(ext)) return json({ error: "bad_request", detail: "ext" }, 400);
-      const hash = typeof body.hash === "string" && /^[a-f0-9]{8,64}$/.test(body.hash)
-        ? body.hash.slice(0, 16)
-        : randomId(8);
-      const key = `p/${kind}/${targetId}/${hash}.${ext === "jpeg" ? "jpg" : ext}`;
+      const hasHash = typeof body.hash === "string" && /^[a-f0-9]{8,64}$/.test(body.hash);
+      const variant = body.variant;
+      if (variant !== undefined && variant !== null) {
+        // A variant must share its poster's name, so a random hash would be useless.
+        if (typeof variant !== "string" || !POSTER_VARIANTS.includes(variant) || ext !== "webp" || !hasHash) {
+          return json({ error: "bad_request", detail: "variant" }, 400);
+        }
+      }
+      const hash = hasHash ? (body.hash as string).slice(0, 16) : randomId(8);
+      const key = variant
+        ? `p/${kind}/${targetId}/${hash}_${variant}.webp`
+        : `p/${kind}/${targetId}/${hash}.${ext === "jpeg" ? "jpg" : ext}`;
       const upload_url = await presignUrl(creds, {
         method: "PUT",
         url: r2ObjectUrl(cfg, key),

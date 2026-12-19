@@ -235,12 +235,20 @@ export class DemoApi implements Api {
   }
 
   // media
-  async requestUpload(args: { purpose: 'video' | 'poster'; kind: string; id: string; file: File }): Promise<UploadTicket> {
+  async requestUpload(args: {
+    purpose: 'video' | 'poster';
+    kind: string;
+    id: string;
+    file: File;
+    hash?: string;
+    variant?: 'w240' | 'w720';
+  }): Promise<UploadTicket> {
     await wait(200);
     const uuid = crypto.randomUUID();
     const ext = fileExt(args.file.name) || 'bin';
     if (args.purpose === 'video') return { uploadUrl: 'demo://upload', key: `incoming/${uuid}.${ext}` };
-    const key = `p/${args.kind}/${args.id}/${uuid.slice(0, 12)}.${ext}`;
+    const name = args.hash ?? uuid.slice(0, 12);
+    const key = args.variant ? `p/${args.kind}/${args.id}/${name}_${args.variant}.webp` : `p/${args.kind}/${args.id}/${name}.${ext}`;
     // In demo mode the "uploaded" poster is just a local object URL so the preview works.
     return { uploadUrl: 'demo://upload', key, publicUrl: URL.createObjectURL(args.file) };
   }

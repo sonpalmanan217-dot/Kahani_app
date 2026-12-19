@@ -259,6 +259,10 @@ export interface Api {
     kind: 'episode' | 'short' | 'series' | 'genre';
     id: string;
     file: File;
+    /** Posters: content hash used in the key, so the poster and its variants share a name. */
+    hash?: string;
+    /** Posters: ask for the `<hash>_<variant>.webp` key (needs r2-upload-url with variant support). */
+    variant?: 'w240' | 'w720';
   }): Promise<UploadTicket>;
   uploadFile(
     ticket: UploadTicket,

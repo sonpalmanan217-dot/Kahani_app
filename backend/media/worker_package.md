@@ -11,6 +11,7 @@ Everything here is Python 3.9+ standard library plus the `ffmpeg` / `ffprobe` to
 | `package_hls.py` | one video → 720p/1080p/480p/360p/240p HLS (capped CRF; 1080p only from a ≥1080x1920 source), AES-128 segments (episodes 2 s, 2 s, then 4 s; Shorts 2 s), fresh key per version, poster, 15 s watermarked share clip, duration; optional upload to R2 |
 | `repackage.py` | owner-only: re-package a LIVE episode/Short from its original file (new ladder, new version), verify, upload, switch the row, publish the catalog |
 | `package_incoming.py` | queue worker: takes `media_jobs` rows created by the admin panel, packages `incoming/<uuid>.mp4`, updates the episode/short, calls `publish-catalog` |
+| `poster_variants.py` | `<hash>_w240.webp` (q70) and `<hash>_w720.webp` (q75) next to every poster under `p/episode/`, `p/short/`, `p/series/` and `p/genre/` (the app loads these, not the original). `--dry-run` lists what is missing; a plain run is the backfill; idempotent. The packager makes them for its own posters, and `package_incoming.py` sweeps every 15 min while idle so admin/Hermes uploads get them too. Needs ffmpeg with libwebp (apt ffmpeg has it), `cwebp` or Pillow |
 | `r2.py` | tiny S3/R2 client (SigV4 signing, put/get/list/delete/presign) |
 | `supabase_rest.py` | tiny Supabase REST + Edge Function client (Supabase secret key `sb_secret_…` in the `apikey` header; legacy service_role key as a fallback) |
 | `../hermes/publish_episode.py` | Owner-only (needs the Supabase secret key and R2 keys): `--video ep.mp4` packages + uploads + updates the row + publishes the catalog. Agents use `kahani.py` |
@@ -73,6 +74,15 @@ journalctl -u kahani-packager -f                  # one JSON line per event
 ```
 
 Or with cron (every minute, one job per run): `* * * * * cd /opt/kahani/backend/media && set -a && . ./.env && python3 package_incoming.py --once >> /var/log/kahani-packager.log 2>&1`
+
+A cron setup must also add the poster variant sweep (the systemd loop runs it on its own
+every 15 min while idle; plain `--once` never does), or posters uploaded from the admin panel or
+Hermes get no `_w240`/`_w720` variants:
+`*/15 * * * * cd /opt/kahani/backend/media && set -a && . ./.env && python3 package_incoming.py --once --sweep-variants >> /var/log/kahani-packager.log 2>&1`
+
+Check which mode prod uses: `systemctl is-active kahani-packager` (systemd) or `crontab -l -u www-data` (cron).
+In the systemd loop, a poster whose variants failed on a network/R2 error is retried with backoff
+(15 min, 1 h, then every 6 h); only a broken image is left alone until the next restart.
 
 Running two workers is safe (jobs are claimed atomically). A 2-minute 1080x1920 episode takes
 roughly 4–8 minutes on a 2-vCPU server (x264 `medium`, 5 renditions; about 2x the old

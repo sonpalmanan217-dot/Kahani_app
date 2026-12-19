@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -13,7 +15,10 @@ enum MediaKind { episode, short }
 /// Where a video plays from, as answered by the `video-token` function (or the
 /// demo feed's direct URL).
 ///
-/// Never log or persist [uri]: it carries a signed playback token.
+/// Never log [uri]: it carries a signed playback token. The only place it is
+/// stored is [VideoTokenService]'s token file in the app-private `secure/`
+/// folder next to the Auth session (same exposure as the JWT kept there),
+/// tied to the viewer's user id and deleted when the viewer changes.
 @immutable
 class PlaybackSource {
   const PlaybackSource({required this.uri, this.watermark = false, this.expiresAt, this.direct = false});
@@ -72,17 +77,75 @@ class VideoServiceBusy implements Exception {
 
 /// Per-video token cache. A cached token is reused until [refreshBefore]
 /// before it expires (contract: 10 minutes), so one episode start costs one
-/// `video-token` call and replays/preloads cost none.
+/// `video-token` call and replays/preloads cost none. From [renewBefore]
+/// (30 minutes) before expiry it is still served, but [VideoTokenService]
+/// renews it in the background so a tap never waits for a token.
 class TokenCache {
-  TokenCache({DateTime Function()? clock, this.refreshBefore = const Duration(minutes: 10)})
-    : _clock = clock ?? DateTime.now;
+  TokenCache({
+    DateTime Function()? clock,
+    this.refreshBefore = const Duration(minutes: 10),
+    this.renewBefore = const Duration(minutes: 30),
+  }) : _clock = clock ?? DateTime.now;
 
   final DateTime Function() _clock;
   final Duration refreshBefore;
+  final Duration renewBefore;
   final Map<String, PlaybackSource> _items = {};
+
+  /// Called after every change (the service saves the cache to disk).
+  VoidCallback? onChanged;
+
+  /// Most entries written to disk (the soonest-expiring are dropped first).
+  static const persistMax = 200;
 
   static String keyFor(MediaKind kind, String id, {bool offline = false}) =>
       '${kind.name}:$id${offline ? ':offline' : ''}';
+
+  /// A cached token that still plays but is within [renewBefore] of expiry.
+  bool expiresSoon(String key) {
+    final exp = _items[key]?.expiresAt;
+    return exp != null && !exp.subtract(renewBefore).isAfter(_clock().toUtc());
+  }
+
+  /// Usable entries as JSON (`{key: {u, e, w}}`); direct URLs and offline keys are left out.
+  Map<String, Object?> toJson() {
+    final now = _clock().toUtc();
+    final live = [
+      for (final e in _items.entries)
+        if (!e.value.direct && !e.key.endsWith(':offline') && e.value.expiresAt != null)
+          if (e.value.expiresAt!.subtract(refreshBefore).isAfter(now)) e,
+    ]..sort((a, b) => b.value.expiresAt!.compareTo(a.value.expiresAt!));
+    return {
+      for (final e in live.take(persistMax))
+        e.key: {
+          'u': e.value.uri.toString(),
+          'e': e.value.expiresAt!.millisecondsSinceEpoch,
+          if (e.value.watermark) 'w': true,
+        },
+    };
+  }
+
+  /// Adds the still-usable entries of [json] (from [toJson]) that are not
+  /// cached yet; returns how many. Bad entries are skipped.
+  int restore(Map<dynamic, dynamic> json) {
+    final now = _clock().toUtc();
+    var n = 0;
+    for (final e in json.entries) {
+      final key = e.key;
+      final v = e.value;
+      if (key is! String || v is! Map || _items.containsKey(key) || key.endsWith(':offline')) continue;
+      final url = v['u'];
+      final ms = v['e'];
+      if (url is! String || ms is! int) continue;
+      final uri = Uri.tryParse(url);
+      if (uri == null || !uri.hasScheme) continue;
+      final exp = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      if (!exp.subtract(refreshBefore).isAfter(now)) continue;
+      _items[key] = PlaybackSource(uri: uri, watermark: v['w'] == true, expiresAt: exp);
+      n++;
+    }
+    return n;
+  }
 
   /// A still-usable source, or null (missing, or expiring within [refreshBefore]).
   PlaybackSource? get(String key) {
@@ -96,9 +159,20 @@ class TokenCache {
     return s;
   }
 
-  void put(String key, PlaybackSource s) => _items[key] = s;
-  void invalidate(String key) => _items.remove(key);
-  void clear() => _items.clear();
+  void put(String key, PlaybackSource s) {
+    _items[key] = s;
+    onChanged?.call();
+  }
+
+  void invalidate(String key) {
+    if (_items.remove(key) != null) onChanged?.call();
+  }
+
+  void clear() {
+    if (_items.isEmpty) return;
+    _items.clear();
+    onChanged?.call();
+  }
 
   @visibleForTesting
   int get length => _items.length;
@@ -137,6 +211,17 @@ class TokenCache {
 ///   its way waits for it; a failed batch falls back to the single request.
 ///   An older server without batches (400) switches the session back to
 ///   one-by-one tokens.
+/// * Episodes: [prefetchEpisodes] asks for up to [episodeBatchMax] (30)
+///   parts' tokens in one call (`{kind: "episode", ids: [...]}`) before the
+///   viewer taps (Home's next parts and Part 1s, a series' parts). Parts the
+///   server denies (an ad or Premium lock) are left for the normal request
+///   on tap, which carries the ad / Premium retries above. An older server
+///   (400) turns episode prefetching off for the session.
+/// * Tokens within [TokenCache.renewBefore] (30 min) of expiry are still
+///   used, and renewed in the background.
+/// * With [storageDir], the cache is saved to `<dir>/secure/video_tokens.json`
+///   (tied to [viewerId]) and read back by [restore] on the next launch;
+///   [clearViewer] deletes it.
 class VideoTokenService {
   VideoTokenService({
     required Future<String?> Function({bool forceRefresh}) accessToken,
@@ -151,6 +236,9 @@ class VideoTokenService {
     List<Duration>? adWatchedRetryDelays,
     List<Duration>? premiumRetryDelays,
     Duration busyRetryCap = const Duration(seconds: 3),
+    Future<Directory> Function()? storageDir,
+    String? Function()? viewerId,
+    Duration saveDelay = const Duration(seconds: 2),
   }) : _accessToken = accessToken, // ignore: prefer_initializing_formals
        _client = client ?? http.Client(),
        _functionsUrl = functionsUrl ?? AppConfig.functionsUrl,
@@ -163,7 +251,12 @@ class VideoTokenService {
        adWatchedRetryDelays = adWatchedRetryDelays ?? defaultAdWatchedRetryDelays,
        premiumRetryDelays = premiumRetryDelays ?? defaultPremiumRetryDelays,
        _busyRetryCap = busyRetryCap, // ignore: prefer_initializing_formals
-       cache = TokenCache(clock: clock);
+       _storageDir = storageDir, // ignore: prefer_initializing_formals
+       _viewerId = viewerId, // ignore: prefer_initializing_formals
+       _saveDelay = saveDelay, // ignore: prefer_initializing_formals
+       cache = TokenCache(clock: clock) {
+    if (_storageDir != null) cache.onChanged = _scheduleSave;
+  }
 
   final Future<String?> Function({bool forceRefresh}) _accessToken;
   final http.Client _client;
@@ -175,6 +268,9 @@ class VideoTokenService {
   final bool Function()? _isPremium;
   final Duration _adRetryDelay;
   final Duration _busyRetryCap;
+  final Future<Directory> Function()? _storageDir;
+  final String? Function()? _viewerId;
+  final Duration _saveDelay;
 
   /// Waits between tries for the part a rewarded ad was just watched for
   /// (about 15 s in all: AdMob's SSV callback can be slow).
@@ -224,17 +320,55 @@ class VideoTokenService {
   /// first) has no token yet.
   static const shortLowWater = 3;
 
-  /// Shorts whose token is coming in a batch call (null result: not in it).
+  /// Most episodes in one batch call (the server's MAX_EPISODE_BATCH_IDS).
+  static const episodeBatchMax = 30;
+
+  /// Videos whose token is coming in a batch call (null result: not in it).
   final Map<String, Future<PlaybackSource?>> _batched = {};
   bool _batchUnsupported = false;
+  bool _episodeBatchUnsupported = false;
   int _generation = 0;
   int _viewer = 0;
 
-  /// A viewer change also cancels in-progress downloads, claims and retries.
-  /// A routine change to this viewer's rights only invalidates the cache.
+  /// Keys being renewed in the background (their cached token still plays).
+  final Set<String> _renewing = {};
+
+  /// Keys a batch answer listed as `missing` or `denied` (or a batch refused
+  /// outright), with when they may be asked for again: not prefetched or
+  /// renewed for [refusedFor], so a locked or unpublished part does not cost
+  /// a rate-limit hit on every Series open, resume and catalog version, yet a
+  /// part published meanwhile (Part 2 is often "missing" until then) is
+  /// prefetched again after a catalog refresh. A tap still asks for it as
+  /// before (with its ad / Premium flow). Cleared by [invalidate] /
+  /// [invalidateAll] (rights changed) and [clearViewer].
+  final Map<String, DateTime> _refusedUntil = {};
+
+  /// How long a refused key is left out of prefetches and renewals.
+  static const refusedFor = Duration(minutes: 10);
+
+  bool _isRefused(String key) {
+    final until = _refusedUntil[key];
+    if (until == null) return false;
+    if (until.isAfter(_clock())) return true;
+    _refusedUntil.remove(key);
+    return false;
+  }
+
+  void _refuse(String key) => _refusedUntil[key] = _clock().add(refusedFor);
+
+  /// Same rule as the server's ID_RE: one id outside it makes the server
+  /// refuse the whole batch (400), so such ids never go in a batch.
+  static final batchIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,120}$');
+
+  /// A viewer change also cancels in-progress downloads, claims and retries,
+  /// and deletes the saved tokens. A routine change to this viewer's rights
+  /// only invalidates the cache.
   void clearViewer() {
     _viewer++;
     invalidateAll();
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    if (_storageDir != null) unawaited(_io(_deleteFile));
   }
 
   void _checkViewer(int viewer) {
@@ -243,6 +377,14 @@ class VideoTokenService {
 
   @visibleForTesting
   bool get batchUnsupported => _batchUnsupported;
+
+  @visibleForTesting
+  bool get episodeBatchUnsupported => _episodeBatchUnsupported;
+
+  /// Keys not prefetched again for now (missing / denied in a batch within
+  /// the last [refusedFor]).
+  @visibleForTesting
+  Set<String> get refusedKeys => Set.unmodifiable(_refusedUntil.keys.toList().where(_isRefused));
 
   /// Playback goes through signed tokens (false in the demo).
   bool get enabled => _enabled;
@@ -268,6 +410,7 @@ class VideoTokenService {
     cache.invalidate(TokenCache.keyFor(kind, id));
     cache.invalidate(TokenCache.keyFor(kind, id, offline: true));
     _batched.remove(TokenCache.keyFor(kind, id));
+    _refusedUntil.remove(TokenCache.keyFor(kind, id));
     _inflight.remove(TokenCache.keyFor(kind, id));
     _inflight.remove(TokenCache.keyFor(kind, id, offline: true));
   }
@@ -277,11 +420,95 @@ class VideoTokenService {
     _generation++; // a batch still on its way is not cached
     _batched.clear();
     _inflight.clear();
+    _renewing.clear();
+    _refusedUntil.clear();
     cache.clear();
     if (waits.value.isNotEmpty) waits.value = const {};
   }
 
-  bool _covered(String key) => cache.get(key) != null || _inflight.containsKey(key) || _batched.containsKey(key);
+  bool _covered(String key) =>
+      cache.get(key) != null || _inflight.containsKey(key) || _batched.containsKey(key) || _isRefused(key);
+
+  /// Covered, and not a token that should be renewed already.
+  bool _coveredFresh(String key) =>
+      (cache.get(key) != null && !cache.expiresSoon(key)) || _inflight.containsKey(key) || _batched.containsKey(key);
+
+  /// Fetches, in one call per [episodeBatchMax], the tokens of [episodes]
+  /// the viewer may tap next (Home's next parts, a series' parts). Parts
+  /// already covered for at least [TokenCache.renewBefore] are skipped.
+  /// Never throws; [episode] / [resolve] pick the tokens up. A part the
+  /// server denies or does not have is not cached and not asked for again
+  /// for [refusedFor] (the tap asks for it as before). Ids the server would
+  /// refuse ([batchIdPattern]) are left out, so one odd slug never costs the
+  /// whole batch.
+  Future<void> prefetchEpisodes(Iterable<Episode> episodes) async {
+    if (!_enabled || _episodeBatchUnsupported) return;
+    final want = <String>[];
+    for (final e in episodes) {
+      if (!batchIdPattern.hasMatch(e.id) || want.contains(e.id)) continue;
+      final key = TokenCache.keyFor(MediaKind.episode, e.id);
+      if (_isRefused(key)) continue;
+      if (!_coveredFresh(key)) want.add(e.id);
+    }
+    if (want.isEmpty) return;
+    await Future.wait([
+      for (var i = 0; i < want.length; i += episodeBatchMax)
+        _startBatch(MediaKind.episode, want.sublist(i, math.min(i + episodeBatchMax, want.length))),
+    ]);
+  }
+
+  /// Registers [ids] as coming in one batch call and runs it.
+  Future<void> _startBatch(MediaKind kind, List<String> ids) {
+    final gen = _generation;
+    final batch = _fetchBatch(kind, ids);
+    for (final id in ids) {
+      final key = TokenCache.keyFor(kind, id);
+      late final Future<PlaybackSource?> pending;
+      pending = batch
+          .then((r) {
+            final src = r.found?[id];
+            if (src != null && gen == _generation && identical(_batched[key], pending)) cache.put(key, src);
+            if (src == null && gen == _generation && r.refused.contains(id)) _refuse(key);
+            return src;
+          })
+          .whenComplete(() {
+            if (identical(_batched[key], pending)) _batched.remove(key);
+          });
+      _batched[key] = pending;
+    }
+    return batch.then<void>((_) {});
+  }
+
+  /// A cached token near its end still plays; renew it behind the scenes
+  /// (no ad claims, no retries: a failure leaves the normal path to it).
+  void _renewSoon(MediaKind kind, String id) {
+    final key = TokenCache.keyFor(kind, id);
+    if (!cache.expiresSoon(key) ||
+        _renewing.contains(key) ||
+        _inflight.containsKey(key) ||
+        _batched.containsKey(key) ||
+        _isRefused(key) ||
+        !batchIdPattern.hasMatch(id)) {
+      return;
+    }
+    final unsupported = kind == MediaKind.episode ? _episodeBatchUnsupported : _batchUnsupported;
+    if (unsupported) return;
+    final gen = _generation;
+    _renewing.add(key);
+    unawaited(
+      _fetchBatch(kind, [id])
+          .then((r) {
+            final src = r.found?[id];
+            if (src != null && gen == _generation) cache.put(key, src);
+            // Denied now (e.g. the ad unlock ran out): no renewal on every
+            // cache hit of its last 30 minutes.
+            if (src == null && gen == _generation && r.refused.contains(id)) _refuse(key);
+          })
+          .whenComplete(() {
+            if (gen == _generation) _renewing.remove(key);
+          }),
+    );
+  }
 
   /// Fetches the tokens of the Shorts the viewer will see next ([upcoming],
   /// in order, the current clip first) in one call, when one of the first
@@ -300,67 +527,108 @@ class VideoTokenService {
     final want = <String>[];
     for (final s in upcoming) {
       if (want.length >= shortBatchMax) break;
-      if (!_covered(keyOf(s)) && !want.contains(s.id)) want.add(s.id);
+      if (!_covered(keyOf(s)) && batchIdPattern.hasMatch(s.id) && !want.contains(s.id)) want.add(s.id);
     }
     if (want.isEmpty) return;
-    final gen = _generation;
-    final batch = _fetchShortBatch(want);
-    for (final id in want) {
-      final key = TokenCache.keyFor(MediaKind.short, id);
-      late final Future<PlaybackSource?> pending;
-      pending = batch
-          .then((found) {
-            final src = found?[id];
-            if (src != null && gen == _generation && identical(_batched[key], pending)) cache.put(key, src);
-            return src;
-          })
-          .whenComplete(() {
-            if (identical(_batched[key], pending)) _batched.remove(key);
-          });
-      _batched[key] = pending;
-    }
-    await batch;
+    await _startBatch(MediaKind.short, want);
   }
 
-  /// One batch call: id -> source, or null when the call failed (the clips
-  /// then fall back to single requests when they play). Never throws.
-  Future<Map<String, PlaybackSource>?> _fetchShortBatch(List<String> ids) async {
+  /// One batch call: `found` is id -> source, or null when the call failed
+  /// (the videos then fall back to single requests when they play);
+  /// `refused` lists the ids the server answered `missing` or `denied` (or
+  /// all of them when it refused the batch for another reason). Never throws.
+  Future<({Map<String, PlaybackSource>? found, Set<String> refused})> _fetchBatch(
+    MediaKind kind,
+    List<String> ids,
+  ) async {
+    const none = (found: null, refused: <String>{});
     final viewer = _viewer;
     var forceRefresh = false;
     while (true) {
       http.Response res;
       try {
         final jwt = await _accessToken(forceRefresh: forceRefresh);
-        if (viewer != _viewer) return null;
+        if (viewer != _viewer) return none;
         res = await _client
             .post(
               Uri.parse('$_functionsUrl/video-token'),
               headers: supabaseHeaders(accessToken: jwt, json: true),
-              body: jsonEncode({'kind': MediaKind.short.name, 'ids': ids}),
+              body: jsonEncode({'kind': kind.name, 'ids': ids}),
             )
             .timeout(const Duration(seconds: 15));
       } catch (e) {
         debugPrint('video-token batch unreachable (${e.runtimeType})');
-        return null;
+        return none;
       }
-      if (viewer != _viewer) return null;
+      if (viewer != _viewer) return none;
       if (res.statusCode == 200) {
         try {
-          return parseBatchResponse(res.body, now: _clock().toUtc());
+          return (found: parseBatchResponse(res.body, now: _clock().toUtc()), refused: parseBatchRefused(res.body));
         } catch (e) {
           debugPrint('video-token batch: bad answer ($e)');
-          return null;
+          return none;
         }
       }
       if (res.statusCode == 401 && !forceRefresh) {
         forceRefresh = true;
         continue;
       }
-      // A video-token from before batches wants an "id": one by one from now on.
-      if (res.statusCode == 400) _batchUnsupported = true;
       debugPrint('video-token batch: HTTP ${res.statusCode}');
-      return null;
+      if (isBatchUnsupported(res.statusCode, res.body)) {
+        // A video-token from before (episode) batches: one by one from now on.
+        if (kind == MediaKind.short) {
+          _batchUnsupported = true;
+        } else {
+          _episodeBatchUnsupported = true;
+        }
+        return none;
+      }
+      // Any other 400 (e.g. an id the server will not take): batches stay
+      // on, but these ids are not asked for in a batch again this session.
+      if (res.statusCode == 400) return (found: null, refused: ids.toSet());
+      return none;
     }
+  }
+
+  /// True when a batch answer means the server does not know this kind of
+  /// batch: 404 / 405, or a 400 that says so (an explicit `unsupported`, the
+  /// Shorts-only server's "batches are for shorts playback only", or the
+  /// pre-batch server's "kind and id required"). A 400 for a bad id is not.
+  @visibleForTesting
+  static bool isBatchUnsupported(int status, String body) {
+    if (status == 404 || status == 405) return true;
+    if (status != 400) return false;
+    String text;
+    try {
+      final j = jsonDecode(body);
+      text = j is Map ? '${j['error'] ?? ''} ${j['detail'] ?? ''}' : '';
+    } catch (_) {
+      text = body;
+    }
+    text = text.toLowerCase();
+    return text.contains('unsupported') ||
+        text.contains('shorts playback only') ||
+        text.contains('kind and id required');
+  }
+
+  /// The ids a batch answer lists under `missing` (strings) or `denied`
+  /// (`{id, reason}` objects or strings). Empty for anything else.
+  @visibleForTesting
+  static Set<String> parseBatchRefused(String body) {
+    final out = <String>{};
+    try {
+      final j = jsonDecode(body);
+      if (j is! Map) return out;
+      for (final field in ['missing', 'denied']) {
+        final list = j[field];
+        if (list is! List) continue;
+        for (final x in list) {
+          final id = x is Map ? x['id'] : x;
+          if (id is String && id.isNotEmpty) out.add(id);
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   Future<PlaybackSource> resolve(MediaKind kind, String id, {String fallbackUrl = '', bool offline = false}) {
@@ -372,7 +640,10 @@ class VideoTokenService {
     // Offline tokens are single-use (download starts once): never cached.
     if (!offline) {
       final hit = cache.get(key);
-      if (hit != null) return Future.value(hit);
+      if (hit != null) {
+        _renewSoon(kind, id);
+        return Future.value(hit);
+      }
     }
     final running = _inflight[key];
     if (running != null) return running;
@@ -506,6 +777,82 @@ class VideoTokenService {
       return PlaybackSource(uri: Uri.parse(url), direct: true);
     }
     throw error;
+  }
+
+  // ---------------------------------------------------------------- saved tokens
+
+  Timer? _saveTimer;
+  Future<void> _ioChain = Future<void>.value();
+
+  /// File operations run one after another (a save never races a delete).
+  Future<void> _io(Future<void> Function() op) => _ioChain = _ioChain.then((_) => op()).catchError((Object e) {
+    debugPrint('video-token cache file: ${e.runtimeType}');
+  });
+
+  Future<File?> _file() async {
+    final dirOf = _storageDir;
+    if (dirOf == null) return null;
+    final dir = Directory('${(await dirOf()).path}/secure');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return File('${dir.path}/video_tokens.json');
+  }
+
+  Future<void> _deleteFile() async {
+    final f = await _file();
+    if (f != null && await f.exists()) await f.delete();
+  }
+
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(_saveDelay, () {
+      _saveTimer = null;
+      unawaited(flush());
+    });
+  }
+
+  /// Writes the cache now (also on app pause). Without a viewer id the file is deleted.
+  Future<void> flush() {
+    if (_storageDir == null || !_enabled) return Future<void>.value();
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    final viewer = _viewer;
+    final user = _viewerId?.call();
+    final items = cache.toJson();
+    return _io(() async {
+      if (viewer != _viewer) return; // a newer viewer: its own save/delete follows
+      if (user == null || items.isEmpty) return _deleteFile();
+      final f = (await _file())!;
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(jsonEncode({'v': 1, 'user': user, 'items': items}), flush: true);
+      await tmp.rename(f.path);
+    });
+  }
+
+  /// Reads the tokens saved by the last run, if they belong to the current
+  /// viewer ([viewerId]); call once the Auth session is loaded. Tokens
+  /// already in memory win. Never throws.
+  Future<void> restore() async {
+    if (_storageDir == null || !_enabled) return;
+    final viewer = _viewer;
+    final gen = _generation;
+    final user = _viewerId?.call();
+    if (user == null) return;
+    Map<dynamic, dynamic>? items;
+    await _io(() async {
+      final f = await _file();
+      if (f == null || !await f.exists()) return;
+      final j = jsonDecode(await f.readAsString());
+      if (j is Map && j['v'] == 1 && j['user'] == user && j['items'] is Map) items = j['items'] as Map;
+    });
+    final found = items;
+    if (found == null || viewer != _viewer || gen != _generation || _viewerId?.call() != user) return;
+    final onChanged = cache.onChanged;
+    cache.onChanged = null; // nothing new to save
+    try {
+      cache.restore(found);
+    } finally {
+      cache.onChanged = onChanged;
+    }
   }
 
   /// Parses a batch answer `{items: [{id, url, expires_at, watermark}, ...],

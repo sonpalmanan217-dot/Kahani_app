@@ -9,6 +9,7 @@ import '../../design/widgets/skyline.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/net_warmup.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
 
@@ -389,6 +390,7 @@ class _WheelState extends State<_Wheel> {
                   variant: KButtonVariant.play,
                   height: KSize.ctaHeight,
                   onTap: ep == null ? null : () => AppNav.openPlayer(context, ep.id),
+                  onTapDown: NetWarmup.warmTapDown,
                 ),
                 if (multiple) ...[
                   const SizedBox(height: 2),

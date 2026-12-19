@@ -1,6 +1,7 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { api, explainError, type UploadTicket } from '../api';
 import { formatBytes } from '../lib/format';
+import { preparePoster, uploadPosterVariants } from '../lib/posterImage';
 import { checkUploadFile } from '../lib/validation';
 import { Icon } from './Icon';
 import { Alert, Progress } from './ui';
@@ -10,7 +11,10 @@ export interface UploadDone {
   file: File;
 }
 
-/** Drop zone → r2-upload-url → PUT with progress. */
+/** Drop zone → r2-upload-url → PUT with progress.
+ *  Posters are first shrunk to <= 1080 px wide; their _w240/_w720 WebP copies
+ *  (what the app actually loads) are uploaded after the poster, best effort:
+ *  the packager's poster_variants sweep makes any that are missing. */
 export function UploadBox(props: {
   purpose: 'video' | 'poster';
   kind: 'episode' | 'short' | 'series' | 'genre';
@@ -29,11 +33,11 @@ export function UploadBox(props: {
   const [err, setErr] = useState<string | null>(null);
   const kind = props.purpose === 'video' ? 'video' : 'image';
 
-  const start = async (f: File) => {
+  const start = async (picked: File) => {
     setErr(null);
-    const bad = checkUploadFile(f, kind);
+    const bad = checkUploadFile(picked, kind);
     if (bad) return setErr(bad);
-    setFile(f);
+    setFile(picked);
     setProgress(0);
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -41,11 +45,22 @@ export function UploadBox(props: {
     let uploaded = false;
     try {
       setPhase('signing');
-      ticket = await api.requestUpload({ purpose: props.purpose, kind: props.kind, id: props.targetId, file: f });
+      // Prep never blocks an upload: on any error the file goes up as picked.
+      const poster = props.purpose === 'poster' ? await preparePoster(picked).catch(() => null) : null;
+      const f = poster?.original ?? picked;
+      if (poster) setFile(f);
+      ticket = await api.requestUpload({ purpose: props.purpose, kind: props.kind, id: props.targetId, file: f, hash: poster?.hash });
       setPhase('uploading');
       await api.uploadFile(ticket, f, setProgress, ctrl.signal);
       uploaded = true;
       setPhase('finishing');
+      if (poster?.variants.length) {
+        try {
+          await uploadPosterVariants(api, { kind: props.kind, id: props.targetId, originalKey: ticket.key, hash: poster.hash }, poster.variants, ctrl.signal);
+        } catch (e) {
+          console.warn('Poster variants not uploaded (the packager makes them later):', e);
+        }
+      }
       await props.onUploaded({ ticket, file: f });
     } catch (e) {
       // r2-upload-url already created an 'uploading' media_jobs row: don't leave it hanging.

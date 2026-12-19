@@ -23,7 +23,7 @@ class VideoReleased implements Exception {
 /// final c = await pool.episode(ep, startAt: prefs.positionOf(ep.id));
 /// pool.prefetchEpisode(next);          // token only, no media traffic
 /// pool.prefetchShorts(upcoming);       // Shorts: ~10 tokens per call
-/// pool.preloadEpisode(next);           // once the current one plays well
+/// pool.preloadEpisode(next);           // once the current one is ready (readyForNext)
 /// pool.pin(ep.id);                     // never evicted while on screen
 /// ```
 ///
@@ -369,6 +369,17 @@ class VideoPool {
     return Duration.zero;
   }
 
+  /// Downloaded ahead of the position before the next part / reel starts
+  /// loading ([readyForNext]).
+  static const preloadAhead = Duration(seconds: 6);
+
+  /// The current video is ready (initialised, not stalled) with
+  /// [preloadAhead] downloaded past the position, or all of the rest: the
+  /// next part / reel may start loading now. The same rule on every phone;
+  /// low-RAM ones only keep fewer players alive ([maxAlive] 2).
+  static bool readyForNext(VideoPlayerValue v) =>
+      v.isInitialized && !v.isBuffering && !v.hasError && hasBufferedAhead(v, preloadAhead);
+
   /// The current video has [ahead] downloaded past the position (or all of
   /// the rest), so loading the next one will not starve it on weak 4G.
   static bool hasBufferedAhead(VideoPlayerValue v, Duration ahead) {
@@ -406,10 +417,21 @@ class VideoPool {
       return VideoPlayerController.asset(u.toString().substring(6), videoPlayerOptions: opts);
     }
     return VideoPlayerController.networkUrl(
-      u,
+      withInlineKey(u, android: _android),
       formatHint: u.path.endsWith('.m3u8') ? VideoFormat.hls : null,
       videoPlayerOptions: opts,
     );
+  }
+
+  /// Android streams ask the media Worker to put the AES key inline in the
+  /// variant playlist (`ik=1`, a `data:` key URI ExoPlayer reads without a
+  /// key.bin round trip). Only signed HLS playlists (`t=` token) get it;
+  /// iOS never does (AVPlayer does not take `data:` keys), and offline or
+  /// local playback ([_createLocal]) never comes through here.
+  @visibleForTesting
+  static Uri withInlineKey(Uri u, {required bool android}) {
+    if (!android || !u.path.endsWith('.m3u8') || !u.queryParameters.containsKey('t')) return u;
+    return u.replace(queryParameters: {...u.queryParameters, 'ik': '1'});
   }
 
   void _touch(String key) {

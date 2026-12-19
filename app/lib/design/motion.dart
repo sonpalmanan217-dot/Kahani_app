@@ -18,8 +18,40 @@ class KMotion {
   static const like = Duration(milliseconds: 300);
   static const imageFade = Duration(milliseconds: 200);
 
-  /// NextUp autoplay countdown.
-  static const autoplay = Duration(seconds: 3);
+  /// NextUp autoplay countdown (a fill across "Play now"; 5 s, Netflix
+  /// Post-Play found 3 s too short to decide).
+  static const autoplay = Duration(seconds: 5);
+
+  // ------------------------------------------------------------- video chrome
+  // Player + Stories, "immersive by default": playing = clean screen, tap =
+  // pause and show everything.
+
+  /// Paused controls fading in (instant with reduce motion).
+  static const chromeIn = Duration(milliseconds: 120);
+
+  /// Controls fading out once playback resumed (instant with reduce motion).
+  static const chromeOut = Duration(milliseconds: 200);
+
+  /// The Stories story bar (and its Continue pill) fading in with the
+  /// reel's first frame (instant with reduce motion; no slide, no delay).
+  static const storyBarIn = Duration(milliseconds: 200);
+
+  /// Controls stay this long after play is pressed, so the viewer sees the
+  /// story resume (× the Android accessibility timeout).
+  static const chromeLinger = Duration(milliseconds: 1000);
+
+  /// "Series · Part 9 of 40" at the start of each episode (× the Android
+  /// accessibility timeout), then [partRevealFade].
+  static const partReveal = Duration(milliseconds: 2500);
+  static const partRevealFade = Duration(milliseconds: 300);
+
+  /// First-time "Tap to pause · like, save, share" hint (or until tapped).
+  static const firstHint = Duration(seconds: 3);
+
+  /// A second tap within this time and [doubleTapSlop] of the first is a
+  /// double-tap (like). The first tap acts at once (no 300 ms wait).
+  static const doubleTap = Duration(milliseconds: 250);
+  static const doubleTapSlop = 40.0;
 
   /// Splash minimum time on first open (kept short: fewer steps to a story).
   static const splash = Duration(milliseconds: 1300);

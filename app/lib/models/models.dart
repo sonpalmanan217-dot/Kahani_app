@@ -28,9 +28,30 @@ class Genre {
   /// English name, e.g. Mythology.
   final String titleEn;
 
-  /// Tile image (`asset:assets/art/x.webp` or https URL).
+  /// Tile image (`asset:assets/art/x.webp` or https URL); often empty.
   final String art;
   final int sortOrder;
+
+  /// Ids that ship a tile image in the app (`assets/art/genre_<id>.webp`).
+  static const bundledArtIds = [
+    'mythology',
+    'suspense',
+    'romance',
+    'facts',
+    'news',
+    'horror',
+    'history',
+    'motivation',
+    'devotional',
+  ];
+
+  /// The bundled tile for [id] (the file may not exist for a new genre).
+  static String bundledArt(String id) => 'asset:assets/art/genre_$id.webp';
+
+  /// What to draw on the tile: [art] when the admin set one, else the
+  /// bundled image (instant, no download). Empty (a clean placeholder, not a
+  /// failing asset load) for a genre added later that the app ships no tile for.
+  String get artOrAsset => art.isNotEmpty ? art : (bundledArtIds.contains(id) ? bundledArt(id) : '');
 
   String titleFor(String lang) => _pickLang(lang, title, titleEn);
 

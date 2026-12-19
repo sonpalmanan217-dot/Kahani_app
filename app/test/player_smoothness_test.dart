@@ -1,17 +1,21 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kPressTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kahani/app/routes.dart';
 import 'package:kahani/app/shell.dart';
 import 'package:kahani/data/content_repository.dart';
+import 'package:kahani/design/widgets/k_image.dart';
 import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/main.dart';
 import 'package:kahani/models/models.dart';
+import 'package:kahani/screens/player/next_up_overlay.dart' show nextPosterCacheWidth;
 import 'package:kahani/screens/player/player_screen.dart';
 import 'package:kahani/screens/player/video_chrome.dart';
 import 'package:kahani/screens/shorts/shorts_screen.dart';
+import 'package:kahani/services/net_warmup.dart';
 import 'package:kahani/services/video_pool.dart';
 import 'package:kahani/state/catalog.dart';
 import 'package:kahani/state/user_prefs.dart';
@@ -148,14 +152,15 @@ void main() {
     expect(fake.playing, {0});
     expect(PlaybackWakelock.isOn, isTrue);
 
-    // 3 s in but little downloaded ahead (weak 4G): the next part waits.
+    // 3 s in but under 6 s downloaded ahead (weak 4G): the next part waits.
     fake.positions[0] = const Duration(seconds: 3);
-    fake.buffered(0, 12);
+    await advance(tester, const Duration(seconds: 1)); // the position is polled
+    fake.buffered(0, 8);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 1, reason: 'never splits a slow connection');
 
-    // 20 s+ downloaded ahead: now the next part may load.
-    fake.buffered(0, 30);
+    // Ready with 6 s downloaded ahead: now the next part loads.
+    fake.buffered(0, 10);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 2);
     expect(fake.playing, {0}, reason: 'preload stays paused');
@@ -179,6 +184,58 @@ void main() {
     expect(tester.takeException(), isNull);
     await shutDown(tester);
     expect(PlaybackWakelock.isOn, isFalse);
+  });
+
+  for (final lowRam in [false, true]) {
+    testWidgets(
+      'player${lowRam ? ' (low-RAM phone)' : ''}: the next part loads once this one is ready with 6 s ahead, before 2 s played',
+      (tester) async {
+        await _boot(tester);
+        final pool = tester.element(find.byType(AppShell)).read<VideoPool>();
+        if (lowRam) pool.maxAlive = 2;
+        unawaited(AppNav.openPlayer(tester.element(find.byType(AppShell)), 'mahabharat-untold-01'));
+        await advance(tester, const Duration(seconds: 2));
+        expect(fake.created, 1);
+        fake.buffered(0, 5);
+        await advance(tester, const Duration(milliseconds: 500));
+        expect(fake.created, 1, reason: '5 s ahead: still waits');
+        fake.buffered(0, 6);
+        await advance(tester, const Duration(milliseconds: 500));
+        expect(fake.created, 2, reason: 'ready + 6 s ahead, at 0 s played');
+        expect(pool.maxAlive, lowRam ? 2 : 3);
+        expect(pool.aliveCount, lessThanOrEqualTo(pool.maxAlive));
+        expect(tester.takeException(), isNull);
+        await shutDown(tester);
+      },
+    );
+  }
+
+  testWidgets('player: the next part\'s sharp poster (w720) is decoded only after this part\'s first frame', (
+    tester,
+  ) async {
+    await _boot(tester);
+    final catalog = tester.element(find.byType(AppShell)).read<Catalog>();
+    final next = catalog.episodeById('mahabharat-untold-02')!;
+    final sharp = KImage.provider(next.poster, cacheWidth: nextPosterCacheWidth)!;
+    final soft = KImage.provider(next.poster, cacheWidth: videoBackdropCacheWidth)!;
+    PaintingBinding.instance.imageCache.clear();
+    unawaited(AppNav.openPlayer(tester.element(find.byType(AppShell)), 'mahabharat-untold-01'));
+    await advance(tester, const Duration(seconds: 2));
+    expect(_tracked(sharp), isFalse, reason: 'no first frame yet: segment 1 has the connection');
+    expect(_tracked(soft), isTrue, reason: 'the tiny soft backdrop is warmed at once');
+    fake.positions[0] = const Duration(seconds: 1);
+    await advance(tester, const Duration(seconds: 1));
+    expect(_tracked(sharp), isTrue, reason: 'first frame shown: the next sharp poster decodes');
+    expect(tester.takeException(), isNull);
+    await shutDown(tester);
+  });
+
+  test('poster decode widths map to the server variants: w240 under the video, w720 for the sharp poster', () {
+    const p = 'https://media.example/p/episode/e1/0123456789abcdef.jpg';
+    expect(KImage.posterVariant(p, videoBackdropCacheWidth), endsWith('_w240.webp'), reason: 'blurred backdrop');
+    expect(KImage.posterVariant(p, KImage.previewWidth), endsWith('_w240.webp'), reason: 'preview under the poster');
+    expect(KImage.posterVariant(p, nextPosterCacheWidth), endsWith('_w720.webp'), reason: 'player poster');
+    expect(KImage.posterVariant(p, storyPosterCacheWidth), endsWith('_w720.webp'), reason: 'Stories poster');
   });
 
   for (final (name, screen, whole) in [
@@ -208,6 +265,63 @@ void main() {
       await shutDown(tester);
     });
   }
+
+  testWidgets('media socket: warm while Stories or the player is visible; the Continue pill warms on tap-down', (
+    tester,
+  ) async {
+    const net = MethodChannel('kahani/net');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var warms = 0;
+    messenger.setMockMethodCallHandler(net, (c) async {
+      warms++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(net, null));
+    var now = DateTime(2026, 12, 19, 10);
+    NetWarmup.debugPlatform = TargetPlatform.android;
+    NetWarmup.debugBaseUrl = 'https://media.example.test';
+    NetWarmup.debugNow = () => now;
+
+    await _boot(tester);
+    final atLaunch = warms;
+    now = now.add(const Duration(minutes: 1));
+    await goToTab(tester, AppTab.shorts);
+    expect(warms, atLaunch + 1, reason: 'Stories visible: warmed at once');
+    now = now.add(NetWarmup.interval);
+    await tester.pump(NetWarmup.interval);
+    expect(warms, atLaunch + 2, reason: 'and every interval while visible');
+
+    // First frame → the story bar; finger down on Continue warms (tap-down
+    // skips the interval once the last warm-up is 20 s old).
+    fake.positions[0] = const Duration(seconds: 1);
+    await advance(tester, const Duration(seconds: 1));
+    now = now.add(NetWarmup.tapMinGap);
+    final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('story-bar-continue'))));
+    await tester.pump(kPressTimeout); // tap-down wins once the swipe can no longer claim it
+    expect(warms, atLaunch + 3, reason: 'Continue tap-down');
+    await g.cancel();
+    await tester.pump();
+
+    // Another tab: no warm-ups at all.
+    await goToTab(tester, AppTab.home);
+    now = now.add(NetWarmup.interval * 3);
+    await tester.pump(NetWarmup.interval * 3);
+    expect(warms, atLaunch + 3, reason: 'Stories hidden: timer stopped');
+
+    // The player warms while it is open, then stops when it closes.
+    now = now.add(NetWarmup.interval);
+    unawaited(AppNav.openPlayer(tester.element(find.byType(AppShell)), 'mahabharat-untold-01'));
+    await advance(tester, const Duration(seconds: 2));
+    expect(warms, atLaunch + 4, reason: 'player visible');
+    now = now.add(NetWarmup.interval);
+    await tester.pump(NetWarmup.interval);
+    expect(warms, atLaunch + 5);
+    expect(tester.takeException(), isNull);
+    await shutDown(tester);
+    now = now.add(NetWarmup.interval * 3);
+    await tester.pump(NetWarmup.interval * 3);
+    expect(warms, atLaunch + 5, reason: 'closed: timer cancelled');
+  });
 
   testWidgets('stories: an error after start retries once, then shows Retry', (tester) async {
     await _boot(tester);
@@ -239,28 +353,40 @@ void main() {
   testWidgets('stories: hidden tab keeps only the current reel; a catalog refresh never swaps it', (tester) async {
     final repo = _SwapRepo();
     await _boot(tester, repo: repo);
+    PaintingBinding.instance.imageCache.clear();
     await goToTab(tester, AppTab.shorts);
     await advance(tester, const Duration(seconds: 1));
     final catalog = tester.element(find.byType(AppShell)).read<Catalog>();
     final first = storyReels(catalog).first;
+    // No frame yet: the next reel (built ahead) draws only its small poster.
+    final nextReel = storyReels(catalog)[1];
+    final nextSharp = KImage.provider(nextReel.poster, cacheWidth: storyPosterCacheWidth)!;
+    if (nextReel.poster != first.poster) expect(_tracked(nextSharp), isFalse);
     final firstTitle = first.titleFor('en');
-    expect(find.text(firstTitle), findsOneWidget);
+    // Playing is clean: the story bar names the reel's series.
+    final firstSeries = catalog.seriesById(first.seriesId)!.titleFor('en');
+    expect(find.text(firstSeries), findsOneWidget);
 
-    // Plays 3 s with 10 s+ downloaded ahead → the next reel loads.
+    // Ready with 6 s downloaded ahead → the next reel loads (no need to
+    // have played 2 s first).
     fake.positions[0] = const Duration(seconds: 3);
-    fake.buffered(0, 5);
+    await advance(tester, const Duration(seconds: 1)); // the position is polled
+    fake.buffered(0, 8);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 1, reason: 'too little downloaded ahead');
-    fake.buffered(0, 20);
+    fake.buffered(0, 9);
     await advance(tester, const Duration(seconds: 1));
     expect(fake.created, 2);
+
+    // The next reel's sharp poster decodes once this one shows a frame.
+    expect(_tracked(nextSharp), isTrue);
 
     // An older story's Part 1 republished as the newest: the reel on
     // screen stays, nothing else plays.
     await catalog.refresh();
     await advance(tester, const Duration(seconds: 1));
     expect(storyReels(catalog).first.titleFor('en'), isNot(firstTitle));
-    expect(find.text(firstTitle), findsOneWidget);
+    expect(find.text(firstSeries), findsOneWidget);
     expect(fake.playing, {0});
 
     // Another tab: the preloaded reel is freed, the current one pauses.
@@ -275,6 +401,14 @@ void main() {
     expect(tester.takeException(), isNull);
     await shutDown(tester);
   });
+}
+
+/// [p] is in the image cache (decoding or decoded).
+bool _tracked(ImageProvider p) {
+  Object? key;
+  p.obtainKey(ImageConfiguration.empty).then((k) => key = k);
+  expect(key, isNotNull, reason: 'asset manifest cached: the key resolves at once');
+  return PaintingBinding.instance.imageCache.statusForKey(key!).tracked;
 }
 
 Matcher _rectCloseTo(Rect r) => predicate<Rect>(

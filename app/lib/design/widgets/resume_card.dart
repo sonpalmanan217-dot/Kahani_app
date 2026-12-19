@@ -36,6 +36,7 @@ class ResumeCard extends StatelessWidget {
     required this.onTap,
     required this.playLabel,
     this.onPlay,
+    this.onTapDown,
     this.heroTag,
     this.semanticLabel,
   });
@@ -54,6 +55,9 @@ class ResumeCard extends StatelessWidget {
 
   /// Play button tap; defaults to [onTap].
   final VoidCallback? onPlay;
+
+  /// Finger down on the card (before [onTap]), e.g. NetWarmup.warmTapDown.
+  final VoidCallback? onTapDown;
   final Object? heroTag;
   final String? semanticLabel;
 
@@ -116,6 +120,7 @@ class ResumeCard extends StatelessWidget {
       ),
     );
     return Pressable(
+      onTapDown: onTapDown,
       onTap: onTap,
       scale: KMotion.cardPressScale,
       semanticLabel: semanticLabel ?? '$eyebrow, $title, $meta',

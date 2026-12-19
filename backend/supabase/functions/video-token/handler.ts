@@ -16,8 +16,21 @@
 // POST { kind: "short", ids: ["sh-1", "sh-2", ...] }   (1-10 ids, MAX_BATCH_IDS)
 // 200 { kind: "short", items: [{ url, expires_at, expires_in, watermark, protected, kind, id, offline }],
 //       missing: ["<id>", ...] }   (missing = not found / not published / not out yet / hidden series)
-// Same rules per id as one by one; counts as ids.length against SHORT_TOKEN_PER_HOUR. Episodes
-// and offline tokens are never batched (400). The single-id request above is unchanged.
+// Same rules per id as one by one; counts as ids.length against SHORT_TOKEN_PER_HOUR.
+//
+// Episodes in a batch (the app prefetches tokens before a tap: Home's next parts, a series' parts):
+// POST { kind: "episode", ids: ["ep-1", ...] }   (1-30 ids, MAX_EPISODE_BATCH_IDS)
+// 200 { kind: "episode", items: [...same item shape...], missing: ["<id>", ...],
+//       denied: [{ id, reason: "needs_ad"|"needs_premium" }, ...] }
+// Each id gets decideAccess exactly like the single request (admin, Premium, ad unlocks already
+// recorded), so free-only rules hold per id. Nothing is unlocked here: no ad claims, no no-fill
+// pass, no RevenueCat lookup; a denied part goes through the single request when tapped. ONE hit
+// against VIDEO_TOKEN_PER_HOUR per batch (a prefetch must not eat the viewer's tap budget).
+// Offline tokens and claim flags (ad_completed / ad_unlocked / no_fill / refresh_premium) are
+// never batched (400). The single-id request above is unchanged.
+//
+// Auth: the user token is checked locally against the project's JWKS (_shared/jwt.ts, ES256)
+// when possible; otherwise GET /auth/v1/user as before (LOCAL_JWT_VERIFY=false forces that).
 //
 // Rate limits (per user, fixed hour): episodes VIDEO_TOKEN_PER_HOUR (300), shorts
 // SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds. Once limited,
@@ -62,10 +75,17 @@ export interface MediaRow extends ContentRow {
 
 export interface VideoTokenDb {
   getUser(jwt: string): Promise<AuthUser | null>;
+  /**
+   * The user as Auth knows it (GET /auth/v1/user), for created_at when getUser
+   * answered from the token alone. Optional: without it getUser's user is used.
+   */
+  fullUser?(jwt: string): Promise<AuthUser | null>;
   isAdmin(userId: string): Promise<boolean>;
   getRow(kind: Kind, id: string): Promise<MediaRow | null>;
   premiumUntil(userId: string): Promise<string | null>;
   hasAdUnlock(userId: string, episodeId: string): Promise<boolean>;
+  /** Which of these episodes the user has an ad unlock for (one query). Optional: falls back to hasAdUnlock. */
+  adUnlockedIds?(userId: string, episodeIds: string[]): Promise<Set<string>>;
   /** Unlocks the ad batch that starts at `episodeId` (idempotent); returns the unlocked ids. */
   addAdUnlocks(
     userId: string,
@@ -96,7 +116,9 @@ export const RC_NEGATIVE_CACHE_MS = 60_000;
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 /** Most Shorts one batch request may ask for. */
 export const MAX_BATCH_IDS = 10;
-/** Request body cap (a full batch is ~1.4 KB). */
+/** Most episodes one batch request may ask for (a whole series screen). */
+export const MAX_EPISODE_BATCH_IDS = 30;
+/** Request body cap (a full episode batch of the longest ids is ~3.8 KB). */
 export const MAX_BODY_BYTES = 8 * 1024;
 
 export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) => Promise<Response> {
@@ -155,13 +177,17 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       : null;
     if (body.ids !== undefined) {
       const ids = Array.isArray(body.ids) ? [...new Set(body.ids)] : [];
-      if (kind !== "short" || body.offline === true) {
-        return json({ error: "bad_request", detail: "batches are for shorts playback only" }, 400);
+      const claims = body.ad_completed !== undefined || body.ad_unlocked !== undefined ||
+        body.no_fill !== undefined || body.refresh_premium !== undefined;
+      // A batch names its kind (an id-less body with no kind is not taken as episodes).
+      if (body.kind === undefined || !kind || body.offline === true || claims) {
+        return json({ error: "bad_request", detail: "batches are for playback only (no offline, no claims)" }, 400);
       }
-      if (ids.length === 0 || ids.length > MAX_BATCH_IDS || !ids.every((x) => typeof x === "string" && ID_RE.test(x))) {
-        return json({ error: "bad_request", detail: `ids: 1-${MAX_BATCH_IDS} short ids` }, 400);
+      const max = kind === "short" ? MAX_BATCH_IDS : MAX_EPISODE_BATCH_IDS;
+      if (ids.length === 0 || ids.length > max || !ids.every((x) => typeof x === "string" && ID_RE.test(x))) {
+        return json({ error: "bad_request", detail: `ids: 1-${max} ${kind} ids` }, 400);
       }
-      return await shortBatch(user, ids as string[]);
+      return kind === "short" ? await shortBatch(user, ids as string[]) : await episodeBatch(user, ids as string[]);
     }
     const id = typeof body.id === "string" ? body.id : "";
     if (!kind || !ID_RE.test(id)) return json({ error: "bad_request", detail: "kind and id required" }, 400);
@@ -214,8 +240,8 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       !decision.ok && decision.reason === "needs_ad" && body.no_fill === true &&
       boolEnv(env, "NOFILL_PASS_ENABLED", false)
     ) {
-      const created = Date.parse(user.created_at ?? "");
       const minAgeMs = intEnv(env, "AD_CLAIM_MIN_ACCOUNT_AGE_SEC", 0) * 1000;
+      const created = minAgeMs > 0 ? await accountCreated(user, jwt) : NaN;
       if (minAgeMs > 0 && (!Number.isFinite(created) || t.getTime() - created < minAgeMs)) {
         return json({ error: "locked", reason: "needs_ad" }, 403);
       }
@@ -234,8 +260,8 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       !boolEnv(env, "ADMOB_SSV_REQUIRED", true)
     ) {
       // Optional wait for new accounts (default 0: instant unlocks; the daily cap stays).
-      const created = Date.parse(user.created_at ?? "");
       const minAgeMs = intEnv(env, "AD_CLAIM_MIN_ACCOUNT_AGE_SEC", 0) * 1000;
+      const created = minAgeMs > 0 ? await accountCreated(user, jwt) : NaN;
       if (minAgeMs > 0 && (!Number.isFinite(created) || t.getTime() - created < minAgeMs)) {
         return json({ error: "locked", reason: "needs_ad" }, 403);
       }
@@ -302,6 +328,22 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       console.warn("video-token: could not save RevenueCat Premium", e instanceof Error ? e.message : e);
     }
     return premium.until;
+  }
+
+  /**
+   * When the account was made (ms), for the optional account-age wait. A user
+   * checked from the token alone has no created_at: ask Auth (rare path, only
+   * with AD_CLAIM_MIN_ACCOUNT_AGE_SEC > 0 and a claim). NaN = unknown (refused).
+   */
+  async function accountCreated(user: AuthUser, jwt: string): Promise<number> {
+    if (user.created_at) return Date.parse(user.created_at);
+    if (!db.fullUser) return NaN;
+    try {
+      const full = await db.fullUser(jwt);
+      return full?.id === user.id ? Date.parse(full.created_at ?? "") : NaN;
+    } catch {
+      return NaN;
+    }
   }
 
   /** Answers 429 at once for a user this instance already limited (no database work). */
@@ -404,6 +446,61 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
       items.push(minted);
     }
     return json({ kind: "short", items, missing });
+  }
+
+  /**
+   * Playback URLs for several episodes in one call (prefetch before a tap).
+   * Every id gets the single-id rules (decideAccess with the viewer's admin,
+   * Premium and recorded ad unlocks); nothing is unlocked or claimed here.
+   * ONE hit against the episode hourly limit for the whole batch.
+   */
+  async function episodeBatch(user: AuthUser, ids: string[]): Promise<Response> {
+    const limitKey = `${user.id}|video_token`;
+    const early = knownLimited(limitKey);
+    if (early) return early;
+    const allowed = db.rateLimit(user.id, "video_token", 3600, intEnv(env, "VIDEO_TOKEN_PER_HOUR", 300));
+    const unlockedIds = db.adUnlockedIds
+      ? db.adUnlockedIds(user.id, ids)
+      : Promise.all(ids.map((id) => db.hasAdUnlock(user.id, id))).then((has) => new Set(ids.filter((_, i) => has[i])));
+    const facts = Promise.all([db.getRows("episode", ids), db.isAdmin(user.id), db.premiumUntil(user.id), unlockedIds]);
+    facts.catch(() => {}); // may be dropped unread (rate limited)
+    if (!await allowed) return limitReached(limitKey);
+    const [rows, admin, premiumUntil, unlocked] = await facts;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const t = now();
+    const items: Record<string, unknown>[] = [];
+    const missing: string[] = [];
+    const denied: { id: string; reason: string }[] = [];
+    for (const id of ids) {
+      const row = byId.get(id) ?? null;
+      // Exclusive series are Premium-only: an ad unlock never opens them (as one by one).
+      const hasAdUnlock = row?.access === ("ad" as Access) && row?.exclusive !== true && unlocked.has(id);
+      const decision = decideAccess("episode", row, { isAdmin: admin, premiumUntil, hasAdUnlock }, t);
+      if (!decision.ok) {
+        if (decision.status === 404) missing.push(id);
+        else denied.push({ id, reason: decision.reason });
+        continue;
+      }
+      if (!row || (!row.media_path && !row.video_url)) {
+        missing.push(id);
+        continue;
+      }
+      if (!row.media_path) {
+        items.push(legacyItem("episode", id, row.video_url, decision.watermark));
+        continue;
+      }
+      const minted = await mint("episode", id, row.media_path, user.id, decision.watermark, false, t);
+      if ("error" in minted) {
+        if (minted.error !== "bad media_path") {
+          return json({ error: "server_misconfigured", detail: minted.error }, 500);
+        }
+        console.error("video-token: bad media_path on episode", id);
+        missing.push(id);
+        continue;
+      }
+      items.push(minted);
+    }
+    return json({ kind: "episode", items, missing, denied });
   }
 
   return async (req: Request) => {

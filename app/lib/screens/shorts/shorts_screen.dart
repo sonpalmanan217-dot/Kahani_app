@@ -1,19 +1,23 @@
 import 'dart:async';
 
 import 'package:flutter/physics.dart' show SpringSimulation;
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../app/qa_screens.dart';
 import '../../app/routes.dart';
 import '../../app/shell.dart';
+import '../../config.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/analytics.dart';
 import '../../services/auth_service.dart';
+import '../../services/net_warmup.dart';
 import '../../services/user_sync.dart';
 import '../../services/video_pool.dart';
 import '../../state/access.dart';
@@ -78,13 +82,23 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
 
   /// Keys whose video the pool was asked to load ahead (pages attach to it).
   final Set<String> _warm = {};
+
+  /// The reel on screen has shown its first frame: neighbour pages may now
+  /// decode their sharp posters (w720) without competing with its first
+  /// segment.
+  String? _framed;
   String? _pinned;
   VideoPool? _pool;
+
+  /// Keeps the media socket warm while the Stories tab is visible.
+  final _warmer = NetWarmupTicker();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Chrome timings follow Android's accessibility timeout.
+    A11yTimeouts.warmUp();
   }
 
   @override
@@ -106,6 +120,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (_route != null) routeObserver.unsubscribe(this);
+    _warmer.dispose();
     for (final k in _ownKeys) {
       _pool?.release(k);
     }
@@ -192,12 +207,16 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     if (_warm.add(next.id)) setState(() {});
   }
 
-  /// The next reel's poster is decoded before the swipe reaches it (the
-  /// page shows it until the first frame: never a black frame).
-  void _precacheNextPoster() {
+  /// The next reel's sharp poster (w720) is decoded before the swipe reaches
+  /// it (the page shows it until the first frame: never a black frame), but
+  /// only once [from] (the reel on screen) shows its first frame, so it never
+  /// competes with that reel's first segment.
+  void _precacheNextPoster(Episode from) {
+    if (!mounted || _currentKey != from.id) return;
+    if (_framed != from.id) setState(() => _framed = from.id);
     final next = _nextReel;
     if (next == null) return;
-    final p = KImage.provider(next.poster, cacheWidth: storyPosterCacheWidth);
+    final p = KImage.provider(next.poster, cacheWidth: storyPosterCacheWidth, background: true);
     if (p != null) unawaited(precacheImage(p, context, onError: (_, _) {}));
   }
 
@@ -233,7 +252,6 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
   void _onPageSettled(int i) {
     setState(() => _index = i);
     _syncPool();
-    _precacheNextPoster();
   }
 
   /// A catalog change rebuilds the feed. The reel on screen stays put (and
@@ -277,6 +295,7 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
     final catalog = context.watch<Catalog>();
     final tabActive = context.select<ShellController, bool>((s) => s.tab == AppTab.shorts);
     final active = tabActive && _routeVisible && _appVisible;
+    _warmer.visible = active;
     if (active != _lastActive) {
       _lastActive = active;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -309,6 +328,8 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
               active: active && i == _index,
               warm: _warm.contains(reel.id),
               onHealthy: () => _preloadNext(reel),
+              onFirstFrame: () => _precacheNextPoster(reel),
+              sharpPoster: i == _index || _framed == _currentKey,
             );
           },
         ),
@@ -321,51 +342,9 @@ class _ShortsScreenState extends State<ShortsScreen> with RouteAware, WidgetsBin
       child: KStage(
         child: ColoredBox(
           color: Colors.black,
-          child: Stack(fit: StackFit.expand, children: [body, const _ShortsHeader()]),
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------- header
-
-/// "Stories" + search, over a soft top gradient (no hard band edge).
-class _ShortsHeader extends StatelessWidget {
-  const _ShortsHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    final s = S.of(context);
-    final top = MediaQuery.paddingOf(context).top;
-    return Positioned(
-      left: 0,
-      right: 0,
-      top: 0,
-      child: Container(
-        height: top + 96,
-        decoration: const BoxDecoration(gradient: videoTopScrim),
-        padding: EdgeInsets.fromLTRB(KSpace.gutter, top + 8, KSpace.gutter, 0),
-        alignment: Alignment.topCenter,
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                s.storiesTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: KText.title.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
-              ),
-            ),
-            KIconButton(
-              icon: Icons.search_rounded,
-              semanticLabel: s.search,
-              onVideo: true,
-              size: 40,
-              iconSize: 20,
-              onTap: () => unawaited(AppNav.openSearch(context)),
-            ),
-          ],
+          // No header over the video: the tab bar already says Stories and
+          // search lives on Home (the caption zone stays clear).
+          child: body,
         ),
       ),
     );
@@ -379,40 +358,19 @@ class _ShortsSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Inside the dark stage: the warm shimmer reads on black.
+    // Inside the dark stage: the warm shimmer reads on black. Only the
+    // story bar's place (the playing layout: nothing else over the video).
     return const KStage(
       child: Shimmer(
         child: Stack(
           fit: StackFit.expand,
           children: [
             Positioned(
-              right: 12,
-              bottom: 178,
-              child: Column(
-                children: [
-                  Skeleton(width: 48, height: 48, circle: true),
-                  SizedBox(height: 28),
-                  Skeleton(width: 48, height: 48, circle: true),
-                  SizedBox(height: 28),
-                  Skeleton(width: 48, height: 48, circle: true),
-                ],
-              ),
-            ),
-            Positioned(
               left: KSpace.gutter,
-              bottom: 78,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Skeleton.line(width: 170, height: 12),
-                  SizedBox(height: 10),
-                  Skeleton.line(width: 210, height: 18),
-                  SizedBox(height: 10),
-                  Skeleton.line(width: 250, height: 12),
-                ],
-              ),
+              right: KSpace.gutter,
+              bottom: _storyBarInset,
+              child: Skeleton(height: _storyBarHeight, radius: _storyBarHeight / 2),
             ),
-            Positioned(left: KSpace.gutter, right: KSpace.gutter, bottom: 16, child: Skeleton(height: 52, radius: 26)),
           ],
         ),
       ),

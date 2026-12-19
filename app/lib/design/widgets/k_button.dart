@@ -51,6 +51,7 @@ class KButton extends StatelessWidget {
     super.key,
     required this.label,
     this.onTap,
+    this.onTapDown,
     this.variant = KButtonVariant.primary,
     this.icon,
     this.leading,
@@ -62,6 +63,10 @@ class KButton extends StatelessWidget {
 
   final String label;
   final VoidCallback? onTap;
+
+  /// Finger down on an enabled button (before [onTap]), e.g. warming the
+  /// media socket for a Play CTA. Not called while disabled or [busy].
+  final VoidCallback? onTapDown;
   final KButtonVariant variant;
   final IconData? icon;
 
@@ -179,6 +184,7 @@ class KButton extends StatelessWidget {
     // again on Pressable makes screen readers announce each action twice.
     return Pressable(
       onTap: (disabled || busy) ? null : onTap,
+      onTapDown: (disabled || busy) ? null : onTapDown,
       scale: expand ? KMotion.cardPressScale : 0.95,
       strongHaptic:
           variant == KButtonVariant.primary ||

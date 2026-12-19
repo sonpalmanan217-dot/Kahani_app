@@ -20,6 +20,9 @@ class _Server {
   final Set<String> missing;
   final List<Map<String, dynamic>> bodies = [];
   int status = 200;
+
+  /// Body of a non-200 answer.
+  String errorBody = '{"error":"x"}';
   Completer<void>? gate;
   DateTime now = DateTime.utc(2026, 12, 13, 12);
 
@@ -49,7 +52,7 @@ class _Server {
     bodies.add(body);
     final g = gate;
     if (g != null) await g.future;
-    if (status != 200) return http.Response('{"error":"x"}', status);
+    if (status != 200) return http.Response(errorBody, status);
     final ids = body['ids'];
     if (ids is List) {
       final want = ids.cast<String>();
@@ -188,7 +191,10 @@ void main() {
   });
 
   test('an older video-token without batches (400): back to one token per clip, as before', () async {
-    final server = _Server()..status = 400;
+    // A pre-batch video-token ignores `ids` and wants an id.
+    final server = _Server()
+      ..status = 400
+      ..errorBody = '{"error":"bad_request","detail":"kind and id required"}';
     final t = _service(server);
     await t.prefetchShorts(upcoming(0));
     expect(t.batchUnsupported, isTrue);

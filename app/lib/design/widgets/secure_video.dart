@@ -146,15 +146,17 @@ class MovingWatermark extends StatefulWidget {
 class _MovingWatermarkState extends State<MovingWatermark> {
   final _rnd = math.Random();
   Timer? _timer;
-  Alignment _at = const Alignment(-0.6, -0.5);
+  // Vertical range: 30–75 % of the height, clear of the caption zone
+  // (top 22 % of the frame) and of the paused controls at the bottom.
+  Alignment _at = const Alignment(-0.6, -0.2);
 
   @override
   void initState() {
     super.initState();
     _timer = Timer.periodic(widget.interval, (_) {
       if (!mounted) return;
-      // Stay clear of the very edges (rails, top bar still overlap a little: fine).
-      setState(() => _at = Alignment(_rnd.nextDouble() * 1.6 - 0.8, _rnd.nextDouble() * 1.4 - 0.7));
+      // Stay clear of the edges and of the captions at the top.
+      setState(() => _at = Alignment(_rnd.nextDouble() * 1.6 - 0.8, _rnd.nextDouble() * 0.9 - 0.4));
     });
   }
 

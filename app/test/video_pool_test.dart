@@ -7,9 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kahani/models/models.dart';
+import 'package:kahani/services/download_service.dart';
 import 'package:kahani/services/platform_extras.dart';
 import 'package:kahani/services/video_pool.dart';
 import 'package:kahani/services/video_token_service.dart';
+import 'package:video_player/video_player.dart';
 // ignore: depend_on_referenced_packages
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -89,6 +91,17 @@ class _FakePlatform extends VideoPlayerPlatform {
   Future<void> setMixWithOthers(bool mixWithOthers) async {}
   @override
   Widget buildView(int playerId) => const SizedBox();
+}
+
+/// Only [hls] ids are downloaded (offline HLS copy).
+class _OfflineOnly extends Fake implements DownloadService {
+  _OfflineOnly(this.hls);
+  final Map<String, Uri> hls;
+  @override
+  Future<LocalMedia?> localMedia(String episodeId) async {
+    final u = hls[episodeId];
+    return u == null ? null : LocalMedia.hls(u);
+  }
 }
 
 Episode _ep(String id, {String url = 'https://cdn.example/a.mp4'}) => Episode(
@@ -278,6 +291,63 @@ void main() {
     await pool.episode(_ep('a'), startAt: const Duration(seconds: 40));
     expect(fake.seeks, [const Duration(seconds: 40)], reason: 'MP4 has no EXT-X-START: seek once');
     pool.dispose();
+  });
+
+  test('Android asks for the inline AES key (ik=1) on signed HLS only; iOS and offline never do', () {
+    final hls = Uri.parse('https://media.example/v/a/1/master.m3u8?t=T&start=40');
+    expect(VideoPool.withInlineKey(hls, android: true).queryParameters, {'t': 'T', 'start': '40', 'ik': '1'});
+    expect(VideoPool.withInlineKey(hls, android: false), hls, reason: 'AVPlayer takes no data: keys');
+    final unsigned = Uri.parse('https://media.example/v/a/1/master.m3u8');
+    expect(VideoPool.withInlineKey(unsigned, android: true), unsigned, reason: 'no token: not our signed stream');
+    final mp4 = Uri.parse('https://cdn.example/a.mp4?t=T');
+    expect(VideoPool.withInlineKey(mp4, android: true), mp4);
+  });
+
+  for (final (platform, wantIk) in [(TargetPlatform.android, true), (TargetPlatform.iOS, false)]) {
+    test(
+      '${platform.name}: the player gets ${wantIk ? '' : 'no '}ik=1 on the signed stream; a download never',
+      () async {
+        fake.autoInit = true;
+        final tokens = VideoTokenService(
+          accessToken: ({bool forceRefresh = false}) async => 'jwt',
+          enabled: true,
+          functionsUrl: 'https://fn.example',
+          client: MockClient(
+            (req) async => http.Response(
+              '{"url":"https://media.example/v/a/1/master.m3u8?t=T","expires_at":4102444800,"watermark":false}',
+              200,
+            ),
+          ),
+        );
+        final local = Uri.parse('http://127.0.0.1:9/offline/b/master.m3u8?t=L');
+        final pool = VideoPool(tokens: tokens, downloads: _OfflineOnly({'b': local}), platform: platform);
+        await pool.episode(_ep('a'));
+        await pool.episode(_ep('b'));
+        final streamed = Uri.parse(fake.sources[0]!);
+        expect(streamed.queryParameters['ik'], wantIk ? '1' : isNull);
+        expect(streamed.queryParameters['t'], 'T');
+        expect(fake.sources[1], local.toString(), reason: 'offline copy is played as stored');
+        pool.dispose();
+      },
+    );
+  }
+
+  test('readyForNext: ready with 6 s downloaded ahead (or the rest), never while loading or stalled', () {
+    VideoPlayerValue v({bool init = true, bool buffering = false, int pos = 0, int buf = 0, int dur = 90}) =>
+        VideoPlayerValue(
+          duration: Duration(seconds: dur),
+          isInitialized: init,
+          isBuffering: buffering,
+          position: Duration(seconds: pos),
+          buffered: [DurationRange(Duration.zero, Duration(seconds: buf))],
+        );
+    expect(VideoPool.readyForNext(v(buf: 6)), isTrue, reason: 'at 0 s played');
+    expect(VideoPool.readyForNext(v(buf: 5)), isFalse);
+    expect(VideoPool.readyForNext(v(pos: 10, buf: 15)), isFalse, reason: '5 s ahead of the position');
+    expect(VideoPool.readyForNext(v(pos: 10, buf: 16)), isTrue);
+    expect(VideoPool.readyForNext(v(init: false, buf: 30)), isFalse);
+    expect(VideoPool.readyForNext(v(buffering: true, buf: 30)), isFalse);
+    expect(VideoPool.readyForNext(v(pos: 86, buf: 90)), isTrue, reason: 'the rest is downloaded');
   });
 
   test('low-RAM mode trims to 2 and screens see it', () async {

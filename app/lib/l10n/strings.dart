@@ -65,6 +65,7 @@ class S {
 
   // ---------------------------------------------------------------- tabs
   String get tabHome => _t('Home', 'होम');
+
   /// The reels tab: every story's Part 1 (the reel posted on Instagram).
   String get tabStories => _t('Stories', 'कहानियाँ');
   String get tabMyList => _t('My List', 'मेरी सूची');
@@ -296,6 +297,46 @@ class S {
   String get saved => _t('Saved', 'सेव हुआ');
   String get like => _t('Like', 'पसंद');
 
+  String get liked => _t('Liked', 'पसंद किया');
+
+  /// Like button for screen readers: "Like, 1.2 thousand" (pass
+  /// [compactCountSpoken]).
+  String likeWithCount(String count) => _t('Like, $count', 'पसंद, $count');
+
+  /// "Part 9 of 40" (player reveal line and paused title line).
+  String partOf(int n, int total) => _t('Part $n of $total', 'भाग $n / $total');
+
+  /// Near-end pill: "Next: Part 10".
+  String nextPartShort(int n) => _t('Next: Part $n', 'अगला: भाग $n');
+
+  /// The video surface for screen readers ("Story video, double tap to pause").
+  String get storyVideo => _t('Story video', 'कहानी का वीडियो');
+  String get nextPart => _t('Next part', 'अगला भाग');
+  String get previousPart => _t('Previous part', 'पिछला भाग');
+
+  /// Seek bar (a slider for screen readers): "1:02 of 1:34".
+  String get playbackPosition => _t('Playback position', 'वीडियो में जगह');
+  String timeOf(String pos, String total) => _t('$pos of $total', '$pos / $total');
+
+  /// Once per install, the first time the screen clears.
+  String get videoFirstHint => _t('Tap to pause · like, save, share', 'रोकने के लिए टैप करें · पसंद, सेव, शेयर');
+
+  /// The "⋯" sheet on the player / Stories.
+  String get moreOptions => _t('More options', 'और विकल्प');
+  String get playbackSpeed => _t('Playback speed', 'चलने की रफ़्तार');
+  String get cleanView => _t('Clean view', 'साफ़ व्यू');
+  String get cleanViewNote =>
+      _t('Only the video while it plays. Tap to show controls.', 'चलते समय सिर्फ़ वीडियो। कंट्रोल के लिए टैप करें।');
+  String get cleanViewOn => _t('Clean view on · tap to show controls', 'साफ़ व्यू चालू · कंट्रोल के लिए टैप करें');
+  String get reportProblem => _t('Report a problem', 'समस्या बताएँ');
+  String get reportProblemSubject => _t('Problem with a video', 'वीडियो में समस्या');
+
+  /// Pre-filled first line of the "Report a problem" e-mail.
+  String reportProblemBody(String episodeId) => _t(
+    'What went wrong (no sound, stuck, wrong video, something offensive)?\nVideo: $episodeId\n',
+    'क्या गड़बड़ हुई (आवाज़ नहीं, अटक गया, गलत वीडियो, कुछ आपत्तिजनक)?\nवीडियो: $episodeId\n',
+  );
+
   /// "Swipe up for Episode 10"
   String swipeUpFor(int n) => _t('Swipe up for Episode $n', 'एपिसोड $n के लिए ऊपर स्वाइप करें');
   String get videoError => _t("Couldn't play this video.", 'वीडियो नहीं चल पाया।');
@@ -487,6 +528,14 @@ class S {
 
   /// "Continue story · Part 2" (wide phones, when the next part is out).
   String continueStoryPart(int n) => _t('Continue story · Part $n', 'आगे की कहानी · भाग $n');
+
+  /// Story bar pill: "Continue · Part 2 ▶" (screen readers hear
+  /// [continueStoryPart]).
+  String continuePart(int n) => _t('Continue · Part $n', 'आगे देखें · भाग $n');
+
+  /// Story bar pill when the part number does not fit (narrow phones, large
+  /// text): "Continue ▶".
+  String get continueShort => _t('Continue', 'आगे देखें');
 
   // ---------------------------------------------------------------- 13 search
   String get recentSearches => _t('Recent searches', 'हाल की खोजें');
@@ -859,6 +908,16 @@ class S {
     if (n >= 10000000) return _t('${f(n / 10000000)}Cr', '${f(n / 10000000)} करोड़');
     if (n >= 100000) return _t('${f(n / 100000)}L', '${f(n / 100000)} लाख');
     if (n >= 1000) return _t('${f(n / 1000)}K', '${f(n / 1000)} हज़ार');
+    return '$n';
+  }
+
+  /// [compactCount] for screen readers: 1200 -> "1.2 thousand" / "1.2 हज़ार",
+  /// 2100000 -> "21 lakh" / "21 लाख", 10000000 -> "1 crore" / "1 करोड़".
+  String compactCountSpoken(int n) {
+    String f(double v) => v >= 10 ? v.round().toString() : v.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+    if (n >= 10000000) return _t('${f(n / 10000000)} crore', '${f(n / 10000000)} करोड़');
+    if (n >= 100000) return _t('${f(n / 100000)} lakh', '${f(n / 100000)} लाख');
+    if (n >= 1000) return _t('${f(n / 1000)} thousand', '${f(n / 1000)} हज़ार');
     return '$n';
   }
 

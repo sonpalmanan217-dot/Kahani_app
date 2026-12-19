@@ -7,6 +7,7 @@ import '../../app/routes.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/net_warmup.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
@@ -159,6 +160,7 @@ class _StoryReelState extends State<StoryReel> {
                             s.epShort(ep.episodeNumber),
                             formatDuration(ep.duration),
                           ]),
+                          onTapDown: NetWarmup.warmTapDown,
                           onTap: play,
                           scale: 0.99,
                           strongHaptic: true,

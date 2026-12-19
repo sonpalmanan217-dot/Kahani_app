@@ -356,6 +356,26 @@ class AuthService extends ChangeNotifier {
     return renewed ?? (fresh && access == _access ? access : null);
   }
 
+  /// Refreshes the access token ahead of time when it expires within
+  /// [within] (call at launch and on resume), so the first request after a
+  /// long pause, often a tap on a video, does not wait for a token refresh.
+  /// Does nothing without a session (no anonymous sign-up before the
+  /// first-run notice). If the server rejects the refresh token (revoked or
+  /// expired), the shared refresh path starts over with a new anonymous
+  /// session, exactly as a refresh on a request would. Never throws.
+  Future<void> preRefresh({Duration within = const Duration(minutes: 15)}) async {
+    if (isDemo) return;
+    final access = _access;
+    if (access == null || _refresh == null) return;
+    final exp = _expiresAt ?? _jwtExpiry(access);
+    if (exp != null && exp.isAfter(_clock().toUtc().add(within))) return;
+    try {
+      await _refreshSession();
+    } catch (e) {
+      debugPrint('Early token refresh failed: ${e.runtimeType}');
+    }
+  }
+
   static DateTime? _jwtExpiry(String jwt) {
     final exp = _jwtClaims(jwt)?['exp'];
     return exp is num ? DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true) : null;

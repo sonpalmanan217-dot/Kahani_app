@@ -723,9 +723,8 @@ Deno.test("video-token batch: payload limits and what may not be batched", async
   await bad({ kind: "short", ids: ["sh", "../x"] }, /1-10/);
   await bad({ kind: "short", ids: ["sh", 7] }, /1-10/);
   await bad({ kind: "short", ids: ["x".repeat(121)] }, /1-10/);
-  await bad({ kind: "episode", ids: ["free"] }, /shorts/);
-  await bad({ ids: ["sh"] }, /shorts/);
-  await bad({ kind: "short", ids: ["sh"], offline: true }, /shorts/);
+  await bad({ ids: ["sh"] }, /playback only/);
+  await bad({ kind: "short", ids: ["sh"], offline: true }, /playback only/);
   assertEquals(f.queries.batch.length, 0);
   assertEquals(f.hits.video_token_short ?? 0, 0, "refused requests cost no rate-limit hits");
 
@@ -783,6 +782,171 @@ Deno.test("video-token batch db: one PostgREST query and a weighted rate limit",
   fnMissing = true;
   assertEquals(await db.rateLimit("u-1", "video_token_short", 3600, 1500, 10), true);
   assertEquals(calls.at(-1)!.path, "/rest/v1/rpc/hit_rate_limit");
+});
+
+// ---------------------------------------------------------------- Episode batch (prefetch before a tap)
+
+Deno.test("video-token episode batch: signs what plays, denied / missing ids listed, same rules as one by one", async () => {
+  const f = fakeDb();
+  const ids = ["free", "ad", "prem", "legacy", "pending", "soon", "hiddenEp", "exFree", "nope"];
+  const res = await call(f.db, { kind: "episode", ids });
+  assertEquals(res.status, 200);
+  const j = await res.json();
+  assertEquals(j.kind, "episode");
+  assertEquals(j.items.map((i: { id: string }) => i.id), ["free", "legacy"]);
+  assertEquals(j.denied, [
+    { id: "ad", reason: "needs_ad" },
+    { id: "prem", reason: "needs_premium" },
+    { id: "exFree", reason: "needs_premium" },
+  ]);
+  assertEquals(j.missing, ["pending", "soon", "hiddenEp", "nope"]);
+  assertEquals(f.queries, { single: 0, batch: [ids] }, "one query for all rows");
+  assertEquals(f.unlocks, [], "a batch never unlocks anything");
+  // each signed item is exactly what the single request answers
+  const single = await (await call(fakeDb().db, { kind: "episode", id: "free" })).json();
+  assertEquals(j.items[0], { ...single, offline: false });
+  const t = new URL(j.items[0].url).searchParams.get("t")!;
+  assert(await verifyToken(SECRET, t, "/k/free/a1/key.bin", NOW_S + 60));
+  assertEquals(await verifyToken(SECRET, t, "/v/ad/a1/master.m3u8", NOW_S + 60), null);
+});
+
+Deno.test("video-token episode batch: Premium, recorded ad unlocks and admins open parts per id", async () => {
+  const prem =
+    await (await call(fakeDb({ premiumUntil: ago(-24) }).db, { kind: "episode", ids: ["prem", "ad", "exAd"] }))
+      .json();
+  assertEquals(prem.items.map((i: { id: string; watermark: boolean }) => [i.id, i.watermark]), [
+    ["prem", true],
+    ["ad", false],
+    ["exAd", true],
+  ]);
+  assertEquals(prem.denied, []);
+
+  // an ad unlock opens its 'ad' part, never an exclusive series' part
+  const f = fakeDb();
+  const unlockedDb: VideoTokenDb = {
+    ...f.db,
+    adUnlockedIds: (_u, ids) => Promise.resolve(new Set(ids.filter((id) => id === "ad" || id === "exAd"))),
+  };
+  const u = await (await call(unlockedDb, { kind: "episode", ids: ["ad", "ad7", "exAd"] })).json();
+  assertEquals(u.items.map((i: { id: string }) => i.id), ["ad"]);
+  assertEquals(u.denied, [{ id: "ad7", reason: "needs_ad" }, { id: "exAd", reason: "needs_premium" }]);
+  // without adUnlockedIds, per-id hasAdUnlock is used
+  const g = await (await call(fakeDb({ unlocked: true }).db, { kind: "episode", ids: ["ad", "exAd"] })).json();
+  assertEquals(g.items.map((i: { id: string }) => i.id), ["ad"]);
+
+  const admin = await (await call(fakeDb({ admin: true }).db, { kind: "episode", ids: ["pending", "prem", "nope"] }))
+    .json();
+  assertEquals(admin.items.map((i: { id: string }) => i.id), ["pending", "prem"]);
+  assertEquals(admin.missing, ["nope"]);
+});
+
+Deno.test("video-token episode batch: one rate-limit hit per batch, shared with single taps", async () => {
+  const f = fakeDb();
+  const thirty = Array.from({ length: 30 }, (_, i) => i === 0 ? "free" : `e${i}`);
+  assertEquals((await call(f.db, { kind: "episode", ids: thirty })).status, 200);
+  assertEquals(f.hits.video_token, 1, "30 ids = one hit");
+  assertEquals((await call(f.db, { kind: "episode", id: "free" })).status, 200);
+  assertEquals(f.hits.video_token, 2);
+  assertEquals(f.hits.video_token_short ?? 0, 0);
+
+  const tight = fakeDb({ limit: 1 });
+  assertEquals((await call(tight.db, { kind: "episode", ids: ["free"] })).status, 200);
+  const limited = await call(tight.db, { kind: "episode", ids: ["free"] });
+  assertEquals(limited.status, 429);
+  assert(Number(limited.headers.get("retry-after")) > 0);
+});
+
+Deno.test("video-token episode batch: payload limits, no offline, no claims", async () => {
+  const f = fakeDb();
+  const bad = async (body: unknown, detail: RegExp) => {
+    const res = await call(f.db, body);
+    assertEquals(res.status, 400, JSON.stringify(body).slice(0, 80));
+    assert(detail.test((await res.json()).detail), "detail");
+  };
+  await bad({ kind: "episode", ids: Array.from({ length: 31 }, (_, i) => `e${i}`) }, /1-30 episode/);
+  await bad({ kind: "episode", ids: [] }, /1-30/);
+  await bad({ kind: "episode", ids: ["free", "../x"] }, /1-30/);
+  await bad({ kind: "episode", ids: ["free"], offline: true }, /playback only/);
+  await bad({ kind: "episode", ids: ["ad"], ad_completed: true }, /playback only/);
+  await bad({ kind: "episode", ids: ["ad"], ad_unlocked: true }, /playback only/);
+  await bad({ kind: "episode", ids: ["ad"], no_fill: true }, /playback only/);
+  await bad({ kind: "episode", ids: ["prem"], refresh_premium: true }, /playback only/);
+  await bad({ kind: "movie", ids: ["free"] }, /playback only/);
+  assertEquals(f.queries.batch.length, 0);
+  assertEquals(f.hits.video_token ?? 0, 0, "refused requests cost no rate-limit hits");
+  // duplicates count once; 30 of the longest ids fit in the body cap
+  const longest = Array.from({ length: 30 }, (_, i) => `${i}`.padEnd(120, "x"));
+  assertEquals((await call(f.db, { kind: "episode", ids: [...longest, longest[0]] })).status, 200);
+  assertEquals((await call(fakeDb().db, { kind: "episode", ids: ["free"] }, "Bearer bad")).status, 401);
+  assertEquals((await call(fakeDb({ authDown: true }).db, { kind: "episode", ids: ["free"] })).status, 503);
+});
+
+Deno.test("video-token db: ad unlocks of a batch in one query; local token check before Auth", async () => {
+  const { rest, calls } = fakeRest((c) => {
+    if (c.path === "/rest/v1/ad_unlocks") return [{ episode_id: "a" }];
+    return [];
+  });
+  let local: "user" | "bad" | "unsure" = "user";
+  const db = supabaseVideoTokenDb(rest, (jwt) =>
+    Promise.resolve(
+      local === "user" ? { id: `local-${jwt}` } : local === "bad" ? null : undefined,
+    ));
+  const ids = await db.adUnlockedIds!("u-1", ["a", "b"]);
+  assertEquals([...ids], ["a"]);
+  const q = calls.find((c) => c.path === "/rest/v1/ad_unlocks")!.query;
+  assert(q.includes("user_id=eq.u-1") && q.includes("episode_id=in.(a,b)"), q);
+  assertEquals([...await db.adUnlockedIds!("u-1", [])], []);
+
+  const before = calls.length;
+  assertEquals((await db.getUser("jwt-viewer"))?.id, "local-jwt-viewer");
+  assertEquals(calls.length, before, "no Auth round trip");
+  local = "bad";
+  assertEquals(await db.getUser("jwt-viewer"), null, "a definite no stays a no");
+  assertEquals(calls.length, before);
+  local = "unsure";
+  assertEquals((await db.getUser("jwt-viewer"))?.id, USERS["jwt-viewer"].id, "can't tell: Auth decides");
+  assertEquals(calls.at(-1)!.path, "/auth/v1/user");
+  assertEquals((await db.fullUser!("jwt-admin"))?.id, USERS["jwt-admin"].id);
+});
+
+Deno.test("video-token: account-age wait asks Auth for created_at when the token alone was checked", async () => {
+  const waitEnv = envOf({ ...ENV_VARS, ADMOB_SSV_REQUIRED: "false", AD_CLAIM_MIN_ACCOUNT_AGE_SEC: "600" });
+  const mk = (fullCreated: string | null) => {
+    const f = fakeDb();
+    let asked = 0;
+    const db: VideoTokenDb = {
+      ...f.db,
+      getUser: (jwt) => Promise.resolve(jwt === "good" ? { id: "u-1" } : null), // local check: no created_at
+      fullUser: () => {
+        asked++;
+        return Promise.resolve(fullCreated === null ? null : { id: "u-1", created_at: fullCreated });
+      },
+    };
+    return { db, f, asked: () => asked };
+  };
+  const old = mk(ago(24));
+  assertEquals(
+    (await call(old.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", waitEnv)).status,
+    200,
+  );
+  assertEquals(old.asked(), 1);
+  const young = mk(new Date(NOW.getTime() - 60_000).toISOString());
+  assertEquals(
+    (await call(young.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", waitEnv)).status,
+    403,
+  );
+  const unknown = mk(null);
+  assertEquals(
+    (await call(unknown.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", waitEnv)).status,
+    403,
+  );
+  // no wait configured: Auth is never asked
+  const none = mk(ago(24));
+  assertEquals(
+    (await call(none.db, { kind: "episode", id: "ad", ad_completed: true }, "Bearer good", CLAIMS_ON)).status,
+    200,
+  );
+  assertEquals(none.asked(), 0);
 });
 
 // ---------------------------------------------------------------- Premium straight from RevenueCat

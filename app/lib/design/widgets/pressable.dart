@@ -16,6 +16,7 @@ class Pressable extends StatefulWidget {
     this.onTap,
     this.onLongPress,
     this.onDoubleTap,
+    this.onTapDown,
     this.scale = KMotion.pressScale,
     this.haptic = true,
     this.strongHaptic = false,
@@ -29,6 +30,10 @@ class Pressable extends StatefulWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final VoidCallback? onDoubleTap;
+
+  /// The finger went down (before [onTap]): e.g. warm the media socket
+  /// (NetWarmup.warmNow) for a card that starts playback.
+  final VoidCallback? onTapDown;
   final double scale;
   final bool haptic;
 
@@ -67,7 +72,10 @@ class _PressableState extends State<Pressable> {
     if (!_enabled) return child;
     child = GestureDetector(
       behavior: widget.behavior,
-      onTapDown: (_) => _set(true),
+      onTapDown: (_) {
+        _set(true);
+        widget.onTapDown?.call();
+      },
       onTapUp: (_) => _set(false),
       onTapCancel: () => _set(false),
       onTap: widget.onTap == null

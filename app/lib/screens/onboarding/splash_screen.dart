@@ -89,11 +89,13 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   /// Fire-and-forget warm-up of the next screen's art (never awaited, never
   /// delays routing): Home's first posters for returning viewers, the genre
   /// tiles for a first open. Decode widths match what those screens draw
-  /// ([KImage.cacheWidthFor]; KImage rounds to the same steps).
+  /// ([KImage.cacheWidthFor]; KImage rounds to the same steps). Runs with
+  /// whatever the catalog has by now (the genre tiles are bundled, so a
+  /// first open without a catalog still warms them); the full warm-up runs
+  /// again when the catalog arrives.
   void _precache() {
     if (!mounted) return;
     final catalog = context.read<Catalog>();
-    if (!catalog.isReady) return;
     final prefs = context.read<UserPrefs>();
     final screenW = MediaQuery.sizeOf(context).width;
     final jobs = <(String, double)>[];
@@ -107,13 +109,17 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       if (resume != null) jobs.add((_art(catalog, resume), 60));
     } else {
       final tileW = (math.min(screenW, 600) - 40 - 24) / 3;
-      for (final g in catalog.genres.take(9)) {
-        jobs.add((g.art, tileW));
+      final tiles = catalog.genres.isNotEmpty
+          ? [for (final g in catalog.genres.take(9)) g.artOrAsset]
+          : [for (final id in Genre.bundledArtIds) Genre.bundledArt(id)];
+      for (final src in tiles) {
+        jobs.add((src, tileW));
       }
     }
     for (final (src, w) in jobs) {
       final p = KImage.provider(src, cacheWidth: KImage.cacheWidthFor(context, w));
-      if (p != null) precacheImage(p, context, onError: (_, _) {});
+      // A failure is dropped from the cache so the screen's own load retries.
+      if (p != null) precacheImage(p, context, onError: (_, _) => p.evict().ignore());
     }
   }
 

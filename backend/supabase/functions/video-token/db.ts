@@ -1,12 +1,25 @@
 // Supabase-backed implementation of VideoTokenDb.
 import type { Kind } from "../_shared/access.ts";
 import { recordAdUnlocks } from "../_shared/ad_unlocks.ts";
+import type { LocalVerdict } from "../_shared/jwt.ts";
 import { pgrstValue, type Rest, RestError } from "../_shared/rest.ts";
 import type { MediaRow, VideoTokenDb } from "./handler.ts";
 
-export function supabaseVideoTokenDb(rest: Rest): VideoTokenDb {
+/**
+ * `verifyLocal` (optional, _shared/jwt.ts): checks the user token against the
+ * project's JWKS without a round trip to Auth; when it can't tell (undefined)
+ * GET /auth/v1/user decides, as before.
+ */
+export function supabaseVideoTokenDb(rest: Rest, verifyLocal?: (jwt: string) => Promise<LocalVerdict>): VideoTokenDb {
   return {
-    getUser: (jwt) => rest.getUser(jwt),
+    async getUser(jwt) {
+      if (verifyLocal && jwt && !jwt.startsWith("sb_")) {
+        const local = await verifyLocal(jwt);
+        if (local !== undefined) return local;
+      }
+      return await rest.getUser(jwt);
+    },
+    fullUser: (jwt) => rest.getUser(jwt),
     async isAdmin(userId) {
       const rows = await rest.select("admins", `select=user_id&user_id=eq.${pgrstValue(userId)}`);
       return rows.length > 0;
@@ -46,6 +59,14 @@ export function supabaseVideoTokenDb(rest: Rest): VideoTokenDb {
         `select=episode_id&user_id=eq.${pgrstValue(userId)}&episode_id=eq.${pgrstValue(episodeId)}`,
       );
       return rows.length > 0;
+    },
+    async adUnlockedIds(userId, episodeIds) {
+      if (episodeIds.length === 0) return new Set<string>();
+      const rows = await rest.select<{ episode_id: string }>(
+        "ad_unlocks",
+        `select=episode_id&user_id=eq.${pgrstValue(userId)}&episode_id=in.(${episodeIds.map(pgrstValue).join(",")})`,
+      );
+      return new Set(rows.map((r) => r.episode_id));
     },
     async addAdUnlocks(userId, episodeId, source, count, now) {
       return await recordAdUnlocks(rest, userId, episodeId, source, count, now) ?? [];

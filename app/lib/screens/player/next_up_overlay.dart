@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart' hide Thumb;
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
-import '../../state/rules.dart';
+import '../../services/net_warmup.dart';
 import 'video_chrome.dart';
 
 /// Decode width of the full-screen poster: the player page, its next-part
@@ -19,12 +19,21 @@ const nextPosterCacheWidth = 720;
 const nextUpBlurWidth = videoBackdropCacheWidth;
 
 /// Episode-end overlay (screen 08), shown by PlayerScreen on top of the
-/// finished video. A dark stage over the finished poster (soft, no blur).
+/// finished video.
 ///
-/// The next card and its countdown are there from the first frame. When the
-/// countdown ends or Play now is tapped, the card's poster expands to full
-/// screen ("turn the page", 380 ms) and then [onPlayNext] runs, so the next
-/// page appears under an identical poster.
+/// With a next part: the last frame stays (frozen, dimmed 30 %) and a
+/// compact card (~170 dp) rises at the bottom: thumbnail, "Part 10 ·
+/// title", the one-line cliffhanger, "Play now" and Cancel. The 5 s
+/// countdown is a fill across "Play now" (static "Playing in 5 sec" text
+/// with reduce motion; none at all with a screen reader). "Loved it? Share
+/// it" and the streak pill show only after Cancel (or with autoplay off),
+/// never in the autoplay path. When the countdown ends or Play now is
+/// tapped, the card's poster expands to full screen ("turn the page",
+/// 380 ms) and then [onPlayNext] runs, so the next page appears under an
+/// identical poster.
+///
+/// After the last part: a dark stage over the finished poster (soft, no
+/// blur) with "You're all caught up"; no countdown, no loop.
 class NextUpOverlay extends StatefulWidget {
   const NextUpOverlay({
     super.key,
@@ -48,7 +57,7 @@ class NextUpOverlay extends StatefulWidget {
   /// ([Catalog.morePartsComing]), so say more parts are coming.
   final bool morePartsComing;
 
-  /// Run the 3-second countdown (UserPrefs.autoplay).
+  /// Run the 5-second countdown (UserPrefs.autoplay).
   final bool autoplay;
 
   /// Countdown finished or "Play now" tapped.
@@ -66,6 +75,13 @@ class NextUpOverlay extends StatefulWidget {
 
   @override
   State<NextUpOverlay> createState() => _NextUpOverlayState();
+
+  /// Tests: forget the once-per-session word build and streak pill.
+  @visibleForTesting
+  static void debugResetSession() {
+    _NextUpOverlayState._builtWordsThisSession = false;
+    _NextUpOverlayState._streakShownThisSession = false;
+  }
 }
 
 class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateMixin {
@@ -96,11 +112,14 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
   bool _wordByWord = false;
   int? _streak;
 
+  /// A screen reader is on: no countdown, a plain "Play now".
+  bool _pinned = false;
+
   /// When Cancel switched the outline button to "Back to series"; taps in the
   /// next 400 ms are ignored so a double tap on Cancel never leaves the story.
   DateTime? _cancelledAt;
 
-  bool get _counting => widget.autoplay && widget.next != null && !_cancelled;
+  bool get _counting => widget.autoplay && widget.next != null && !_cancelled && !_pinned;
 
   @override
   void initState() {
@@ -108,10 +127,16 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     _ring.addStatusListener((st) {
       if (st == AnimationStatus.completed) _playNext();
     });
-    if (_counting) _ring.forward();
-    if (widget.streakDay != null && widget.streakDay! > 0 && !_streakShownThisSession) {
+  }
+
+  /// The streak pill and the share prompt are off the autoplay path: they
+  /// show once nothing counts down (Cancel, autoplay off, last part).
+  void _showExtras() {
+    if (_streak != null || _streakShownThisSession) return;
+    final day = widget.streakDay;
+    if (day != null && day > 0) {
       _streakShownThisSession = true;
-      _streak = widget.streakDay;
+      _streak = day;
     }
   }
 
@@ -120,8 +145,18 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final pinned = MediaQuery.maybeAccessibleNavigationOf(context) ?? false;
+    if (pinned != _pinned) {
+      _pinned = pinned;
+      if (pinned) _ring.stop();
+    }
     if (_started) return;
     _started = true;
+    if (_counting) {
+      unawaited(_ring.forward());
+    } else {
+      _showExtras();
+    }
     final reduce = context.reduceMotion;
     _wordByWord = !reduce && !_builtWordsThisSession;
     _builtWordsThisSession = true;
@@ -141,9 +176,10 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     super.didUpdateWidget(old);
     if (old.autoplay != widget.autoplay || old.next?.id != widget.next?.id) {
       if (_counting && !_ring.isAnimating) {
-        _ring.forward();
+        unawaited(_ring.forward());
       } else if (!_counting) {
         _ring.stop();
+        _showExtras();
       }
     }
   }
@@ -186,7 +222,10 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
   void _cancel() {
     _ring.stop();
     _cancelledAt = DateTime.now();
-    setState(() => _cancelled = true);
+    setState(() {
+      _cancelled = true;
+      _showExtras();
+    });
   }
 
   void _backToSeries() {
@@ -212,59 +251,126 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
+    final next = widget.next;
+    if (next != null) return _compact(context, next);
+    return _caughtUp(context);
+  }
+
+  /// Bottom card over the frozen, dimmed last frame.
+  Widget _compact(BuildContext context, Episode next) {
     final s = S.of(context);
     final media = MediaQuery.of(context);
-    final next = widget.next;
-    final cliff = _cliffText(s);
-    final detail = next != null
-        ? s.findOutNext
-        : widget.morePartsComing
-        ? s.morePartsComing
-        : widget.finished.titleFor(s.lang);
     final bottomPad = math.max(media.padding.bottom, 16.0) + 8;
-
+    final extras = !_counting;
     final cardRise = CurvedAnimation(
       parent: _enter,
       curve: const Interval(0, 0.4, curve: KMotion.emphasized),
     );
+    final streak = extras ? _streak : null;
+    final from = _expandFrom;
+    final card = _CompactNextCard(
+      next: next,
+      posterKey: _posterKey,
+      cliff: _cliffText(s),
+      ring: _ring,
+      counting: _counting,
+      onPlay: _playNext,
+      secondaryLabel: _counting ? s.cancel : s.backToSeries,
+      onSecondary: _counting ? _cancel : _backToSeries,
+    );
+    return KStage(
+      child: Stack(
+        key: _stackKey,
+        fit: StackFit.expand,
+        children: [
+          // The last frame stays, dimmed 30 %. Taps on it do nothing (never
+          // restart the part by accident); swipes still reach the pager.
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              excludeFromSemantics: true,
+              child: const ColoredBox(color: KScrim.endFrame),
+            ),
+          ),
+          Positioned(
+            top: media.padding.top + 4,
+            left: 4 + media.padding.left,
+            child: KIconButton(
+              icon: Icons.close_rounded,
+              onTap: widget.onClose,
+              semanticLabel: s.close,
+              onVideo: true,
+              size: 40,
+              iconSize: 22,
+            ),
+          ),
+          Positioned(
+            left: 16 + media.padding.left,
+            right: 16 + media.padding.right,
+            bottom: bottomPad,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(color: Colors.white),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (extras && widget.onShare != null) ...[
+                        _Appear(
+                          child: _StatusPrompt(title: s.lovedItStatus, subtitle: s.statusTargets, onTap: _share),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      AnimatedBuilder(
+                        animation: cardRise,
+                        builder: (context, child) => Transform.translate(
+                          offset: Offset(0, 24 * (1 - cardRise.value)),
+                          child: Opacity(opacity: cardRise.value.clamp(0.0, 1.0), child: child),
+                        ),
+                        child: card,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (streak != null)
+            Positioned(
+              top: media.padding.top + 8,
+              left: 72,
+              right: 72,
+              child: _StreakPill(day: streak),
+            ),
+          if (from != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: _ExpandingPoster(animation: _expand, from: from, next: next),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// After the last visible part: "You're all caught up" over the soft
+  /// finished poster. No countdown, no next card.
+  Widget _caughtUp(BuildContext context) {
+    final s = S.of(context);
+    final media = MediaQuery.of(context);
+    final cliff = _cliffText(s);
+    final detail = widget.morePartsComing ? s.morePartsComing : widget.finished.titleFor(s.lang);
+    final bottomPad = math.max(media.padding.bottom, 16.0) + 8;
+
     final promptIn = CurvedAnimation(
       parent: _enter,
       curve: const Interval(0.43, 1, curve: KMotion.emphasized),
     );
 
-    final back = AnimatedSwitcher(
-      duration: KMotion.micro,
-      child: KButton(
-        key: ValueKey(_counting),
-        label: _counting ? s.cancel : s.backToSeries,
-        onTap: _counting ? _cancel : _backToSeries,
-        variant: KButtonVariant.outline,
-      ),
-    );
-    final play = next == null
-        ? null
-        : CountdownBorder(
-            progress: _ring,
-            radius: 26,
-            color: KAccent.emberOnVideo,
-            child: KButton(
-              label: s.playNow,
-              icon: Icons.play_arrow_rounded,
-              onTap: _playNext,
-              variant: KButtonVariant.video,
-            ),
-          );
-    final actions = play == null
-        ? back
-        : KContentWidth.tight(context, below: 362)
-        ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [play, const SizedBox(height: 10), back])
-        : Row(
-            children: [
-              Expanded(child: back),
-              const SizedBox(width: 10),
-              Expanded(child: play),
-            ],
-          );
+    final actions = KButton(label: s.backToSeries, onTap: _backToSeries, variant: KButtonVariant.outline);
 
     // Close stays top-left; everything else sits at the bottom, in thumb
     // reach, and still scrolls when text is scaled up.
@@ -296,7 +402,8 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
                 ),
                 const SizedBox(height: 24),
                 const Spacer(),
-                if (next == null) ...[_CaughtUpBlock(finished: widget.finished), const SizedBox(height: 20)],
+                _CaughtUpBlock(finished: widget.finished),
+                const SizedBox(height: 20),
                 Text(
                   s.episodeComplete(widget.finished.episodeNumber),
                   maxLines: 1,
@@ -317,21 +424,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
                   ),
                 ),
                 const SizedBox(height: 20),
-                if (next != null) ...[
-                  AnimatedBuilder(
-                    animation: cardRise,
-                    builder: (context, child) =>
-                        Transform.translate(offset: Offset(0, 24 * (1 - cardRise.value)), child: child),
-                    child: _NextCard(
-                      next: next,
-                      posterKey: _posterKey,
-                      ring: _ring,
-                      counting: _counting,
-                      onTap: _playNext,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
                 actions,
                 if (widget.onShare != null) ...[
                   const SizedBox(height: 16),
@@ -352,7 +444,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
     );
 
     final streak = _streak;
-    final from = _expandFrom;
     return KStage(
       child: Stack(
         key: _stackKey,
@@ -372,12 +463,6 @@ class _NextUpOverlayState extends State<NextUpOverlay> with TickerProviderStateM
               left: 72,
               right: 72,
               child: _StreakPill(day: streak),
-            ),
-          if (from != null && next != null)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: _ExpandingPoster(animation: _expand, from: from, next: next),
-              ),
             ),
         ],
       ),
@@ -500,110 +585,238 @@ class _CaughtUpBlock extends StatelessWidget {
   }
 }
 
-/// Up next: poster (its rect is where "turn the page" starts), "UP NEXT ·
-/// EPISODE N", the title, its length and "Playing in 3 sec".
-class _NextCard extends StatelessWidget {
-  const _NextCard({
+/// The compact next card: thumbnail (its rect is where "turn the page"
+/// starts), "Part 10 · title", the one-line cliffhanger, then Cancel /
+/// "Back to series" (a 48 dp text button) and "Play now" (52 dp, saffron,
+/// the countdown filling across it).
+class _CompactNextCard extends StatelessWidget {
+  const _CompactNextCard({
     required this.next,
     required this.posterKey,
+    required this.cliff,
     required this.ring,
     required this.counting,
-    required this.onTap,
+    required this.onPlay,
+    required this.secondaryLabel,
+    required this.onSecondary,
   });
 
   final Episode next;
   final GlobalKey posterKey;
-  final AnimationController ring;
+  final String cliff;
+  final Animation<double> ring;
+  final bool counting;
+  final VoidCallback onPlay;
+  final String secondaryLabel;
+  final VoidCallback onSecondary;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final head = s.partTitle(s.partN(next.episodeNumber), next.titleFor(s.lang));
+    // About 150 dp side by side (12 + 71 + 8 + 52 + 12): the frozen last
+    // frame stays mostly visible.
+    const thumbW = 40.0, thumbH = 71.0;
+    final secondary = KButton(
+      key: ValueKey(secondaryLabel),
+      label: secondaryLabel,
+      onTap: onSecondary,
+      expand: false,
+      height: KSize.tapTarget,
+      variant: KButtonVariant.text,
+    );
+    final play = _PlayNowButton(ring: ring, counting: counting, onTap: onPlay);
+    // Narrow phones / large text: the buttons stack.
+    final stack = KContentWidth.tight(context, below: 362) || MediaQuery.textScalerOf(context).scale(10) > 13;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xE6171513),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0x1FFFFFFF)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Pressable(
+            onTap: onPlay,
+            scale: KMotion.cardPressScale,
+            semanticLabel: head,
+            child: Row(
+              children: [
+                SizedBox(
+                  key: posterKey,
+                  width: thumbW,
+                  height: thumbH,
+                  child: Thumb(image: next.poster, width: thumbW, height: thumbH, radius: 10),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        head,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), head),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        cliff,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.forText(KText.caption.copyWith(color: const Color(0xB3FFFFFF)), cliff),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (stack)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                play,
+                const SizedBox(height: 4),
+                Center(child: secondary),
+              ],
+            )
+          else
+            Row(
+              children: [
+                secondary,
+                const SizedBox(width: 8),
+                Expanded(child: play),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "Play now": 52 dp, saffron. While [counting], the saffron fills across
+/// it over the countdown; with reduce motion it stays full and reads
+/// "Playing in 5 sec", "4 sec" … (static text, no sweep).
+class _PlayNowButton extends StatelessWidget {
+  const _PlayNowButton({required this.ring, required this.counting, required this.onTap});
+  final Animation<double> ring;
   final bool counting;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
-    final title = next.titleFor(s.lang);
-    final compact = KContentWidth.tight(context);
-    final kicker = compact ? s.partN(next.episodeNumber) : s.upNextEpisode(next.episodeNumber);
-    final coverWidth = compact ? 66.0 : 96.0;
-    final coverHeight = compact ? 100.0 : 140.0;
+    final reduce = context.reduceMotion;
+    final style = KText.forText(KText.bodyStrong.copyWith(color: Colors.white), s.playNow);
+    Widget label(String text) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.play_arrow_rounded, size: 22, color: Colors.white),
+        const SizedBox(width: 6),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(text, maxLines: 1, style: style),
+          ),
+        ),
+      ],
+    );
+    final sweep = counting && !reduce;
     return Pressable(
       onTap: onTap,
-      scale: KMotion.cardPressScale,
-      semanticLabel: '$kicker $title',
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: const Color(0xE6171513),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0x1FFFFFFF)),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              key: posterKey,
-              width: coverWidth,
-              height: coverHeight,
-              child: Thumb(image: next.poster, width: coverWidth, height: coverHeight, radius: 14),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    kicker,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(KText.kickerSmall.copyWith(color: const Color(0xB3FFFFFF)), kicker),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    title,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: KText.forText(
-                      (compact ? KText.bodyStrong : KText.heading).copyWith(color: Colors.white),
-                      title,
+      // A play starts next: warm the media socket on finger down.
+      onTapDown: NetWarmup.warmTapDown,
+      strongHaptic: true,
+      semanticLabel: s.playNow,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: KSize.buttonHeight),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(KRadius.full),
+          child: Stack(
+            children: [
+              Positioned.fill(child: ColoredBox(color: sweep ? const Color(0x66B4520C) : KAccent.ctaOnVideo)),
+              if (sweep)
+                Positioned.fill(
+                  child: AnimatedBuilder(
+                    animation: ring,
+                    builder: (context, _) => FractionallySizedBox(
+                      alignment: AlignmentDirectional.centerStart,
+                      widthFactor: ring.value.clamp(0.0, 1.0),
+                      child: const ColoredBox(color: KAccent.ctaOnVideo),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(formatDuration(next.duration), style: KText.caption.copyWith(color: const Color(0xB3FFFFFF))),
-                  AnimatedSize(
-                    duration: KMotion.base,
-                    curve: KMotion.easeOut,
-                    alignment: Alignment.topLeft,
-                    child: counting
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: AnimatedBuilder(
-                              animation: ring,
-                              builder: (context, _) {
-                                final left = (KMotion.autoplay.inMilliseconds * (1 - ring.value) / 1000).ceil();
-                                final sec = left.clamp(1, KMotion.autoplay.inSeconds);
-                                final text = s.playingIn(sec);
-                                return Semantics(
-                                  liveRegion: true,
-                                  child: Text(
-                                    text,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: KText.forText(
-                                      KText.caption.copyWith(color: KAccent.emberOnVideo, fontWeight: FontWeight.w600),
-                                      text,
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          )
-                        : const SizedBox(width: double.infinity),
-                  ),
-                ],
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Center(
+                  heightFactor: 1,
+                  child: counting && reduce
+                      ? AnimatedBuilder(
+                          animation: ring,
+                          builder: (context, _) {
+                            final left = (KMotion.autoplay.inMilliseconds * (1 - ring.value) / 1000).ceil();
+                            return label(s.playingIn(left.clamp(1, KMotion.autoplay.inSeconds)));
+                          },
+                        )
+                      : label(s.playNow),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// Fades in and rises 16 dp (260 ms) when it mounts; appears at once with
+/// reduce motion.
+class _Appear extends StatefulWidget {
+  const _Appear({required this.child});
+  final Widget child;
+
+  @override
+  State<_Appear> createState() => _AppearState();
+}
+
+class _AppearState extends State<_Appear> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (context.reduceMotion) {
+      _a.value = 1;
+    } else {
+      unawaited(_a.forward());
+    }
+  }
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = CurvedAnimation(parent: _a, curve: KMotion.emphasized);
+    return AnimatedBuilder(
+      animation: t,
+      builder: (context, child) => Transform.translate(
+        offset: Offset(0, 16 * (1 - t.value)),
+        child: FadeTransition(opacity: _a, child: child),
+      ),
+      child: widget.child,
     );
   }
 }

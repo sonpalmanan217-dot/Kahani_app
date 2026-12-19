@@ -28,19 +28,6 @@ class InterestsScreen extends StatefulWidget {
 
 const _minPicks = 1;
 
-/// Used only if the catalog has no genres yet (offline first open).
-const _fallbackGenres = <(String, String)>[
-  ('mythology', 'asset:assets/art/mythology_chariot.webp'),
-  ('suspense', 'asset:assets/art/suspense_train.webp'),
-  ('romance', 'asset:assets/art/romance_monsoon.webp'),
-  ('facts', 'asset:assets/art/facts_space.webp'),
-  ('news', 'asset:assets/art/news_today.webp'),
-  ('horror', 'asset:assets/art/horror_house.webp'),
-  ('history', 'asset:assets/art/history_temple.webp'),
-  ('motivation', 'asset:assets/art/motivation_summit.webp'),
-  ('devotional', 'asset:assets/art/devotional_diya.webp'),
-];
-
 class _Topic {
   const _Topic(this.id, this.primary, this.art);
   final String id;
@@ -87,9 +74,10 @@ class _InterestsScreenState extends State<InterestsScreen> {
   List<_Topic> _topics(BuildContext context, S s) {
     final genres = context.select<Catalog, List<Genre>>((c) => c.genres);
     if (genres.isNotEmpty) {
-      return [for (final g in genres) _Topic(g.id, g.titleFor(s.lang), g.art)];
+      return [for (final g in genres) _Topic(g.id, g.titleFor(s.lang), g.artOrAsset)];
     }
-    return [for (final (id, art) in _fallbackGenres) _Topic(id, s.genreName(id), art)];
+    // No catalog yet (offline first open): the bundled genres.
+    return [for (final id in Genre.bundledArtIds) _Topic(id, s.genreName(id), Genre.bundledArt(id))];
   }
 
   @override

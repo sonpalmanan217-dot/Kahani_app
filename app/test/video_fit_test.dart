@@ -54,8 +54,31 @@ void main() {
       }
     });
 
+    test('the tolerance is 2 %: a 4-7 % cut (once filled) now shows the whole frame', () {
+      expect(wholeVideoCropTolerance, 0.02);
+      Size tall(double crop) => Size(storyAspectRatio * (1 - crop) * 1000, 1000);
+      expect(showWholeVideo(tall(0.015)), isFalse, reason: 'a sliver: fill');
+      expect(showWholeVideo(tall(0.025)), isTrue);
+      expect(showWholeVideo(tall(0.068)), isTrue, reason: 'Stories on a 390-wide iPhone cut the handle at 6.8 %');
+    });
+
     test('an empty box never asks for the whole video', () {
       expect(showWholeVideo(Size.zero), isFalse);
+    });
+  });
+
+  group('caption zone', () {
+    test('the top 22 % of the frame, full width', () {
+      final whole = videoFrameRect(const Size(390, 844));
+      expect(whole, wholeVideoRect(const Size(390, 844)));
+      final z = captionZone(whole);
+      expect(z.top, whole.top);
+      expect(z.left, 0);
+      expect(z.width, 390);
+      expect(z.height, closeTo(whole.height * 0.22, 1e-9));
+      // Cover (16:9 phone): the frame is the screen.
+      expect(videoFrameRect(const Size(375, 667)), Offset.zero & const Size(375, 667));
+      expect(captionZone(videoFrameRect(const Size(375, 667))).bottom, closeTo(667 * 0.22, 1e-9));
     });
   });
 

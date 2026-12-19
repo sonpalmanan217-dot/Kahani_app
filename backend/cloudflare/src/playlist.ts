@@ -11,6 +11,29 @@ export interface RewriteContext {
   mediaBaseUrl?: string;
   /** Root-relative key path used when the packager left KEY_URI_PLACEHOLDER. */
   keyPath?: string;
+  /**
+   * `data:` URI holding the AES-128 key itself (`ik=1`, Android only). When set,
+   * an `#EXT-X-KEY:METHOD=AES-128` whose URI is our key (the placeholder or
+   * `keyPath` on our origin) gets this instead, so the player skips the
+   * key.bin round trip. Any other key URI is rewritten as usual.
+   */
+  keyDataUri?: string;
+}
+
+/**
+ * True when the app asked for the key inline (`ik=1`, set on the master URL by
+ * the Android app; AVPlayer on iOS does not accept `data:` keys). Carried to
+ * child playlists like `start`.
+ */
+export function inlineKeyRequested(u: URL): boolean {
+  return u.searchParams.get("ik") === "1";
+}
+
+/** `data:` URI for a raw AES-128 key (standard base64, as ExoPlayer's DataSchemeDataSource expects). */
+export function keyDataUri(key: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < key.length; i++) bin += String.fromCharCode(key[i]);
+  return `data:application/octet-stream;base64,${btoa(bin)}`;
 }
 
 /**
@@ -77,10 +100,32 @@ export function rewriteUri(uri: string, ctx: RewriteContext): string {
   const base = originOf(ctx.mediaBaseUrl);
   if (base) allowed.add(base);
   if (!allowed.has(resolved.origin)) return u;
-  const start = startOffset(ctx.requestUrl);
-  if (start !== null && resolved.pathname.endsWith(".m3u8")) u = withParam(u, "start", String(start));
+  if (resolved.pathname.endsWith(".m3u8")) {
+    const start = startOffset(ctx.requestUrl);
+    if (start !== null) u = withParam(u, "start", String(start));
+    if (inlineKeyRequested(ctx.requestUrl)) u = withParam(u, "ik", "1");
+  }
   return withToken(u, ctx.token);
 }
+
+/** True when `uri` (as written in the playlist) points at this playlist's own key. */
+function isOwnKey(uri: string, ctx: RewriteContext): boolean {
+  const u = uri.trim();
+  if (u === KEY_URI_PLACEHOLDER) return true;
+  if (!ctx.keyPath) return false;
+  let resolved: URL;
+  try {
+    resolved = new URL(u, ctx.requestUrl);
+  } catch {
+    return false;
+  }
+  const origins = new Set([ctx.requestUrl.origin]);
+  const base = originOf(ctx.mediaBaseUrl);
+  if (base) origins.add(base);
+  return origins.has(resolved.origin) && resolved.pathname === ctx.keyPath;
+}
+
+const AES128_RE = /^#EXT-X-KEY:(?:.*,)?METHOD=AES-128(?:,|$)/;
 
 /** Sets one query parameter on a (possibly relative) URI. */
 function withParam(uri: string, name: string, value: string): string {
@@ -101,6 +146,10 @@ export function rewritePlaylist(text: string, ctx: RewriteContext): string {
     if (trimmed === "") return line;
     if (trimmed.startsWith("#")) {
       if (!trimmed.startsWith("#EXT")) return line;
+      if (ctx.keyDataUri && AES128_RE.test(trimmed)) {
+        const dataUri = ctx.keyDataUri;
+        return line.replace(URI_ATTR_RE, (_m, uri: string) => `URI="${isOwnKey(uri, ctx) ? dataUri : rewriteUri(uri, ctx)}"`);
+      }
       return line.replace(URI_ATTR_RE, (_m, uri: string) => `URI="${rewriteUri(uri, ctx)}"`);
     }
     return rewriteUri(trimmed, ctx);

@@ -264,7 +264,14 @@ export class SupabaseApi implements Api {
   }
 
   // ----------------------------------------------------------------- media
-  async requestUpload(args: { purpose: 'video' | 'poster'; kind: string; id: string; file: File }): Promise<UploadTicket> {
+  async requestUpload(args: {
+    purpose: 'video' | 'poster';
+    kind: string;
+    id: string;
+    file: File;
+    hash?: string;
+    variant?: 'w240' | 'w720';
+  }): Promise<UploadTicket> {
     const ext = fileExt(args.file.name) || (args.purpose === 'video' ? 'mp4' : 'webp');
     const r = await this.fn<Record<string, unknown>>('r2-upload-url', {
       purpose: args.purpose,
@@ -274,6 +281,8 @@ export class SupabaseApi implements Api {
       ext,
       content_type: args.file.type || (args.purpose === 'video' ? 'video/mp4' : 'image/webp'),
       size: args.file.size,
+      ...(args.purpose === 'poster' && args.hash ? { hash: args.hash } : {}),
+      ...(args.purpose === 'poster' && args.variant ? { variant: args.variant } : {}),
     });
     const uploadUrl = pickStr(r, 'url', 'upload_url', 'uploadUrl');
     const key = pickStr(r, 'key', 'path', 'object_key');

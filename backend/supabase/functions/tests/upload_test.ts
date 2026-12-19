@@ -70,6 +70,42 @@ Deno.test("r2-upload-url: poster key has hash and public URL", async () => {
   assert(/^p\/genre\/news\/[0-9a-f]{16}\.jpg$/.test(r.key), r.key);
 });
 
+Deno.test("r2-upload-url: poster variant shares the poster's hash name", async () => {
+  const { handler } = setup();
+  const base = { purpose: "poster", kind: "episode", target_id: "ep-1", ext: "webp", hash: "abcdef0123456789ff" };
+  for (const variant of ["w240", "w720"]) {
+    const res = await handler(post({ ...base, variant }));
+    assertEquals(res.status, 200);
+    const j = await res.json();
+    assertEquals(j.key, `p/episode/ep-1/abcdef0123456789_${variant}.webp`);
+    assertEquals(j.public_url, `https://media.kahani.app/p/episode/ep-1/abcdef0123456789_${variant}.webp`);
+  }
+  // no variant (or null): the poster's own key, as before
+  assertEquals(
+    (await (await handler(post({ ...base, variant: null }))).json()).key,
+    "p/episode/ep-1/abcdef0123456789.webp",
+  );
+});
+
+Deno.test("r2-upload-url: refuses a bad poster variant", async () => {
+  const { handler } = setup();
+  const base = { purpose: "poster", kind: "episode", target_id: "ep-1", ext: "webp", hash: "abcdef0123456789" };
+  const { hash: _h, ...noHash } = base;
+  for (
+    const body of [
+      { ...noHash, variant: "w240" }, // no hash: a random name would not match the poster
+      { ...base, hash: "not-hex!", variant: "w240" },
+      { ...base, ext: "jpg", variant: "w240" },
+      { ...base, variant: "w999" },
+      { ...base, variant: 240 },
+    ]
+  ) {
+    const res = await handler(post(body));
+    assertEquals(res.status, 400, JSON.stringify(body));
+    assertEquals((await res.json()).detail, "variant");
+  }
+});
+
 Deno.test("r2-upload-url: refuses viewers, bad input, missing target, missing config", async () => {
   const { handler } = setup();
   assertEquals(

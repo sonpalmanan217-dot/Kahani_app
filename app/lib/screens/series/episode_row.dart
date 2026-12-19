@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/net_warmup.dart';
 import '../../state/access.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
@@ -217,6 +218,7 @@ class EpisodeRow extends StatelessWidget {
     final semantics = [title, info.meta, if (info.locked) S.of(context).lockedLabel].join(', ');
     if (!spine) {
       return Pressable(
+        onTapDown: onTap == null ? null : NetWarmup.warmTapDown,
         onTap: onTap,
         scale: 0.97,
         semanticLabel: semantics,
@@ -233,6 +235,7 @@ class EpisodeRow extends StatelessWidget {
       );
     }
     return Pressable(
+      onTapDown: onTap == null ? null : NetWarmup.warmTapDown,
       onTap: onTap,
       scale: 0.98,
       semanticLabel: semantics,

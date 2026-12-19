@@ -684,7 +684,7 @@ class _GenreTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               KImage(
-                genre.art,
+                genre.artOrAsset,
                 seed: genre.id,
                 alignment: const Alignment(0, -0.52),
                 cacheWidth: KImage.cacheWidthFor(context, width),

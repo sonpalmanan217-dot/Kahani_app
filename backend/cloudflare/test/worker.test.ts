@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import worker, { clearKeyMemory, objectKey, parseRange, type Env } from "../src/index";
-import { rewritePlaylist, withToken } from "../src/playlist";
+import worker, { clearCatalogRefresh, clearKeyMemory, objectKey, parseRange, type Env } from "../src/index";
+import { keyDataUri, rewritePlaylist, withToken } from "../src/playlist";
 import { signToken, verifyToken, type TokenPayload } from "../src/token";
 
 declare global {
@@ -69,7 +69,13 @@ beforeAll(async () => {
   await env.MEDIA.put("v/ep1/v1/360p/seg_00003.ts", SEGMENT);
   await env.MEDIA.put("s/sh1/v1/master.m3u8", MASTER);
   await env.MEDIA.put("incoming/raw.mp4", new Uint8Array(10));
+  // ik=1: ep4 has playlists but no key in R2 (fallback to the key URL).
+  await env.MEDIA.put("v/ep4/v1/720p/index.m3u8", MEDIA_PL);
+  await env.MEDIA.put("v/ep1/v1/master_ik.m3u8", MASTER);
 });
+
+/** data: URI for key.bin of ep1 (16 bytes of 7). */
+const EP1_KEY_DATA = "data:application/octet-stream;base64,BwcHBwcHBwcHBwcHBwcHBw==";
 
 describe("token", () => {
   it("accepts a valid token inside its scope", async () => {
@@ -154,6 +160,35 @@ describe("playlist rewriting", () => {
     expect(out[11]).toBe("/v/ep1/v1/720p/seg_3.ts?t=TOK.EN");
     expect(out[12]).toBe('# plain comment URI="x"');
     expect(out[13]).toContain("data:text/plain");
+  });
+  it("ik=1 carries to child playlists (with start), never to segments", () => {
+    const master = ["#EXTM3U", "#EXT-X-STREAM-INF:BANDWIDTH=900000", "480p/index.m3u8", "#EXT-X-STREAM-INF:BANDWIDTH=2000000", "720p/index.m3u8?foo=1"].join("\n");
+    const m = rewritePlaylist(master, { ...ctx, requestUrl: new URL(`${ORIGIN}/v/ep1/v1/master.m3u8?t=TOK.EN&ik=1&start=42`) }).split("\n");
+    expect(m[3]).toBe("480p/index.m3u8?start=42&ik=1&t=TOK.EN");
+    expect(m[5]).toBe("720p/index.m3u8?foo=1&start=42&ik=1&t=TOK.EN");
+    const plain = rewritePlaylist(master, { ...ctx, requestUrl: new URL(`${ORIGIN}/v/ep1/v1/master.m3u8?t=TOK.EN&ik=2`) });
+    expect(plain).not.toContain("ik=");
+    const media = rewritePlaylist(MEDIA_PL, { ...ctx, requestUrl: new URL(`${ORIGIN}/v/ep1/v1/720p/index.m3u8?ik=1&t=TOK.EN`) });
+    expect(media).toContain("\nseg_00001.ts?t=TOK.EN\n");
+  });
+  it("keyDataUri inlines only our own AES-128 key", () => {
+    expect(keyDataUri(new Uint8Array(16).fill(7))).toBe(EP1_KEY_DATA);
+    const k = { ...ctx, keyDataUri: EP1_KEY_DATA };
+    expect(rewritePlaylist(MEDIA_PL, k)).toContain(`#EXT-X-KEY:METHOD=AES-128,URI="${EP1_KEY_DATA}",IV=0x00000000000000000000000000000001`);
+    const pl = [
+      "#EXTM3U",
+      '#EXT-X-KEY:METHOD=AES-128,URI="https://media.example.com/k/ep1/v1/key.bin"',
+      '#EXT-X-KEY:METHOD=AES-128,URI="/k/ep2/v1/key.bin"',
+      '#EXT-X-KEY:METHOD=AES-128,URI="https://evil.example.net/k/ep1/v1/key.bin"',
+      '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="KEY_URI_PLACEHOLDER"',
+      '#EXT-X-MAP:URI="init.mp4"',
+    ].join("\n");
+    const out = rewritePlaylist(pl, k).split("\n");
+    expect(out[1]).toBe(`#EXT-X-KEY:METHOD=AES-128,URI="${EP1_KEY_DATA}"`);
+    expect(out[2]).toBe('#EXT-X-KEY:METHOD=AES-128,URI="/k/ep2/v1/key.bin?t=TOK.EN"');
+    expect(out[3]).toBe('#EXT-X-KEY:METHOD=AES-128,URI="https://evil.example.net/k/ep1/v1/key.bin"');
+    expect(out[4]).toBe('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="/k/ep1/v1/key.bin?t=TOK.EN"');
+    expect(out[5]).toBe('#EXT-X-MAP:URI="init.mp4?t=TOK.EN"');
   });
   it("withToken keeps fragments", () => {
     expect(withToken("a.ts#x", "T")).toBe("a.ts?t=T#x");
@@ -381,5 +416,169 @@ describe("routes", () => {
     const r = await call("/catalog/v1.json", { method: "HEAD" });
     expect(r.status).toBe(200);
     expect(await text(r)).toBe("");
+  });
+
+  it("ik=1: master passes it on; the variant playlist carries the key inline", async () => {
+    const t = await tok();
+    const m = await text(await call(`/v/ep1/v1/master_ik.m3u8?t=${t}&ik=1`));
+    expect(m).toContain(`720p/index.m3u8?ik=1&t=${t}`);
+    expect(m).not.toContain("data:");
+    const v = await call(`/v/ep1/v1/720p/index.m3u8?ik=1&t=${t}`);
+    expect(v.status).toBe(200);
+    expect(v.headers.get("Cache-Control")).toBe("private, no-store");
+    const vt = await text(v);
+    expect(vt).toContain(`#EXT-X-KEY:METHOD=AES-128,URI="${EP1_KEY_DATA}",IV=0x00000000000000000000000000000001`);
+    expect(vt).not.toContain("/k/ep1/v1/key.bin");
+    expect(vt).toContain(`seg_00001.ts?t=${t}`);
+  });
+
+  it("ik: no ik, bad token, mismatched key scope or missing key => today's output", async () => {
+    const t = await tok();
+    const plain = await text(await call(`/v/ep1/v1/720p/index.m3u8?t=${t}`));
+    expect(plain).toContain(`URI="/k/ep1/v1/key.bin?t=${t}"`);
+    const bad = await call(`/v/ep1/v1/720p/index.m3u8?ik=1&t=${await tok({ exp: now() - 5 })}`);
+    expect(bad.status).toBe(403);
+    expect(await text(bad)).not.toContain("data:");
+    const none = await call(`/v/ep1/v1/720p/index.m3u8?ik=1`);
+    expect(none.status).toBe(403);
+    await none.arrayBuffer();
+    // A token whose key scope is another episode's would not get key.bin, so no inline key.
+    const other = await tok({ k: "k/ep2/v1/" });
+    const mism = await text(await call(`/v/ep1/v1/720p/index.m3u8?ik=1&t=${other}`));
+    expect(mism).toContain(`URI="/k/ep1/v1/key.bin?t=${other}"`);
+    expect(mism).not.toContain("data:");
+    const t4 = await tok({ s: "v/ep4/v1/", k: "k/ep4/v1/" });
+    const missing = await text(await call(`/v/ep4/v1/720p/index.m3u8?ik=1&t=${t4}`));
+    expect(missing).toContain(`URI="/k/ep4/v1/key.bin?t=${t4}"`);
+  });
+
+  it("ik=1: the key read starts with the playlist read (cold key, cold playlist)", async () => {
+    clearKeyMemory();
+    await env.MEDIA.put("v/ep5/v1/720p/index.m3u8", MEDIA_PL);
+    await env.MEDIA.put("k/ep5/v1/key.bin", new Uint8Array(16).fill(5));
+    const t = await tok({ s: "v/ep5/v1/", k: "k/ep5/v1/" });
+    const media = env.MEDIA as R2Bucket;
+    const realGet = media.get.bind(media);
+    const order: string[] = [];
+    let release!: () => void;
+    const playlistGate = new Promise<void>((r) => (release = r));
+    media.get = (async (k: string, o?: R2GetOptions) => {
+      order.push(`start ${k}`);
+      if (k.endsWith(".m3u8")) await playlistGate; // a slow playlist read
+      return realGet(k, o);
+    }) as typeof media.get;
+    try {
+      const pending = call(`/v/ep5/v1/720p/index.m3u8?ik=1&t=${t}`);
+      for (let i = 0; i < 50 && order.length < 2; i++) await new Promise((r) => setTimeout(r, 1));
+      // Both reads are running while the playlist read is still held back.
+      expect([...order].sort()).toEqual(["start k/ep5/v1/key.bin", "start v/ep5/v1/720p/index.m3u8"]);
+      release();
+      const body = await text(await pending);
+      expect(body).toContain("data:application/octet-stream;base64,BQUFBQUFBQUFBQUFBQUFBQ==");
+    } finally {
+      media.get = realGet;
+    }
+  });
+
+  it("ik=1: a key missing from R2 is remembered for 60 s (no R2 read per playlist)", async () => {
+    clearKeyMemory();
+    await env.MEDIA.put("v/ep6/v1/720p/index.m3u8", MEDIA_PL);
+    await env.MEDIA.put("v/ep6/v1/480p/index.m3u8", MEDIA_PL);
+    const t = await tok({ s: "v/ep6/v1/", k: "k/ep6/v1/" });
+    const media = env.MEDIA as R2Bucket;
+    const realGet = media.get.bind(media);
+    const keyReads: string[] = [];
+    media.get = (async (k: string, o?: R2GetOptions) => {
+      if (k.startsWith("k/")) keyReads.push(k);
+      return realGet(k, o);
+    }) as typeof media.get;
+    try {
+      for (const v of ["720p", "480p", "720p"]) {
+        const body = await text(await call(`/v/ep6/v1/${v}/index.m3u8?ik=1&t=${t}`));
+        expect(body).toContain(`URI="/k/ep6/v1/key.bin?t=${t}"`); // today's key URL
+      }
+      expect(keyReads).toEqual(["k/ep6/v1/key.bin"]);
+      // key.bin itself ignores the inline path's miss memory: it reads R2
+      // (404 now) and serves the key as soon as it is uploaded.
+      expect((await call(`/k/ep6/v1/key.bin?t=${t}`)).status).toBe(404);
+      expect(keyReads).toHaveLength(2);
+      await env.MEDIA.put("k/ep6/v1/key.bin", new Uint8Array(16).fill(6));
+      const late = await call(`/k/ep6/v1/key.bin?t=${t}`);
+      expect(late.status).toBe(200);
+      expect(new Uint8Array(await late.arrayBuffer())).toEqual(new Uint8Array(16).fill(6));
+      clearKeyMemory(); // another isolate (or 60 s later): the inline path asks R2 again
+      const fixed = await text(await call(`/v/ep6/v1/720p/index.m3u8?ik=1&t=${t}`));
+      expect(fixed).toContain("data:application/octet-stream;base64,");
+    } finally {
+      media.get = realGet;
+    }
+  });
+
+  it("catalog: edge copy served for 24 h, refreshed in the background once older than 60 s", async () => {
+    clearCatalogRefresh();
+    const path = "/catalog/swr.json";
+    await env.MEDIA.put("catalog/swr.json", JSON.stringify({ version: 1 }), { httpMetadata: { contentType: "application/json" } });
+    const a = await call(path);
+    expect(a.headers.get("X-Kahani-Cache")).toBe("MISS");
+    expect(a.headers.get("Cache-Control")).toBe("public, max-age=60, stale-while-revalidate=600");
+    expect(a.headers.get("X-Kahani-Fetched-At")).toBeNull(); // internal stamp never leaks
+    expect(await a.json()).toEqual({ version: 1 });
+
+    // Published v2; the edge copy is fresh (<60 s) so it is served without touching R2.
+    await env.MEDIA.put("catalog/swr.json", JSON.stringify({ version: 2 }), { httpMetadata: { contentType: "application/json" } });
+    const b = await call(path);
+    expect(b.headers.get("X-Kahani-Cache")).toBe("HIT");
+    expect(await b.json()).toEqual({ version: 1 });
+
+    // Age the edge copy past 60 s: still served at once (stale), refresh runs after the response.
+    const ck = new Request(`${ORIGIN}${path}`);
+    const old = (await caches.default.match(ck))!;
+    const h = new Headers(old.headers);
+    h.set("X-Kahani-Fetched-At", String(Date.now() - 120_000));
+    await caches.default.put(ck, new Response(await old.arrayBuffer(), { headers: h }));
+    clearCatalogRefresh();
+    const c = await call(path);
+    expect(c.headers.get("X-Kahani-Cache")).toBe("HIT");
+    expect(await c.json()).toEqual({ version: 1 });
+    const d = await call(path);
+    expect(d.headers.get("X-Kahani-Cache")).toBe("HIT");
+    expect(d.headers.get("Cache-Control")).toBe("public, max-age=60, stale-while-revalidate=600");
+    expect(await d.json()).toEqual({ version: 2 });
+    const stored = (await caches.default.match(ck))!;
+    expect(stored.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    await stored.arrayBuffer();
+  });
+
+  it("catalog: an edge copy without a stamp (older Worker) is refreshed; a removed catalog is dropped", async () => {
+    clearCatalogRefresh();
+    const path = "/catalog/legacy.json";
+    const ck = new Request(`${ORIGIN}${path}`);
+    await caches.default.put(
+      ck,
+      new Response(JSON.stringify({ version: 0 }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600", ETag: '"old"' } }),
+    );
+    await env.MEDIA.put("catalog/legacy.json", JSON.stringify({ version: 5 }), { httpMetadata: { contentType: "application/json" } });
+    expect(await (await call(path)).json()).toEqual({ version: 0 });
+    expect(await (await call(path)).json()).toEqual({ version: 5 });
+
+    await env.MEDIA.delete("catalog/legacy.json");
+    const h = new Headers((await caches.default.match(ck))!.headers);
+    h.set("X-Kahani-Fetched-At", String(Date.now() - 120_000));
+    await caches.default.put(ck, new Response(JSON.stringify({ version: 5 }), { headers: h }));
+    clearCatalogRefresh();
+    expect(await (await call(path)).json()).toEqual({ version: 5 }); // stale, removal noticed in background
+    const gone = await call(path);
+    expect(gone.status).toBe(404);
+    await gone.arrayBuffer();
+  });
+
+  it("/healthz: tiny, no-store, GET and HEAD (connection warm-up)", async () => {
+    const g = await call("/healthz");
+    expect(g.status).toBe(200);
+    expect(g.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await text(g)).toBe("ok");
+    const hd = await call("/healthz", { method: "HEAD" });
+    expect(hd.status).toBe(200);
+    expect(await text(hd)).toBe("");
   });
 });

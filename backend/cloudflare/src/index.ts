@@ -1,12 +1,14 @@
 // Kahani media Worker — serves the PRIVATE R2 bucket `kahani-media`.
 //
-//   GET /catalog/v1.json            public, 60 s edge cache (+ stale-while-revalidate)
+//   GET /catalog/v1.json            public, clients max-age=60; the edge keeps a copy 24 h and
+//                                   refreshes it from R2 in the background once it is >60 s old
 //   GET /p/...                      public posters/art, immutable
-//   GET /v/<ep>/<ver>/...?t=        token-protected HLS (episodes)
+//   GET /v/<ep>/<ver>/...?t=[&ik=1] token-protected HLS (episodes); ik=1 (Android) puts the
+//                                   AES key inline as a data: URI in the variant playlist
 //   GET /s/<short>/<ver>/...?t=     token-protected HLS (shorts)
 //   GET /k/<id>/<ver>/key.bin?t=    AES-128 key, token-protected; the Worker keeps it a few
 //                                   minutes (memory + edge cache), clients never cache it
-//   GET /healthz                    liveness
+//   GET /healthz                    liveness + connection warm-up (tiny, no-store)
 //
 // Segments and raw playlists are cached at the edge keyed by PATH ONLY (the
 // token is checked first, then stripped), so 100k viewers of one episode hit
@@ -14,7 +16,7 @@
 // the cache. Playlists are rewritten per request so every URI
 // (segments, child playlists, EXT-X-KEY, EXT-X-MAP) carries the same token.
 
-import { rewritePlaylist } from "./playlist";
+import { inlineKeyRequested, keyDataUri, rewritePlaylist } from "./playlist";
 import { verifyToken } from "./token";
 
 export interface Env {
@@ -26,6 +28,12 @@ export interface Env {
 }
 
 const CATALOG_CACHE = "public, max-age=60, stale-while-revalidate=600";
+/** How long the edge keeps a catalog copy (served stale while it refreshes). */
+const CATALOG_EDGE_TTL_SEC = 86400;
+/** Older than this, a request triggers a background refresh from R2. */
+const CATALOG_FRESH_MS = 60_000;
+/** Internal header on the edge copy: when it was read from R2 (ms). Never sent to clients. */
+const FETCHED_AT = "X-Kahani-Fetched-At";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 /** What we store in the edge cache for versioned media (paths change when content changes). */
 const EDGE_MEDIA_CACHE = "public, max-age=31536000, immutable";
@@ -235,14 +243,101 @@ async function loadCached(
   return { body: buf, size: buf.byteLength, etag: obj.httpEtag, type, hit: false };
 }
 
+// --------------------------------------------------------------- catalog ----
+
+/** Catalog keys this isolate is refreshing, or refreshed recently (ms), so a burst of requests starts one R2 read. */
+const catalogRefresh = new Map<string, number>();
+
+/** For tests. */
+export function clearCatalogRefresh(): void {
+  catalogRefresh.clear();
+}
+
+/**
+ * Reads the catalog from R2 and returns it with the edge-cache write (stamped
+ * with when it was read). null when the object is gone.
+ */
+async function fetchCatalog(
+  key: string,
+  ck: Request,
+  env: Env,
+): Promise<{ buf: ArrayBuffer; etag: string; type: string; stored: Promise<void> } | null> {
+  const obj = await env.MEDIA.get(key);
+  if (!obj) return null;
+  const buf = await obj.arrayBuffer();
+  const type = contentType(key, obj.httpMetadata?.contentType);
+  const stored = caches.default.put(
+    ck,
+    new Response(buf.slice(0), {
+      headers: {
+        "Content-Type": type,
+        ETag: obj.httpEtag,
+        "Content-Length": String(buf.byteLength),
+        "Cache-Control": `public, max-age=${CATALOG_EDGE_TTL_SEC}`,
+        [FETCHED_AT]: String(Date.now()),
+      },
+    }),
+  );
+  return { buf, etag: obj.httpEtag, type, stored };
+}
+
+/**
+ * Catalog from the edge copy when there is one (stale-while-revalidate: a copy
+ * older than CATALOG_FRESH_MS is still served, and refreshed from R2 in the
+ * background), otherwise from R2. Only a cold data centre waits for R2.
+ */
+async function loadCatalog(key: string, url: URL, env: Env, ctx: ExecutionContext): Promise<Loaded | Response> {
+  const ck = cacheKeyFor(url, key);
+  const hit = await caches.default.match(ck);
+  if (hit) {
+    const fetchedAt = Number(hit.headers.get(FETCHED_AT) ?? 0);
+    const now = Date.now();
+    const last = catalogRefresh.get(key) ?? 0;
+    if (!(now - fetchedAt < CATALOG_FRESH_MS) && !(now - last < CATALOG_FRESH_MS)) {
+      catalogRefresh.set(key, now);
+      ctx.waitUntil(
+        fetchCatalog(key, ck, env)
+          .then(async (r) => {
+            // Removed from R2: drop the edge copy rather than serve it for a day.
+            if (!r) await caches.default.delete(ck);
+            else await r.stored;
+          })
+          // Failed: let the next request try again.
+          .catch(() => void catalogRefresh.delete(key)),
+      );
+    }
+    return {
+      body: hit.body,
+      size: Number(hit.headers.get("Content-Length") ?? -1),
+      etag: hit.headers.get("ETag") ?? "",
+      type: hit.headers.get("Content-Type") ?? contentType(key),
+      hit: true,
+    };
+  }
+  const r = await fetchCatalog(key, ck, env);
+  if (!r) return error(404, "not_found");
+  ctx.waitUntil(r.stored);
+  catalogRefresh.set(key, Date.now());
+  return { body: r.buf, size: r.buf.byteLength, etag: r.etag, type: r.type, hit: false };
+}
+
 // ------------------------------------------------------------------ keys ----
 
 /** Keys this isolate has read recently (the player asks for one on every start). */
 const keyMemory = new Map<string, { bytes: ArrayBuffer; until: number }>();
 
+/**
+ * Keys this isolate found missing in R2, until when (ms). Broken content with
+ * ik=1 would otherwise read R2 on every variant playlist request.
+ */
+const keyMissing = new Map<string, number>();
+/** How long a missing key.bin is remembered as missing (isolate memory only). */
+export const KEY_MISSING_TTL_MS = 60_000;
+
 /** For tests. */
 export function clearKeyMemory(): void {
   keyMemory.clear();
+  keyMissing.clear();
 }
 
 /** Edge-cache entry for a key: a path the Worker never serves, so only this code reads it. */
@@ -252,13 +347,27 @@ function keyCacheRequest(url: URL, key: string): Request {
 
 /**
  * key.bin bytes from isolate memory, the edge cache (short TTL) or R2, or null.
- * Only called after the token check.
+ * Only called after the token check. `rememberMiss` (the inline-key path
+ * only) reads and writes the missing-key memory; the plain key.bin route
+ * (iOS, requests without ik=1) never does, so a key uploaded a moment after
+ * an early inline read is served at once.
  */
-async function loadKey(key: string, url: URL, env: Env, ctx: ExecutionContext): Promise<ArrayBuffer | null> {
+async function loadKey(
+  key: string,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+  rememberMiss = false,
+): Promise<ArrayBuffer | null> {
   const now = Date.now();
   const mem = keyMemory.get(key);
   if (mem && mem.until > now) return mem.bytes;
   keyMemory.delete(key);
+  const missingUntil = rememberMiss ? keyMissing.get(key) : undefined;
+  if (missingUntil !== undefined) {
+    if (missingUntil > now) return null;
+    keyMissing.delete(key);
+  }
   const remember = (bytes: ArrayBuffer) => {
     if (keyMemory.size >= KEY_MEMORY_MAX) keyMemory.delete(keyMemory.keys().next().value as string);
     keyMemory.set(key, { bytes, until: now + KEY_TTL_SEC * 1000 });
@@ -269,7 +378,13 @@ async function loadKey(key: string, url: URL, env: Env, ctx: ExecutionContext): 
   const hit = await cache.match(ck);
   if (hit) return remember(await hit.arrayBuffer());
   const obj = await env.MEDIA.get(key);
-  if (!obj) return null;
+  if (!obj) {
+    if (rememberMiss) {
+      if (keyMissing.size >= KEY_MEMORY_MAX) keyMissing.delete(keyMissing.keys().next().value as string);
+      keyMissing.set(key, now + KEY_MISSING_TTL_MS);
+    }
+    return null;
+  }
   const bytes = await obj.arrayBuffer();
   ctx.waitUntil(
     cache.put(
@@ -319,8 +434,11 @@ async function servePublic(
   env: Env,
   ctx: ExecutionContext,
   cacheControl: string,
+  catalog = false,
 ): Promise<Response> {
-  const loaded = await loadCached(key, url, env, ctx, cacheControl, req, req.headers.has("Range"));
+  const loaded = catalog
+    ? await loadCatalog(key, url, env, ctx)
+    : await loadCached(key, url, env, ctx, cacheControl, req, req.headers.has("Range"));
   if (loaded instanceof Response) return finish(loaded, req, env);
   const h = new Headers({ "Content-Type": loaded.type, "Cache-Control": cacheControl, ETag: loaded.etag });
   const state = loaded.hit ? "HIT" : "MISS";
@@ -354,17 +472,35 @@ async function serveProtected(key: string, url: URL, req: Request, env: Env, ctx
   }
 
   const playlist = key.endsWith(".m3u8");
+  const [, id, ver] = key.split("/");
+  const keyKey = `k/${id}/${ver}/key.bin`;
+  // ik=1 (Android): put the key itself in the variant playlist, saving the
+  // player one round trip. Only when this same token would be accepted for
+  // key.bin, so the key is exposed exactly as much as today (this response
+  // is per viewer, no-store and token-gated). Otherwise: today's key URL.
+  // The key read starts now, alongside the playlist read (a cold key would
+  // otherwise add an R2 read after it). Master playlists carry no key, so
+  // theirs is only read if one turns out to have an #EXT-X-KEY after all.
+  const inlineOk = playlist && inlineKeyRequested(url) && check.payload.k + "key.bin" === keyKey;
+  const loadInlineKey = () => loadKey(keyKey, url, env, ctx, true).catch(() => null);
+  const keyP = inlineOk && !key.endsWith("/master.m3u8") ? loadInlineKey() : null;
   const loaded = await loadCached(key, url, env, ctx, EDGE_MEDIA_CACHE, req, playlist || req.headers.has("Range"));
   if (loaded instanceof Response) return finish(loaded, req, env);
   const state = loaded.hit ? "HIT" : "MISS";
 
   if (playlist) {
-    const [, id, ver] = key.split("/");
-    const text = rewritePlaylist(new TextDecoder().decode(await bytes(loaded)), {
+    const source = new TextDecoder().decode(await bytes(loaded));
+    let inlineKey: string | undefined;
+    if (inlineOk && source.includes("#EXT-X-KEY")) {
+      const buf = await (keyP ?? loadInlineKey());
+      if (buf && buf.byteLength === 16) inlineKey = keyDataUri(new Uint8Array(buf));
+    }
+    const text = rewritePlaylist(source, {
       token: token as string,
       requestUrl: url,
       mediaBaseUrl: env.MEDIA_BASE_URL,
-      keyPath: `/k/${id}/${ver}/key.bin`,
+      keyPath: `/${keyKey}`,
+      keyDataUri: inlineKey,
     });
     // Contains the viewer's token => never cache in shared caches.
     return finish(
@@ -407,7 +543,7 @@ export async function handle(req: Request, env: Env, ctx: ExecutionContext): Pro
   const key = objectKey(url);
   if (!key) return finish(error(400, "bad_path"), req, env);
 
-  if (/^catalog\/[A-Za-z0-9._-]+\.json$/.test(key)) return servePublic(key, url, req, env, ctx, CATALOG_CACHE);
+  if (/^catalog\/[A-Za-z0-9._-]+\.json$/.test(key)) return servePublic(key, url, req, env, ctx, CATALOG_CACHE, true);
   if (key.startsWith("p/")) return servePublic(key, url, req, env, ctx, IMMUTABLE);
   if (/^[vsk]\//.test(key)) return serveProtected(key, url, req, env, ctx);
   // incoming/ (raw uploads) and everything else is never served.

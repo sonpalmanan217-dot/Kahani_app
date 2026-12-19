@@ -9,6 +9,7 @@ import '../../design/widgets/widgets.dart';
 import '../../design/widgets/skyline.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
+import '../../services/net_warmup.dart';
 import '../../state/catalog.dart';
 import '../../state/rules.dart';
 import '../../state/user_prefs.dart';
@@ -642,6 +643,7 @@ class _ContinueWatching extends StatelessWidget {
         progress: progress,
         playLabel: s.play,
         semanticLabel: s.dotJoin([seriesTitle, e.titleFor(s.lang), s.timeLeft(left.isNegative ? Duration.zero : left)]),
+        onTapDown: NetWarmup.warmTapDown,
         onTap: () => AppNav.openPlayer(context, e.id),
       );
     }
@@ -835,6 +837,7 @@ class _PartTwoCard extends StatelessWidget {
       source: episode.poster,
       borderRadius: radius,
       child: Pressable(
+        onTapDown: NetWarmup.warmTapDown,
         onTap: () => AppNav.openFromInsta(context, episode.id),
         onLongPress: () => _showPeek(context, episode),
         scale: KMotion.cardPressScale,
@@ -984,6 +987,7 @@ class _LandscapeCard extends StatelessWidget {
       art = Hero(tag: heroTag!, transitionOnUserGestures: true, flightShuttleBuilder: thumbFlightShuttle, child: art);
     }
     return Pressable(
+      onTapDown: NetWarmup.warmTapDown,
       onTap: onTap,
       onLongPress: onLongPress,
       scale: KMotion.cardPressScale,
@@ -1091,6 +1095,7 @@ class _PosterCard extends StatelessWidget {
     final title = series.titleFor(s.lang);
     const radius = BorderRadius.all(Radius.circular(KRadius.lg));
     return Pressable(
+      onTapDown: NetWarmup.warmTapDown,
       onTap: () => AppNav.openSeries(context, series.id),
       scale: KMotion.cardPressScale,
       semanticLabel: s.dotJoin([title, s.episodesCount(episodes)]),

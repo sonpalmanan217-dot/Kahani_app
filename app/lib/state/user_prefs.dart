@@ -41,6 +41,7 @@ class UserPrefs extends ChangeNotifier {
   static const _kDays = 'watch_days_v3';
   static const _kLastPlayed = 'last_played_v3';
   static const _kDemoPremium = 'demo_premium_v3';
+  static const _kVideoHintSeen = 'video_hint_seen_v1';
 
   /// When the viewer explicitly accepted the Terms & Privacy notice
   /// (ISO-8601, UTC). Bump the version if the Terms change materially so
@@ -117,6 +118,16 @@ class UserPrefs extends ChangeNotifier {
   /// Favourite genre ids, in the order picked.
   List<String> get interests => List.unmodifiable(_interests);
   bool get autoplay => _autoplay;
+
+  /// The player / Stories "Tap to pause · like, save, share" hint was shown
+  /// (once per install).
+  bool get videoHintSeen => _p.getBool(_kVideoHintSeen) ?? false;
+
+  /// Marks the hint as shown. No rebuild: nothing listens for it.
+  Future<void> markVideoHintSeen() async {
+    if (videoHintSeen) return;
+    await _p.setBool(_kVideoHintSeen, true);
+  }
 
   /// Reminders are not sent yet (no push): Profile hides the toggle until
   /// this is true. Turn on only together with real notifications.

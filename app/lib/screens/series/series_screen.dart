@@ -12,7 +12,9 @@ import '../../design/widgets/widgets.dart';
 import '../../l10n/strings.dart';
 import '../../models/models.dart';
 import '../../services/download_service.dart';
+import '../../services/net_warmup.dart';
 import '../../services/video_pool.dart';
+import '../../services/video_token_service.dart';
 import '../../state/access.dart';
 import '../../state/catalog.dart';
 import '../../state/user_prefs.dart';
@@ -64,6 +66,13 @@ class _SeriesScreenState extends State<SeriesScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    // Every part's playback token in one call, before the viewer taps one.
+    try {
+      final tokens = context.read<VideoTokenService>();
+      unawaited(tokens.prefetchEpisodes(context.read<Catalog>().episodesOf(widget.seriesId)));
+    } on ProviderNotFoundException {
+      // Built without the app's services (some widget tests).
+    }
   }
 
   @override
@@ -572,7 +581,13 @@ class _ContinueButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        KButton(label: label, variant: KButtonVariant.play, height: KSize.ctaHeight, onTap: onTap),
+        KButton(
+          label: label,
+          variant: KButtonVariant.play,
+          height: KSize.ctaHeight,
+          onTap: onTap,
+          onTapDown: NetWarmup.warmTapDown,
+        ),
         if (watched > 0)
           Positioned(
             left: 28,

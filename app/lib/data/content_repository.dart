@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import '../models/models.dart';
 import '../services/supabase_headers.dart';
+import 'shared_http.dart';
 
 /// Where stories come from.
 abstract class ContentRepository {
@@ -200,7 +201,8 @@ class CatalogEtagStore {
 class CdnCatalogRepository implements ContentRepository {
   CdnCatalogRepository({required String baseUrl, http.Client? client, this.store})
     : _base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl,
-      _client = client ?? http.Client();
+      // The image cache's pool: posters come from the same host.
+      _client = client ?? SharedHttp.client;
 
   final String _base;
   final http.Client _client;

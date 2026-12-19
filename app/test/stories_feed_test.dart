@@ -12,6 +12,7 @@ import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/main.dart';
 import 'package:kahani/models/models.dart';
 import 'package:kahani/screens/player/player_screen.dart';
+import 'package:kahani/screens/player/video_chrome.dart';
 import 'package:kahani/screens/series/series_screen.dart';
 import 'package:kahani/screens/shorts/shorts_screen.dart';
 import 'package:kahani/services/video_pool.dart';
@@ -144,8 +145,16 @@ Future<UserPrefs> _boot(WidgetTester tester, ContentRepository repo) async {
   return prefs;
 }
 
-/// The "Continue story" button of the reel on screen.
-Finder get _continue => find.byWidgetPredicate((w) => w is KButton && w.label.startsWith(s.continueStory));
+/// The story bar's "Continue · Part 2 ▶" pill of the reel on screen.
+Finder get _continue => find.byKey(const ValueKey('story-bar-continue'));
+
+/// One of the paused compact actions (Like, Save, Share, "⋯").
+Finder _action(String label) =>
+    find.byWidgetPredicate((w) => w is VideoActionButton && w.semanticLabel == label).hitTestable();
+
+/// The middle of the Stories page (above the story bar): a tap there
+/// pauses or plays the reel.
+Offset _middle(WidgetTester tester) => tester.getRect(find.byType(ShortsScreen)).center;
 
 void main() {
   group('storyReels', () {
@@ -230,6 +239,9 @@ void main() {
     expect(S.en.continueStory, 'Continue story');
     expect(S.hi.continueStory, 'आगे की कहानी');
     expect(S.en.continueStoryPart(2), 'Continue story · Part 2');
+    expect(S.en.continuePart(2), 'Continue · Part 2');
+    expect(S.hi.continuePart(2), 'आगे देखें · भाग 2');
+    expect(S.hi.continueShort, isNot(S.en.continueShort));
     expect(S.en.noStoriesYet, isNot(contains('Short')));
   });
 
@@ -246,12 +258,16 @@ void main() {
       expect(find.text('Shorts'), findsNothing);
       await goToTab(tester, AppTab.shorts);
       await advance(tester, const Duration(seconds: 1));
-      expect(find.text(s.storiesTitle), findsNWidgets(2), reason: 'tab label + header');
+      expect(find.text(s.storiesTitle), findsOneWidget, reason: 'the tab label; no header over the video');
+      expect(find.byIcon(Icons.search_rounded), findsNothing, reason: 'search lives on Home');
       expect(find.text('Shorts'), findsNothing);
 
       final catalog = tester.element(find.byType(AppShell)).read<Catalog>();
       final reel = storyReels(catalog).first;
-      expect(find.text(reel.titleFor('en')), findsOneWidget);
+      // Playing: the story bar names the series; title and caption wait
+      // for a tap.
+      expect(find.text(catalog.seriesById(reel.seriesId)!.titleFor('en')), findsOneWidget);
+      expect(find.text(reel.titleFor('en')), findsNothing);
       for (final clip in catalog.shorts) {
         expect(find.text(clip.titleFor('en')), findsNothing, reason: 'uploaded short ${clip.id}');
       }
@@ -260,6 +276,9 @@ void main() {
       expect(pool.isInitialized(reel.id), isTrue);
       expect(pool.isInitialized(VideoPool.shortKey(reel.id)), isFalse);
       expect(fake.playing, {0});
+      await tester.tapAt(_middle(tester));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(find.text(reel.titleFor('en')), findsOneWidget, reason: 'paused: title and caption');
       expect(tester.takeException(), isNull);
       await shutDown(tester);
     });
@@ -291,14 +310,18 @@ void main() {
       await shutDown(tester);
     });
 
-    testWidgets('rail: like is the episode\'s, Save is the series\' My List', (tester) async {
+    testWidgets('paused actions: like is the episode\'s, Save is the series\' My List', (tester) async {
       final prefs = await _boot(tester, _DemoRepo());
       await goToTab(tester, AppTab.shorts);
       await advance(tester, const Duration(seconds: 1));
-      await tester.tap(find.text(s.save).first);
+      expect(_action(s.save), findsNothing, reason: 'hidden while playing');
+      await tester.tapAt(_middle(tester));
+      await advance(tester, const Duration(milliseconds: 300));
+      await tester.tap(_action(s.save));
       await advance(tester, const Duration(milliseconds: 600));
       expect(prefs.inMyList('top-5-today'), isTrue);
-      await tester.tap(find.byIcon(Icons.favorite_border_rounded).first);
+      expect(_action(s.saved), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.favorite_border_rounded).hitTestable().first);
       await advance(tester, const Duration(milliseconds: 600));
       expect(prefs.isLiked('top-5-today-01'), isTrue);
       await advance(tester, const Duration(seconds: 3)); // toast gone
@@ -308,8 +331,11 @@ void main() {
     testWidgets('Continue story opens Part 2 in the episode player', (tester) async {
       await _boot(tester, _DemoRepo());
       await goToTab(tester, AppTab.shorts);
-      await advance(tester, const Duration(seconds: 2)); // the CTA rises once the reel plays
-      expect(find.widgetWithText(KButton, s.continueStoryPart(2)), findsOneWidget);
+      await advance(tester, const Duration(seconds: 2));
+      // "Continue · Part 2 ▶" (or "Continue ▶" when the label would squeeze
+      // the series name); screen readers hear the full action.
+      expect(find.descendant(of: _continue, matching: find.textContaining(s.continueShort)), findsOneWidget);
+      expect(tester.widget<Pressable>(_continue).semanticLabel, s.continueStoryPart(2));
       await tester.tap(_continue.first);
       await advance(tester, const Duration(seconds: 1));
       expect(find.byType(PlayerScreen), findsOneWidget);
@@ -342,11 +368,16 @@ void main() {
     testWidgets('Continue story opens the series page when only Part 1 is out', (tester) async {
       await _boot(
         tester,
-        _DemoRepo((eps) => [for (final e in eps) if (e.seriesId != 'top-5-today' || e.episodeNumber == 1) e]),
+        _DemoRepo(
+          (eps) => [
+            for (final e in eps)
+              if (e.seriesId != 'top-5-today' || e.episodeNumber == 1) e,
+          ],
+        ),
       );
       await goToTab(tester, AppTab.shorts);
       await advance(tester, const Duration(seconds: 2));
-      expect(find.widgetWithText(KButton, s.continueStory), findsOneWidget);
+      expect(tester.widget<Pressable>(_continue).semanticLabel, s.continueStory);
       await tester.tap(_continue.first);
       await advance(tester, const Duration(seconds: 1));
       expect(find.byType(PlayerScreen), findsNothing);

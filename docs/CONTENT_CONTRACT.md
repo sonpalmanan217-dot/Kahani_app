@@ -292,10 +292,22 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   as the single answer>], "missing": ["<id>", …]}`. `missing` = not found, not published, not out
   yet or hidden series (admins get those too, as with single requests). Each id counts against
   `SHORT_TOKEN_PER_HOUR` (a batch of 10 = 10; `hit_rate_limit_n` in schema.sql); over the limit the
-  whole batch gets `429`. Episodes and offline tokens are never batched (`400`). The app asks for
+  whole batch gets `429`. Offline tokens are never batched (`400`). The app asks for
   the next 10 Shorts once fewer than 3 ahead have a token (`VideoTokenService.prefetchShorts`), so
   swiping costs about one call per 7–10 Shorts; on `400` (an older function) it goes back to one
   request per Short. The single-id request above is unchanged (older apps).
+- **Episodes in a batch** (token prefetch before a tap): `POST {"kind": "episode", "ids": ["ep-1", …]}`
+  (1–30 ids, `MAX_EPISODE_BATCH_IDS`) → `200 {"kind": "episode", "items": [<one object per
+  playable id, exactly as the single answer>], "missing": ["<id>", …], "denied": [{"id", "reason":
+  "needs_ad"|"needs_premium"}, …]}`. Each id gets the same access decision as a single request
+  (admin, Premium, ad unlocks already recorded), so the free-only rules hold per id; nothing is
+  unlocked here (no ad claims, no no-fill pass, no RevenueCat lookup). The whole batch is **one**
+  hit against `VIDEO_TOKEN_PER_HOUR`. Offline tokens and claim flags (`ad_completed`,
+  `ad_unlocked`, `no_fill`, `refresh_premium`) are never batched (`400`). The app
+  (`VideoTokenService.prefetchEpisodes`) prefetches Home's next parts, Today's pick, the first
+  Stories reels and a series' parts; a missing or denied id is not prefetched again for 10 minutes
+  and a tap asks for it with the single request. Older functions answer `400` and the app goes
+  back to single requests.
 - **Premium right after a purchase** (`refresh_premium`): when the store already says Premium
   but the server answers 403 (`needs_ad` or `needs_premium`: the RevenueCat webhook can arrive
   seconds to a minute later), the app retries after 1, 2, 4 and 8 s (about 15 s, the player

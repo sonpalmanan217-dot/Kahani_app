@@ -6,11 +6,16 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../design/widgets/widgets.dart';
 
+export 'player_chrome.dart';
+
 /// Shared chrome for the full-screen video surfaces (Player, Shorts), so
 /// both look the same. The scrims are const: no blur, nothing to cost a frame.
+/// The immersive controls (chrome state, compact actions, seek bar,
+/// progress line, system UI) live in `player_chrome.dart`, exported here.
 
 /// Bottom scrim behind titles and captions (Jump Cut mockup): clear, then
 /// 60 % black at 40 % of its height, 82 % at the bottom. No visible edge.
+/// Legacy always-on scrim (Stories until it moves to [videoPausedScrim]).
 const videoBottomScrim = LinearGradient(
   begin: Alignment.topCenter,
   end: Alignment.bottomCenter,
@@ -18,7 +23,8 @@ const videoBottomScrim = LinearGradient(
   stops: [0, 0.4, 1],
 );
 
-/// Top scrim behind the header (45 % black fading to clear).
+/// Top scrim behind the header (45 % black fading to clear). Legacy: the
+/// player no longer darkens the caption band (see [captionZone]).
 const videoTopScrim = LinearGradient(
   begin: Alignment.topCenter,
   end: Alignment.bottomCenter,
@@ -26,7 +32,8 @@ const videoTopScrim = LinearGradient(
 );
 
 /// Height of [videoBottomScrim] for a [screenHeight]: 46 % of the screen,
-/// at least 340 dp.
+/// at least 340 dp. Legacy: the player uses the paused-only
+/// [videoPausedScrimHeight] (220 dp).
 double videoBottomScrimHeight(double screenHeight) => math.max(340, screenHeight * 0.46);
 
 /// Right-rail disc: 35 % black, no blur, no border ([KAccent.railDisc]).
@@ -42,9 +49,10 @@ const railLabelShadows = [Shadow(color: Color(0x99000000), blurRadius: 3, offset
 const storyAspectRatio = 9 / 16;
 
 /// The most of the video's width or height [BoxFit.cover] may cut before
-/// the whole video shows instead (7 %). The art runs to its edges (thin
-/// border, caption box near the top, handle top right).
-const wholeVideoCropTolerance = 0.07;
+/// the whole video shows instead (2 %). The art runs to its edges (thin
+/// border, caption box near the top, handle top right): at 7 % a 390-wide
+/// iPhone cut the handle on Stories.
+const wholeVideoCropTolerance = 0.02;
 
 /// Share of the video's width (tall box) or height (wide box) that
 /// [BoxFit.cover] cuts off in [box]: 0 when it fits exactly, 0.2 for a 9:16
@@ -70,6 +78,22 @@ Rect wholeVideoRect(Size box, {double aspectRatio = storyAspectRatio}) {
   return Alignment.center.inscribe(fitted, Offset.zero & box);
 }
 
+/// Where the story's frame is in [box]: [wholeVideoRect] when
+/// [showWholeVideo], else the whole box (cover: at most 2 % cut off the
+/// sides).
+Rect videoFrameRect(Size box, {double aspectRatio = storyAspectRatio}) =>
+    showWholeVideo(box, aspectRatio: aspectRatio) ? wholeVideoRect(box, aspectRatio: aspectRatio) : Offset.zero & box;
+
+/// Share of the frame's height, from its top, reserved for burned-in
+/// captions and the creator's handle (top right).
+const captionZoneFraction = 0.22;
+
+/// The caption zone: the top 22 % of [videoRect], full width. While a story
+/// plays nothing (button, text, gradient, toast, pill) sits here; the only
+/// exception is the paused close button (48 × 48, top left).
+Rect captionZone(Rect videoRect) =>
+    Rect.fromLTWH(videoRect.left, videoRect.top, videoRect.width, videoRect.height * captionZoneFraction);
+
 /// Decode width of [VideoBackdrop] and NextUp's soft background: the 32 px
 /// [PosterBlur] decode. Precache with this width so the keys match what is
 /// drawn (the bars never flash black on a whole-video phone).
@@ -88,7 +112,7 @@ class VideoBackdrop extends StatelessWidget {
   Widget build(BuildContext context) => PosterBlur(source: source, tint: const Color(0x99000000));
 }
 
-/// One rail button (Player and Shorts share it): a 48 dp disc
+/// Legacy rail button (Stories until it moves to [VideoActionButton]): a 48 dp disc
 /// ([railCircle], or [background]) over a [KText.rail] label. Grows with the
 /// label ("Episodes" at 1.3x text) between 72 and 84 dp, so the disc sits
 /// 36 dp from the screen edge as in the design.
@@ -158,12 +182,22 @@ class VideoRailButton extends StatelessWidget {
 /// A rail icon that pops 1 → 1.25 → 1 (240 ms) when [on] turns true, or
 /// whenever [popTick] changes (double-tap love on an already-liked part).
 class RailPopIcon extends StatefulWidget {
-  const RailPopIcon({super.key, required this.on, required this.icon, this.color = Colors.white, this.popTick = 0});
+  const RailPopIcon({
+    super.key,
+    required this.on,
+    required this.icon,
+    this.color = Colors.white,
+    this.popTick = 0,
+    this.shadows,
+  });
 
   final bool on;
   final IconData icon;
   final Color color;
   final int popTick;
+
+  /// [videoIconShadows] when drawn straight on video (compact actions).
+  final List<Shadow>? shadows;
 
   @override
   State<RailPopIcon> createState() => _RailPopIconState();
@@ -194,7 +228,7 @@ class _RailPopIconState extends State<RailPopIcon> with SingleTickerProviderStat
     scale: _scale,
     child: AnimatedSwitcher(
       duration: KMotion.micro,
-      child: Icon(widget.icon, key: ValueKey(widget.icon), size: 26, color: widget.color),
+      child: Icon(widget.icon, key: ValueKey(widget.icon), size: 26, color: widget.color, shadows: widget.shadows),
     ),
   );
 }

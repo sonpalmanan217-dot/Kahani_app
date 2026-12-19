@@ -46,6 +46,7 @@ import 'package:kahani/screens/onboarding/login_screen.dart';
 import 'package:kahani/screens/onboarding/legal_notice.dart';
 import 'package:kahani/screens/player/next_up_overlay.dart';
 import 'package:kahani/screens/player/player_screen.dart';
+import 'package:kahani/screens/player/video_chrome.dart';
 import 'package:kahani/screens/profile/profile_screen.dart';
 import 'package:kahani/screens/search/search_screen.dart';
 import 'package:kahani/screens/series/series_screen.dart';
@@ -322,6 +323,92 @@ class _Run {
     }
   }
 
+  /// The episode player (or the Stories feed, [of]) keeps the caption zone
+  /// (top 22 % of the video frame, burned-in captions and the creator's
+  /// handle) clear: no tappable control or text in it, except the paused
+  /// close button.
+  void checkCaptionZone({required bool paused, Finder? of}) {
+    final player = of ?? find.byType(PlayerScreen);
+    if (player.evaluate().isEmpty) return;
+    // The player fills the screen; the Stories feed sits above the tab bar.
+    final box = of == null ? Offset.zero & tester.view.physicalSize / device.dpr : tester.getRect(player.first);
+    final zone = captionZone(videoFrameRect(box.size)).shift(box.topLeft);
+    final hits = [
+      ...find.descendant(of: player, matching: find.byType(Pressable)).hitTestable().evaluate(),
+      ...find.descendant(of: player, matching: find.byType(RichText)).evaluate(),
+    ];
+    for (final e in hits) {
+      if (!(ModalRoute.of(e)?.isCurrent ?? true)) continue;
+      final ro = e.renderObject;
+      if (ro is! RenderBox || !ro.hasSize || !ro.attached) continue;
+      if (paused && e.findAncestorWidgetOfExactType<VideoCloseButton>() != null) continue;
+      final w = e.widget;
+      var r = MatrixUtils.transformRect(ro.getTransformTo(null), Offset.zero & ro.size);
+      // A paused block taller than its room scrolls (never shrinks): what
+      // is scrolled out of its box is clipped, not drawn.
+      e.visitAncestorElements((a) {
+        if (a.widget is! SingleChildScrollView) return true;
+        final clip = a.renderObject;
+        if (clip is RenderBox && clip.hasSize) {
+          r = r.intersect(MatrixUtils.transformRect(clip.getTransformTo(null), Offset.zero & clip.size));
+        }
+        return false;
+      });
+      if (r.width <= 0 || r.height <= 0) continue;
+      final o = r.intersect(zone);
+      if (r.isEmpty || o.width <= 0.5 || o.height <= 0.5) continue;
+      final label = w is Pressable ? (w.semanticLabel ?? _textIn(e) ?? '?') : (w as RichText).text.toPlainText();
+      record(
+        FlutterErrorDetails(
+          exception:
+              'caption zone (${paused ? 'paused' : 'playing'}): "$label" at (${r.left.toStringAsFixed(0)},${r.top.toStringAsFixed(0)} ${r.width.toStringAsFixed(0)}x${r.height.toStringAsFixed(0)}) inside the top ${zone.height.toStringAsFixed(0)} dp of the frame',
+          library: 'responsive_matrix caption zone',
+        ),
+      );
+    }
+  }
+
+  /// Stories: the story bar is in (with the first frame), the series name
+  /// keeps real room beside "Continue", the Continue label is never cut,
+  /// and no paused control shows while the reel plays.
+  void checkStoryBar(Finder feed) {
+    final name = find.descendant(of: feed, matching: find.byKey(const ValueKey('story-bar-series')));
+    final go = find.descendant(of: feed, matching: find.byKey(const ValueKey('story-bar-continue')));
+    if (name.evaluate().isEmpty || go.evaluate().isEmpty) {
+      record(const FlutterErrorDetails(exception: 'stories: no story bar', library: 'responsive_matrix stories'));
+      return;
+    }
+    final width = tester.getSize(name.first).width;
+    if (width < 60) {
+      record(
+        FlutterErrorDetails(
+          exception: 'stories: series name squeezed to ${width.toStringAsFixed(0)} dp',
+          library: 'responsive_matrix stories',
+        ),
+      );
+    }
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(of: go.first, matching: find.byType(RichText)).first,
+    );
+    if (paragraph.didExceedMaxLines) {
+      record(
+        FlutterErrorDetails(
+          exception: 'truncated action: "${paragraph.text.toPlainText()}"',
+          library: 'responsive_matrix labels',
+        ),
+      );
+    }
+    if (find.descendant(of: feed, matching: find.byType(VideoSeekBar)).evaluate().isNotEmpty &&
+        !(MediaQuery.maybeAccessibleNavigationOf(ctx) ?? false)) {
+      record(
+        const FlutterErrorDetails(
+          exception: 'stories: controls showing while playing',
+          library: 'responsive_matrix stories',
+        ),
+      );
+    }
+  }
+
   static String? _textIn(Element e) {
     String? found;
     void visit(Element x) {
@@ -565,14 +652,11 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
             run.ctx.read<ShellController>().tab = tab;
           }
           await advance(tester, const Duration(milliseconds: 1500));
-          if (tab == AppTab.shorts && d.size.width == 300 && scale == 2 && !hindi) {
-            final reel = storyReels(catalog).first;
-            final story = catalog.seriesById(reel.seriesId)!;
-            final number = s.episodeOf(reel.episodeNumber, catalog.episodeCount(story)).toUpperCase();
-            final heading = find.text(story.titleFor(s.lang).toUpperCase()).first;
-            final line = find.text(number).first;
-            expect(tester.getSize(heading).width, greaterThan(60));
-            expect(tester.getBottomLeft(heading).dy, lessThanOrEqualTo(tester.getTopLeft(line).dy));
+          if (tab == AppTab.shorts && !hindi) {
+            // Playing: the story bar only, out of the caption zone.
+            final feed = find.byType(ShortsScreen);
+            run.checkCaptionZone(paused: false, of: feed);
+            run.checkStoryBar(feed);
           }
           if (tab == AppTab.myList) {
             for (final entry in {'saved': s.tabDownloads, 'downloads': s.tabHistory}.entries) {
@@ -623,23 +707,82 @@ Future<void> _runMatrix(WidgetTester tester, _Device d, double scale, {bool hind
       await run.scrollAll();
     }, shows: find.byType(SeriesScreen));
 
-    Future<void> openPlayer() async {
+    /// Opens the player; playing it must be clean (only the video and the
+    /// progress line). [pause]: one tap shows the paused controls.
+    Future<void> openPlayer({bool pause = false}) async {
       if (hindi) {
         await run.push(const PlayerScreen(episodeId: 'mahabharat-untold-09'));
       } else {
         unawaited(AppNav.openPlayer(run.ctx, 'mahabharat-untold-09'));
       }
       await advance(tester, const Duration(seconds: 2));
+      run.checkCaptionZone(paused: false);
+      final player = find.byType(PlayerScreen);
+      if (find.descendant(of: player, matching: find.byType(VideoSeekBar)).evaluate().isNotEmpty &&
+          !(MediaQuery.maybeAccessibleNavigationOf(run.ctx) ?? false)) {
+        run.record(
+          const FlutterErrorDetails(
+            exception: 'player: controls showing while playing',
+            library: 'responsive_matrix player',
+          ),
+        );
+      }
+      if (!pause) return;
+      await tester.tapAt(tester.getRect(player).center);
+      await advance(tester, const Duration(milliseconds: 400));
+      if (find.descendant(of: player, matching: find.byType(VideoSeekBar)).hitTestable().evaluate().isEmpty) {
+        run.record(
+          const FlutterErrorDetails(
+            exception: 'player: a tap did not show the controls',
+            library: 'responsive_matrix player',
+          ),
+        );
+      }
+      run.checkCaptionZone(paused: true);
     }
+
+    // Stories paused: one tap shows the compact actions, title / caption
+    // and the seek bar above the story bar, all below the caption zone.
+    await run.visit('stories (paused)', () async {
+      if (hindi) {
+        await run.push(const Scaffold(body: ShortsScreen()));
+      }
+      // The Stories tab selected: the feed on top plays (in Hindi the
+      // pushed one; the shell's stays covered and idle).
+      run.ctx.read<ShellController>().tab = AppTab.shorts;
+      await advance(tester, const Duration(milliseconds: 1500));
+      final feed = find.byType(ShortsScreen).last;
+      run.checkCaptionZone(paused: false, of: feed);
+      run.checkStoryBar(feed);
+      await tester.tapAt(tester.getRect(feed).center);
+      await advance(tester, const Duration(milliseconds: 400));
+      run.checkCaptionZone(paused: true, of: feed);
+      final more = find.descendant(of: feed, matching: find.text(s.more)).hitTestable();
+      if (more.evaluate().isNotEmpty) {
+        await tester.tap(more.first, warnIfMissed: false);
+        await advance(tester, const Duration(milliseconds: 700));
+        run.checkCaptionZone(paused: true, of: feed);
+      }
+    }, shows: find.descendant(of: find.byType(ShortsScreen), matching: find.byType(VideoSeekBar)));
 
     await run.visit('player', () async {
       await openPlayer();
-      // Expand the summary ("more").
-      await run.tapText(s.more);
     }, shows: find.byType(PlayerScreen));
 
+    await run.visit('player (paused)', () async {
+      await openPlayer(pause: true);
+      // Expand the summary ("more"): it grows in place, never into the
+      // caption zone.
+      final more = find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText().endsWith(s.more));
+      if (more.evaluate().isNotEmpty) {
+        await tester.tap(more.first, warnIfMissed: false);
+        await advance(tester, const Duration(milliseconds: 700));
+      }
+      run.checkCaptionZone(paused: true);
+    }, shows: find.byType(VideoSeekBar));
+
     await run.visit('player episodes sheet', () async {
-      await openPlayer();
+      await openPlayer(pause: true);
       await run.tapText(s.episodes);
       await advance(tester, const Duration(milliseconds: 800));
       await run.scrollAll();

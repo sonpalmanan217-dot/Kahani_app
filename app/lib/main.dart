@@ -1,9 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show kIsWeb, kReleaseMode;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import 'app/deep_links.dart';
@@ -14,12 +15,17 @@ import 'config.dart';
 import 'data/content_repository.dart';
 import 'design/perf.dart';
 import 'design/theme.dart';
+import 'design/widgets/k_image.dart';
 import 'l10n/strings.dart';
+import 'models/models.dart';
+import 'screens/home/story_reel.dart' show storyFrames;
+import 'screens/shorts/shorts_screen.dart' show storyReels;
 import 'services/analytics.dart';
 import 'services/auth_service.dart';
 import 'services/crash_reporting.dart';
 import 'services/download_service.dart';
 import 'services/install_handoff.dart';
+import 'services/net_warmup.dart';
 import 'services/platform_extras.dart';
 import 'services/screen_security.dart';
 import 'services/share_service.dart';
@@ -94,6 +100,10 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   );
   late final VideoTokenService tokens = VideoTokenService(
     accessToken: ({bool forceRefresh = false}) => auth.validAccessToken(forceRefresh: forceRefresh),
+    // Tokens survive a restart (app-private `secure/`, next to the session),
+    // so the first tap after launch rarely waits for `video-token`.
+    storageDir: widget.platformServices && !kIsWeb ? getApplicationSupportDirectory : null,
+    viewerId: () => auth.userId,
   );
   late final DownloadService downloads = DownloadService(
     prefs.raw,
@@ -137,6 +147,9 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   bool _startedViewerServices = false;
   late final Future<void> _sessionLoaded;
 
+  /// The session and the tokens saved by the last run are loaded.
+  Future<void> _tokensRestored = Future<void>.value();
+
   @override
   void initState() {
     super.initState();
@@ -162,6 +175,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (widget.platformServices) {
       // Read locally first. Account sync starts after explicit acceptance.
       _sessionLoaded = auth.load();
+      _tokensRestored = _sessionLoaded.then((_) => tokens.restore());
       links.waitFor(_sessionLoaded);
       links.start();
       security.start();
@@ -174,7 +188,11 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && prefs.legalAccepted) unawaited(_startViewerServices());
       });
+      // A warm socket to the media host for the first play (Android).
+      unawaited(NetWarmup.warm());
     }
+    // A catalog already cached on disk may be ready before the first frame.
+    _onCatalog();
   }
 
   Future<void> _startViewerServices() async {
@@ -184,18 +202,59 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (!mounted || !prefs.legalAccepted) return;
     sync.start();
     await auth.ensureSession();
-    if (mounted) analytics.appOpen();
+    if (!mounted) return;
+    analytics.appOpen();
+    // The token a tap will need, renewed now rather than on the tap.
+    await auth.preRefresh();
+    if (mounted) unawaited(_prefetchTokens());
   }
 
   DateTime? _prunedFetch;
 
-  /// After each successful network refresh, drop downloads the catalog no
-  /// longer offers so they do not hold download slots nobody can see.
+  int? _warmedVersion;
+
+  /// Each new catalog (cache or network): warm the first screen's images
+  /// and the playback tokens of what the viewer is likely to tap. After each
+  /// successful network refresh, drop downloads the catalog no longer offers
+  /// so they do not hold download slots nobody can see.
   void _onCatalog() {
+    if (catalog.isReady && catalog.version != _warmedVersion) {
+      _warmedVersion = catalog.version;
+      _precacheImages();
+      unawaited(_prefetchTokens());
+    }
     final at = catalog.lastFetch;
     if (at == null || at == _prunedFetch || catalog.loading) return;
     _prunedFetch = at;
+    // A network fetch worked: the connection is there (again), so images that
+    // gave up while offline load now instead of staying blank. (Only images
+    // waiting after a failure react; nothing else reloads.)
+    KImage.retryFailed();
     unawaited(downloads.pruneMissing(catalog));
+  }
+
+  /// Small (240 px) posters for the story wheel, the first cards of each
+  /// Home row and the genre art, queued behind images on screen.
+  void _precacheImages() {
+    if (!widget.platformServices) return;
+    final ctx = AppNav.navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) {
+      // MaterialApp not built yet: try again after the first frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && AppNav.navigatorKey.currentContext != null) _precacheImages();
+      });
+      return;
+    }
+    unawaited(KImage.precacheUrls(ctx, homeImageUrls(catalog, prefs), width: 240));
+  }
+
+  /// Tokens for Home's likely taps, in one call. Only for a viewer past the
+  /// first-run notice with a session (a prefetch never signs anyone up).
+  Future<void> _prefetchTokens() async {
+    if (!widget.platformServices) return;
+    await _tokensRestored;
+    if (!mounted || !prefs.legalAccepted || !auth.hasSession || !catalog.isReady) return;
+    await tokens.prefetchEpisodes(homeTokenTargets(catalog, prefs));
   }
 
   void _clearViewerServices() {
@@ -270,6 +329,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       unawaited(prefs.flush());
     }
     if (state == AppLifecycleState.paused) {
+      unawaited(tokens.flush());
       unawaited(videos.pauseAll());
       unawaited(sync.flushNow());
       unawaited(analytics.onPause());
@@ -279,6 +339,14 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(catalog.refreshIfStale());
       analytics.onResume();
+      // Images that ran out of retries (e.g. the phone was offline) try again.
+      KImage.retryFailed();
+      if (widget.platformServices) {
+        unawaited(NetWarmup.warm());
+        // After a long pause the JWT and the saved tokens may be near their
+        // end: renew both now, not on the next tap.
+        unawaited(auth.preRefresh().then((_) => _prefetchTokens()));
+      }
     }
   }
 
@@ -353,6 +421,61 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+/// Episodes Home's first screen makes likely to be tapped (at most
+/// [VideoTokenService.episodeBatchMax], most likely first): each Continue
+/// Watching part and the part after it, Today's pick and its story frames,
+/// Part 1 of the first series for the viewer, and the first 10 Stories reels.
+@visibleForTesting
+List<Episode> homeTokenTargets(Catalog catalog, UserPrefs prefs) {
+  final interests = prefs.interests;
+  final out = <Episode>[];
+  final seen = <String>{};
+  void add(Episode? e) {
+    if (e != null && out.length < VideoTokenService.episodeBatchMax && seen.add(e.id)) out.add(e);
+  }
+
+  for (final e in catalog.continueWatching(prefs).take(5)) {
+    add(e);
+    add(catalog.nextAfter(e));
+  }
+  final ordered = catalog.forYou(interests);
+  final pick = catalog.todaysPick(interests);
+  if (pick != null) storyFrames(catalog, pick, ordered).forEach(add);
+  for (final x in ordered.take(6)) {
+    add(catalog.firstEpisode(x.id));
+  }
+  storyReels(catalog).take(10).forEach(add);
+  return out;
+}
+
+/// Images Home shows first: story wheel posters, the first cards of each
+/// row (Today's pick frames, Continue Watching, From Instagram, New
+/// episodes, genre shelves) and the genre art.
+@visibleForTesting
+List<String> homeImageUrls(Catalog catalog, UserPrefs prefs) {
+  const perRow = 6;
+  final interests = prefs.interests;
+  String poster(Episode e) => e.poster.isEmpty ? catalog.seriesOf(e)?.poster ?? '' : e.poster;
+  final ordered = catalog.forYou(interests);
+  final pick = catalog.todaysPick(interests);
+  final urls = <String>[
+    if (pick != null) ...storyFrames(catalog, pick, ordered).map(poster),
+    ...catalog.continueWatching(prefs).take(perRow).map(poster),
+    ...catalog.fromInstagram.take(perRow).map(poster),
+    ...catalog.latest.take(perRow).map(poster),
+    ...ordered.take(perRow).map((x) => x.poster),
+    for (final g in catalog.genres.take(5)) ...catalog.byGenre(g.id).take(perRow).map((x) => x.poster),
+    // Story wheel (same list as wheelStories).
+    ...catalog.series.where((s) => !s.exclusive && catalog.firstEpisode(s.id) != null).take(8).map((x) => x.poster),
+    ...catalog.genres.map((g) => g.artOrAsset),
+  ];
+  final seen = <String>{};
+  return [
+    for (final u in urls)
+      if (u.isNotEmpty && seen.add(u)) u,
+  ];
 }
 
 /// No scrollbars anywhere (Flutter adds them on desktop/web by default), and

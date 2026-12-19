@@ -410,6 +410,10 @@ class KScrim {
     stops: const [0, 0.34, 0.6, 0.8],
   );
 
+  /// End of a part: the frozen last frame dimmed 30 % under NextUp's
+  /// compact card.
+  static const endFrame = Color(0x4D000000);
+
   /// 55% black over [PosterBlur] (NextUp background).
   static const nextUpTint = Color(0x8C000000);
 }
@@ -628,6 +632,9 @@ extension KahaniContext on BuildContext {
   /// Colour tokens for the current theme.
   KahaniColors get colors => KahaniColors.of(this);
 
-  /// Reduce-motion is on: use fades only.
-  bool get reduceMotion => MediaQuery.maybeDisableAnimationsOf(this) ?? false;
+  /// Reduce-motion is on: use fades only. Android "Remove animations"
+  /// (MediaQuery.disableAnimations) or iOS "Reduce Motion".
+  bool get reduceMotion =>
+      (MediaQuery.maybeDisableAnimationsOf(this) ?? false) ||
+      WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.reduceMotion;
 }

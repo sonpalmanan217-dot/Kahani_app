@@ -12,6 +12,8 @@ Python 3.9+ standard library + the ffmpeg/ffprobe command-line tools.
                 v/<id>/<ver>/240p/…                           240x426   ≤0.28 Mbps
                 k/<id>/<ver>/key.bin                          16-byte AES-128 key (private)
                 p/<episode|short>/<id>/<hash>.webp|.jpg       poster (public)
+                p/<episode|short>/<id>/<hash>_w240.webp       card-size copy (WebP q70)
+                p/<episode|short>/<id>/<hash>_w720.webp       full-screen copy (WebP q75); see poster_variants.py
                 p/clip/<id>/<hash>.mp4                        15 s watermarked share clip (public)
 
 Video is capped CRF (quality-based, with a peak cap), so quiet scenes use
@@ -54,6 +56,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import poster_variants  # noqa: E402
 
 KEY_URI_PLACEHOLDER = "KEY_URI_PLACEHOLDER"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
@@ -125,6 +129,7 @@ class Package:
     key_path: str                       # k/<id>/<ver>/key.bin
     poster_file: Optional[str] = None
     poster_key: Optional[str] = None
+    poster_variants: Dict[str, str] = field(default_factory=dict)  # variant key -> local file
     clip_file: Optional[str] = None
     clip_key: Optional[str] = None
     renditions: List[str] = field(default_factory=list)
@@ -397,6 +402,14 @@ def package(src: str, item_id: str, kind: str = "episode", ver: Optional[str] = 
         run(pc + [poster])
         pkg.poster_file = poster
         pkg.poster_key = f"p/{kind}/{item_id}/{short_hash(poster)}{ext}"
+        # _w240 / _w720 WebP next to it (the app loads these, not the original).
+        # Best effort: no WebP encoder, an encoder timeout or any other variant
+        # error never fails packaging; poster_variants.py's sweep backfills later.
+        try:
+            pkg.poster_variants = poster_variants.make_variants(
+                poster, os.path.join(extra_dir, "variants"), pkg.poster_key)
+        except Exception as e:  # noqa: BLE001 — variants are best effort
+            print(f"warning: poster variants skipped: {e}", file=sys.stderr)
 
     # 5) 15 s share clip with burned-in watermark (episodes)
     if make_clip:
@@ -494,6 +507,9 @@ def upload(pkg: Package, client=None, workers: int = 8) -> None:
     for job in sorted(pl_jobs, key=lambda j: j[0].endswith("master.m3u8")):
         put(job)
     if pkg.poster_file and pkg.poster_key:
+        # variants first: once poster_url points at the poster, its variants exist
+        for vkey, vfile in pkg.poster_variants.items():
+            put((vkey, vfile, poster_variants.WEBP))
         put((pkg.poster_key, pkg.poster_file, CONTENT_TYPES[os.path.splitext(pkg.poster_file)[1]]))
     if pkg.clip_file and pkg.clip_key:
         put((pkg.clip_key, pkg.clip_file, "video/mp4"))

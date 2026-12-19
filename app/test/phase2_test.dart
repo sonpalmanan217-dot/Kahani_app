@@ -70,10 +70,16 @@ class _CountingCache extends CatalogCache {
       );
   int writes = 0;
 
+  /// Writes still running (Catalog starts them without waiting): a test
+  /// awaits them before its temp folder is deleted.
+  final pending = <Future<void>>[];
+
   @override
   Future<void> write(CatalogData c) {
     writes++;
-    return super.write(c);
+    final f = super.write(c);
+    pending.add(f);
+    return f;
   }
 }
 
@@ -425,7 +431,15 @@ void main() {
       blobDir = await Directory.systemTemp.createTemp('kahani_blobs');
     });
     tearDown(() async {
-      if (await blobDir.exists()) await blobDir.delete(recursive: true);
+      // A background catalog write may still be creating files in it: retry
+      // instead of failing the test on "directory not empty".
+      for (var i = 0; i < 20 && await blobDir.exists(); i++) {
+        try {
+          await blobDir.delete(recursive: true);
+        } on FileSystemException {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
     });
 
     test('order: CDN first, REST only when the CDN fails', () async {
@@ -530,7 +544,7 @@ void main() {
       await catalog.refresh();
       await catalog.refresh();
       await catalog.refresh();
-      await Future<void>.delayed(Duration.zero);
+      await Future.wait(cache.pending);
       expect(cache.writes, 1);
       expect(catalog.episodeById('e1'), isNotNull);
     });

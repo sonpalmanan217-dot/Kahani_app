@@ -11,9 +11,11 @@ and inserts a `media_jobs` row (status 'queued'). This worker:
   2. downloads incoming/<...> from R2
   3. package_hls.package(): AES-128 HLS (720p first, 1080p from a ≥1080x1920 source,
      480p/360p/240p) + poster + share clip
-  4. uploads to R2 (segments + key first, playlists last)
+  4. uploads to R2 (segments + key first, playlists last; the poster's
+     _w240/_w720 WebP variants before the poster)
   5. updates the episode/short row: media_path, media_ver, duration_sec,
-     poster_url / clip_url (only if empty, admin uploads win)
+     poster_url / clip_url (only if empty, admin uploads win); an admin
+     poster that is kept gets its WebP variants made here if it lacks them
   6. marks the job 'done' (or 'failed' + error), deletes the raw upload
   7. calls the `publish-catalog` Edge Function
 
@@ -32,6 +34,11 @@ Usage:
   python3 package_incoming.py              # loop forever (poll every 15 s)
   python3 package_incoming.py --once       # process at most one job, then exit (cron)
   python3 package_incoming.py --interval 30 --keep-incoming
+  python3 package_incoming.py --once --sweep-variants   # cron: also make missing poster variants
+
+While idle, the loop also runs the poster_variants.py sweep every
+--variants-every seconds (default 900; 0 = off), so posters uploaded straight
+from the admin panel or Hermes get their _w240/_w720 WebP copies too.
 """
 
 from __future__ import annotations
@@ -52,11 +59,15 @@ from typing import Any, Callable, Dict, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import package_hls  # noqa: E402
+import poster_variants  # noqa: E402
 from r2 import R2Client  # noqa: E402
 from supabase_rest import Supabase, eq  # noqa: E402
 
 TABLE = {"episode": "episodes", "short": "shorts"}
 STALE_AFTER_SEC = 3600
+VARIANTS_EVERY_SEC = 900
+_variant_failures: set = set()  # posters whose image is broken: not retried until restart
+_variant_retry: dict = {}  # poster -> (failures, retry at) after a network/R2 error: retried with backoff
 MAX_ATTEMPTS = 3
 MAX_INPUT_MB = 4096
 MAX_INPUT_SEC = 900
@@ -201,11 +212,36 @@ def process_job(job: Dict[str, Any], sb: Supabase, r2: R2Client, media_base: str
                 raise ValueError("Draft status changed during packaging")
         else:
             sb.patch(table, f"id={eq(target)}", update)
+        kept_poster = (row.get("poster_url") or "").strip()
+        if "poster_url" not in update and kept_poster.startswith(base + "/"):
+            ensure_poster_variants(r2, kept_poster[len(base) + 1:].split("?", 1)[0])
         if not keep_incoming:
             r2.delete(incoming)
         return {"media_path": pkg.media_path, "media_ver": pkg.ver, "duration_sec": pkg.duration_sec}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def ensure_poster_variants(r2: R2Client, key: str) -> None:
+    """Best effort: the app falls back to the original, and the sweep retries later."""
+    if not poster_variants.is_original(key):
+        return
+    try:
+        res = poster_variants.ensure_variants(r2, key)
+        if res["status"] != "ok":
+            log("poster variants " + str(res["status"]), key=key)
+    except Exception as e:  # noqa: BLE001
+        log("poster variants failed", key=key, error=f"{type(e).__name__}: {e}"[:500])
+
+
+def sweep_variants(r2: R2Client) -> None:
+    try:
+        before = len(_variant_failures)
+        counts = poster_variants.sweep(r2, report=log, skip=_variant_failures, retry=_variant_retry)
+        if counts["made"] or counts["transient"] or len(_variant_failures) > before:
+            log("poster variant sweep", **counts)
+    except Exception as e:  # noqa: BLE001 — never stops packaging
+        log("poster variant sweep failed", error=f"{type(e).__name__}: {e}"[:500])
 
 
 def process_once(sb: Supabase, r2: R2Client, media_base: str, keep_incoming: bool = False,
@@ -248,6 +284,9 @@ def main() -> None:
     p.add_argument("--job-id", help="process this queued job only")
     p.add_argument("--interval", type=int, default=15, help="seconds between polls when idle")
     p.add_argument("--keep-incoming", action="store_true", help="do not delete the raw upload after success")
+    p.add_argument("--variants-every", type=int, default=VARIANTS_EVERY_SEC,
+                   help="seconds between poster variant sweeps while looping (0 = off)")
+    p.add_argument("--sweep-variants", action="store_true", help="with --once: also run the poster variant sweep")
     a = p.parse_args()
 
     media_base = os.environ.get("MEDIA_BASE_URL", "").strip()
@@ -267,15 +306,22 @@ def main() -> None:
     if a.once or a.job_id:
         res = process_once(sb, r2, media_base, a.keep_incoming, a.job_id)
         log("no queued job" if res is None else "finished", **(res or {}))
+        if a.sweep_variants:
+            sweep_variants(r2)
         sys.exit(1 if res and res.get("status") == "failed" else 0)
 
     log("worker started", interval=a.interval)
+    last_sweep: Optional[float] = None  # first idle poll sweeps
     while not _stop:
         try:
             res = process_once(sb, r2, media_base, a.keep_incoming)
         except Exception as e:  # noqa: BLE001 — network blips must not kill the loop
             log("poll error", error=str(e))
             res = None
+        if res is None and a.variants_every > 0 and (
+                last_sweep is None or time.monotonic() - last_sweep >= a.variants_every):
+            last_sweep = time.monotonic()
+            sweep_variants(r2)
         if res is None:
             for _ in range(a.interval):
                 if _stop:

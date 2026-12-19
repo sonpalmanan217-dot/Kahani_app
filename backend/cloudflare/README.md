@@ -7,17 +7,32 @@ segment and key request must carry a short-lived token minted by the Supabase
 
 | Path | Who can read | Cache |
 |---|---|---|
-| `/catalog/v1.json` | everyone | `public, max-age=60, stale-while-revalidate=600` + ETag/304 |
+| `/catalog/v1.json` | everyone | client `public, max-age=60, stale-while-revalidate=600` + ETag/304; the edge keeps a copy 24 h and, once it is older than 60 s, serves it and refreshes it from R2 in the background (only a cold data centre waits for R2) |
 | `/p/...` (posters, share clips) | everyone | `public, max-age=31536000, immutable` |
 | `/v/<episode>/<ver>/...?t=` | valid token whose `s` covers the path | segments: edge-cached by path (token not in cache key), client `private, max-age=14400, immutable`; a miss is streamed while it fills the cache; playlists: rewritten per viewer, `private, no-store` |
 | `/s/<short>/<ver>/...?t=` | same, for Shorts | same |
 | `/k/<id>/<ver>/key.bin?t=` | valid token whose `k` + `key.bin` equals the path | client `private, no-store`; the Worker keeps it 5 min (isolate memory + edge cache under an internal path), always after the token check |
+| `/healthz` | everyone | `private, no-store`, body `ok` (liveness and the app's connection warm-up) |
 | `/incoming/...`, anything else | nobody | 404 |
 
 Invalid/missing/expired/wrong-scope tokens get **403** `{"error":"<reason>"}`
 (the app then asks `video-token` for a new URL). Range requests (206/416),
 HEAD, `If-None-Match` and CORS for the admin panel origin(s) are supported.
 Every response gets `nosniff`, `no-referrer`, `DENY` framing, a strict CSP and HSTS.
+
+**Inline key (`ik=1`, Android only).** When the master URL carries `&ik=1`, the
+Worker passes it on to the child playlist URIs, and the variant playlist gets
+`#EXT-X-KEY:METHOD=AES-128,URI="data:application/octet-stream;base64,…"` instead
+of the key.bin URL, saving one round trip. It only does this when the same token
+would be accepted for key.bin, and the playlist is per viewer and `no-store`, so
+the key is exposed no more than today. Without `ik=1`, or if anything is off
+(missing key, other key scope), the output is the usual key URL. iOS never sends
+it: AVPlayer does not accept `data:` keys. The key read starts in parallel with
+the variant playlist read, and a key.bin missing from R2 is remembered as
+missing for 60 s in isolate memory (no R2 read per playlist for broken content).
+That memory is used only by the inline-key path: the plain `/k/…/key.bin` route
+(iOS, requests without `ik=1`) always asks R2, so a key uploaded right after an
+early inline read is served at once.
 
 Token: `base64url(JSON) + "." + base64url(HMAC-SHA256(MEDIA_TOKEN_SECRET, base64url(JSON)))`,
 payload `{ s, k, u, exp, w, o? }` — see `src/token.ts` (signature checked in constant time).
