@@ -283,7 +283,9 @@ void main() {
       await shutDown(tester);
     });
 
-    testWidgets('watching counts as Part 1: progress from 5 s, completed at the end, then it loops', (tester) async {
+    testWidgets('watching counts as Part 1: progress from 5 s watched, completed at the end, then it loops', (
+      tester,
+    ) async {
       final prefs = await _boot(tester, _DemoRepo());
       await goToTab(tester, AppTab.shorts);
       await advance(tester, const Duration(seconds: 1));
@@ -294,8 +296,20 @@ void main() {
       expect(prefs.positionOf(id), Duration.zero, reason: 'a reel only glanced at is not saved');
       expect(prefs.inProgressIds, isNot(contains(id)));
 
-      fake.positions[0] = const Duration(seconds: 12);
+      // A jump (a scrub) is not watching: still nothing saved.
+      fake.positions[0] = const Duration(seconds: 30);
       await advance(tester, const Duration(seconds: 1));
+      expect(prefs.positionOf(id), Duration.zero, reason: 'a scrub past 0:05 is not 5 s watched');
+
+      // It plays on (the plugin reports the position every 100 ms): from
+      // 5 s watched the position is saved.
+      fake.positions[0] = const Duration(seconds: 3);
+      await advance(tester, const Duration(milliseconds: 300));
+      for (var t = 4; t <= 12; t++) {
+        fake.positions[0] = Duration(seconds: t);
+        await advance(tester, const Duration(milliseconds: 200));
+      }
+      await advance(tester, const Duration(milliseconds: 300));
       expect(prefs.positionOf(id), const Duration(seconds: 12));
       expect(prefs.inProgressIds, contains(id), reason: 'Continue Watching');
 

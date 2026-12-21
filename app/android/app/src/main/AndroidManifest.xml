@@ -10,13 +10,18 @@
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" tools:node="remove"/>
     <!-- Keep billing and ad identifiers out of the merged manifest, including transitive plugins. -->
     <uses-permission android:name="com.android.vending.BILLING" tools:node="remove"/>
+    <!-- allowAudioPlaybackCapture=false: screen recorders and other apps
+         cannot capture the story audio (FLAG_SECURE already blacks out the
+         picture). Backups and device transfer never include files/secure/
+         (session, video tokens, offline key) or files/downloads/. -->
     <application
         android:label="Kahani"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:networkSecurityConfig="@xml/network_security_config">
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:allowAudioPlaybackCapture="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

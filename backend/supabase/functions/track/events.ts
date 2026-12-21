@@ -102,6 +102,15 @@ export function mapEvent(name: string, p: Record<string, unknown>): Mapped | nul
         step: "premium",
       };
     }
+    case "video_error": {
+      // Playback failure code from the app (E-TOKEN, E-INIT-TIMEOUT, E-PLAYER, E-STALL, E-RELEASED),
+      // only the code prefix as dimension (never URLs).
+      const code = str(p, "code").split(":")[0].trim();
+      const screen = str(p, "screen");
+      return /^E-[A-Z-]{2,20}$/.test(code)
+        ? one("video_error", screen === "stories" || screen === "player" ? `${code}@${screen}` : code)
+        : null;
+    }
     case "share": {
       const t = str(p, "target");
       return SHARE_TARGETS.has(t) ? one("share", t) : null;

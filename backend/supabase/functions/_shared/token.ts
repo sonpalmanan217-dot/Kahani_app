@@ -15,7 +15,12 @@ export interface MediaTokenPayload {
 }
 
 export const PLAYBACK_TTL_SEC = 4 * 60 * 60;
-export const OFFLINE_TTL_SEC = 7 * 24 * 60 * 60;
+/**
+ * Offline (download) tokens. The app downloads right away and seals the AES
+ * key on the phone (OfflineKeyVault), so playback never needs the token
+ * again: a day is plenty and limits what a leaked token can fetch.
+ */
+export const OFFLINE_TTL_SEC = 24 * 60 * 60;
 
 export async function signToken(secret: string, payload: MediaTokenPayload): Promise<string> {
   // Fixed key order so the same payload always gives the same token.

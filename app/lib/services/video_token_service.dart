@@ -565,7 +565,7 @@ class VideoTokenService {
         try {
           return (found: parseBatchResponse(res.body, now: _clock().toUtc()), refused: parseBatchRefused(res.body));
         } catch (e) {
-          debugPrint('video-token batch: bad answer ($e)');
+          debugPrint('video-token batch: bad answer (${e.runtimeType})');
           return none;
         }
       }

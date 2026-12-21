@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Fail a free release if a stale ad SDK, purchase plugin or offer survived packaging."""
+"""Fail a free release if a stale ad SDK, purchase plugin or offer survived packaging,
+if a server-side secret was compiled in, or (--require-obfuscation) if the Dart code
+still carries readable class names."""
 import argparse
 import plistlib
 import re
@@ -27,6 +29,11 @@ OFFER = (
     b"Watch without ads", b"Report an ad", b"Premium only", b"Activating Premium",
 )
 
+# Server-only secrets: never in any file of an app package, whatever the build.
+SECRETS = (b"sb_secret_", b"service_role", b"SUPABASE_SERVICE_ROLE_KEY", b"MEDIA_TOKEN_SECRET")
+# Readable Dart names that `--obfuscate` removes from libapp.so / App.framework/App.
+DART_NAMES = (b"VideoTokenService", b"AuthService", b"OfflineKeyVault", b"package:kahani/")
+
 
 def supports_16k_pages(data):
     """Check the ELF64 PT_LOAD headers of Android's little-endian 64-bit ABIs."""
@@ -47,7 +54,7 @@ def supports_16k_pages(data):
     return seen_load
 
 
-def check_entries(names, read):
+def check_entries(names, read, require_obfuscation=False):
     """Inspect binary manifests, selected code and resources without extracting archives."""
     issues = set()
     dart = native = manifest = ios = app_privacy = False
@@ -57,6 +64,10 @@ def check_entries(names, read):
         for marker in SDK:
             if marker.decode().lower() in name.lower():
                 issues.add(f"Bundled {marker.decode()} resource")
+        blob = read(name)
+        for marker in SECRETS:
+            if marker in blob or marker.decode().encode("utf-16-le") in blob:
+                issues.add(f"{name} contains the server secret marker {marker.decode()}")
         if name.endswith("AndroidManifest.xml"):
             manifest = True
             data = read(name)
@@ -98,6 +109,10 @@ def check_entries(names, read):
             for marker in SDK + (OFFER if is_dart else ()):
                 if marker in data:
                     issues.add(f"{name} contains {marker.decode()}")
+            if is_dart and require_obfuscation:
+                for marker in DART_NAMES:
+                    if marker in data:
+                        issues.add(f"{name} is not obfuscated (contains {marker.decode()})")
     if ios and not app_privacy:
         issues.add("Missing app-level PrivacyInfo.xcprivacy")
     if not (dart and native and manifest):
@@ -105,21 +120,24 @@ def check_entries(names, read):
     return sorted(issues)
 
 
-def verify(path):
+def verify(path, require_obfuscation=False):
     if path.is_dir() and path.suffix == ".app":
         names = [p.relative_to(path.parent).as_posix() for p in path.rglob("*") if p.is_file()]
-        return check_entries(names, lambda n: (path.parent / n).read_bytes())
+        return check_entries(names, lambda n: (path.parent / n).read_bytes(), require_obfuscation)
     with zipfile.ZipFile(path) as archive:
-        return check_entries(archive.namelist(), archive.read)
+        return check_entries(archive.namelist(), archive.read, require_obfuscation)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", nargs="+", type=Path, metavar="APK/AAB/APP/IPA")
+    parser.add_argument("--require-obfuscation", action="store_true",
+                        help="fail when the Dart code still has readable class names")
+    args = parser.parse_args()
     failed = False
-    for path in parser.parse_args().artifacts:
+    for path in args.artifacts:
         try:
-            problems = verify(path)
+            problems = verify(path, args.require_obfuscation)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, zipfile.BadZipFile, plistlib.InvalidFileException) as exc:
             problems = [str(exc)]
         if problems:

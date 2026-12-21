@@ -35,6 +35,10 @@
 // Rate limits (per user, fixed hour): episodes VIDEO_TOKEN_PER_HOUR (300), shorts
 // SHORT_TOKEN_PER_HOUR (1500) — Shorts are swiped every few seconds. Once limited,
 // repeats on the same instance get 429 with no database query until the hour ends.
+// Episode batches also count every id against EPISODE_PREFETCH_IDS_PER_HOUR (1200), so
+// one account cannot mint 30 tokens per hit all hour (a refused prefetch only means the
+// app asks one by one on tap). Offline (download) tokens: OFFLINE_PER_DAY (20) per user
+// per day, admins exempt; 429 { error: "rate_limited", reason: "offline_per_day" }.
 // Client ad claims (no SSV callback): off unless ADMOB_SSV_REQUIRED=false; then limited to
 // AD_CLAIMS_PER_DAY per user; optionally refused for accounts younger than
 // AD_CLAIM_MIN_ACCOUNT_AGE_SEC (default 0 = no wait).
@@ -289,6 +293,15 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
         return json({ error: "locked", reason: "offline_needs_premium" }, 403);
       }
     }
+    // Downloads are the cheapest way to copy the catalog: cap them on the server
+    // (the app's download slots are only a client rule).
+    if (
+      offline && !admin &&
+      !await db.rateLimit(user.id, "video_token_offline", 86400, intEnv(env, "OFFLINE_PER_DAY", 20))
+    ) {
+      const retry = 86400 - (Math.floor(t.getTime() / 1000) % 86400);
+      return json({ error: "rate_limited", reason: "offline_per_day" }, 429, { "retry-after": String(retry) });
+    }
     const minted = await mint(kind, id, r.media_path, user.id, decision.watermark, offline, t);
     if ("error" in minted) return json({ error: "server_misconfigured", detail: minted.error }, 500);
     return json(minted);
@@ -452,19 +465,31 @@ export function createVideoTokenHandler(deps: VideoTokenDeps): (req: Request) =>
    * Playback URLs for several episodes in one call (prefetch before a tap).
    * Every id gets the single-id rules (decideAccess with the viewer's admin,
    * Premium and recorded ad unlocks); nothing is unlocked or claimed here.
-   * ONE hit against the episode hourly limit for the whole batch.
+   * ONE hit against the episode hourly limit for the whole batch, plus every
+   * id against the prefetch limit (its own bucket: a refused prefetch never
+   * blocks the viewer's taps).
    */
   async function episodeBatch(user: AuthUser, ids: string[]): Promise<Response> {
     const limitKey = `${user.id}|video_token`;
-    const early = knownLimited(limitKey);
+    const prefetchKey = `${user.id}|video_token_prefetch`;
+    const early = knownLimited(limitKey) ?? knownLimited(prefetchKey);
     if (early) return early;
     const allowed = db.rateLimit(user.id, "video_token", 3600, intEnv(env, "VIDEO_TOKEN_PER_HOUR", 300));
+    const prefetchAllowed = db.rateLimit(
+      user.id,
+      "video_token_prefetch",
+      3600,
+      intEnv(env, "EPISODE_PREFETCH_IDS_PER_HOUR", 1200),
+      ids.length,
+    );
+    prefetchAllowed.catch(() => {}); // may be dropped unread (rate limited); errors surface on await below
     const unlockedIds = db.adUnlockedIds
       ? db.adUnlockedIds(user.id, ids)
       : Promise.all(ids.map((id) => db.hasAdUnlock(user.id, id))).then((has) => new Set(ids.filter((_, i) => has[i])));
     const facts = Promise.all([db.getRows("episode", ids), db.isAdmin(user.id), db.premiumUntil(user.id), unlockedIds]);
     facts.catch(() => {}); // may be dropped unread (rate limited)
     if (!await allowed) return limitReached(limitKey);
+    if (!await prefetchAllowed) return limitReached(prefetchKey);
     const [rows, admin, premiumUntil, unlocked] = await facts;
     const byId = new Map(rows.map((r) => [r.id, r]));
     const t = now();

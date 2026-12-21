@@ -196,7 +196,7 @@ void main() {
 
   test('init timeout fails (and frees) the slot so a retry can start fresh', () async {
     final pool = VideoPool(initTimeout: const Duration(milliseconds: 50));
-    await expectLater(pool.episode(_ep('a')), throwsA(isA<TimeoutException>()));
+    await expectLater(pool.episode(_ep('a')), throwsA(isA<VideoInitTimeout>()));
     expect(pool.aliveCount, 0);
     fake.autoInit = true;
     expect(await pool.episode(_ep('a')), isNotNull);
@@ -241,6 +241,40 @@ void main() {
     await _settle();
     expect(fake.plays, isEmpty);
     expect(c.value.isPlaying, isFalse);
+    pool.dispose();
+  });
+
+  test('a token that cannot be fetched fails as VideoTokenError; a refusal stays VideoAccessDenied', () async {
+    var status = 500;
+    var offline = false;
+    final tokens = VideoTokenService(
+      accessToken: ({bool forceRefresh = false}) async => 'jwt',
+      enabled: true,
+      functionsUrl: 'https://fn.example',
+      client: MockClient((req) async {
+        if (offline) throw http.ClientException('Connection failed');
+        return http.Response('{"error":"x"}', status);
+      }),
+    );
+    final pool = VideoPool(tokens: tokens);
+    final hls = _ep('a', url: 'https://media.example/v/a/1/master.m3u8');
+    Object? error;
+    try {
+      await pool.episode(hls);
+    } catch (e) {
+      error = e;
+    }
+    expect(error, isA<VideoTokenError>());
+    expect((error! as VideoTokenError).cause.toString(), contains('HTTP 500'));
+    offline = true;
+    await expectLater(
+      pool.episode(_ep('b', url: hls.videoUrl)),
+      throwsA(isA<VideoTokenError>().having((e) => e.cause, 'cause', isA<http.ClientException>())),
+    );
+    offline = false;
+    status = 403;
+    await expectLater(pool.episode(_ep('c', url: hls.videoUrl)), throwsA(isA<VideoAccessDenied>()));
+    expect(fake.sources, isEmpty, reason: 'no player without a token');
     pool.dispose();
   });
 

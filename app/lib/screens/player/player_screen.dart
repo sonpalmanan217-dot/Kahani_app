@@ -34,7 +34,8 @@ const _heartRed = KAccent.heartRed;
 /// series; the next episode is preloaded through [VideoPool].
 ///
 /// Immersive by default (`player_chrome.dart`): while a part plays only the
-/// video and a 2 dp progress line show, and the status bar hides; a tap
+/// video and a 2 dp progress line show (drag or tap it to scrub, the screen
+/// stays clear), and the status bar hides; a tap
 /// pauses and shows everything (close, like / save / share / "⋯", series
 /// line, "Part 10 ›", Episodes, summary, seek bar); play clears the screen
 /// again after 1 s. Nothing ever sits in the caption zone (top 22 % of the
@@ -476,6 +477,17 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
   /// The video was ready when the page appeared (preloaded): no fade-in.
   bool _instant = false;
 
+  /// A scrub is under way (the playing line or the paused seek bar): end
+  /// detection, the next pill, the reveal and the hint wait for it.
+  bool _scrubbing = false;
+
+  /// The part was playing when the scrub started: it plays again after.
+  bool _resumeAfterScrub = false;
+
+  /// Playback actually watched on this page (the view counts at 5 s of it,
+  /// never at a scrub past 0:05).
+  final _watch = VideoWatchClock();
+
   /// No first frame [videoFirstFrameTimeout] after the page started playing:
   /// one retry with a fresh token and the plain key file ([_onNoFirstFrame]).
   Timer? _frameWatch;
@@ -603,6 +615,10 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     _c = c..addListener(_onValue);
     _progress.bind(c);
     _played.reset();
+    // A new player gets its own videoFirstFrameTimeout from now (the next
+    // build arms it), not what is left of the time its loading took.
+    _frameWatch?.cancel();
+    _frameWatch = null;
     // A new player has drawn nothing yet: the poster shows until it does.
     _hasFrame = c.value.isInitialized && c.value.position > Duration.zero;
   }
@@ -625,6 +641,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
         !_userPaused &&
         !_ended &&
         !_played.moved &&
+        !_scrubbing &&
         _retryTimer == null;
     if (!want) {
       _frameWatch?.cancel();
@@ -796,7 +813,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     _retries = 0; // playing fine again
     _lastPos = c.value.position;
     _prefs.saveProgress(ep.id, _lastPos);
-    if (!_viewReported && _lastPos >= const Duration(seconds: 5)) {
+    if (!_viewReported && _watch.watched >= const Duration(seconds: 5)) {
       _viewReported = true;
       Analytics.I.episodeStart(ep);
       Provider.of<UserSyncService?>(context, listen: false)?.reportView(ep.id);
@@ -819,15 +836,17 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
       return;
     }
     if (_played.update(v)) _syncFrameWatch();
+    _watch.update(v);
+    if (_scrubbing) {
+      // Preview positions: no end, no next pill, no preload from them.
+      if (v.isBuffering != _buffering) setState(() => _buffering = v.isBuffering);
+      return;
+    }
     _maybePreloadNext(v);
     if (v.isPlaying && !v.isBuffering) _maybeHint(v);
     final frame = _hasFrame || (v.isInitialized && v.position > Duration.zero);
     final nearEnd = _nearEnd || (widget.current && v.duration > Duration.zero && v.position >= _nextPillAt(v.duration));
-    if (nearEnd && !_nearEnd && widget.next == null) {
-      // The caught-up screen's soft background is decoded before the end.
-      final soft = KImage.provider(ep.poster, cacheWidth: nextUpBlurWidth);
-      if (soft != null) unawaited(precacheImage(soft, context, onError: (_, _) {}));
-    }
+    if (nearEnd && !_nearEnd) _precacheCaughtUp();
     if (v.isBuffering != _buffering || v.isInitialized != _initialized || frame != _hasFrame || nearEnd != _nearEnd) {
       setState(() {
         _buffering = v.isBuffering;
@@ -979,16 +998,76 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     setState(() => _fast = false);
   }
 
+  // ---------------------------------------------------------------- scrub
+
+  /// A scrub starts (the playing line or the paused seek bar): a playing
+  /// part pauses for the drag without showing the controls, and plays
+  /// again after it ([_onScrubEnd]).
+  void _onScrubStart() {
+    final c = _ours ? _c : null;
+    _resumeAfterScrub = c != null && c.value.isPlaying;
+    if (_resumeAfterScrub) unawaited(c!.pause());
+    setState(() {
+      _scrubbing = true;
+      _hint = false;
+    });
+  }
+
+  void _onScrubEnd() {
+    if (!mounted) return;
+    final resume = _resumeAfterScrub;
+    _resumeAfterScrub = false;
+    setState(() => _scrubbing = false);
+    if (resume) _sync();
+  }
+
+  /// The paused seek bar also keeps the chrome up while it drags.
+  void _onBarScrubStart() {
+    _chrome.scrubStart();
+    _onScrubStart();
+  }
+
+  void _onBarScrubEnd() {
+    _chrome.scrubEnd();
+    _onScrubEnd();
+  }
+
+  /// A frame while dragging, only where it is cheap ([videoCanPreview]).
+  Future<void> _preview(double fraction) async {
+    final c = _c;
+    if (c == null || !_ours || !c.value.isInitialized) return;
+    final target = videoScrubTarget(c.value.duration, fraction);
+    if (videoCanPreview(c.value, target)) await c.seekTo(target);
+  }
+
+  /// Near the end of the last available part: the caught-up screen's soft
+  /// background is decoded before the end (also after a scrub there).
+  void _precacheCaughtUp() {
+    if (widget.next != null) return;
+    final soft = KImage.provider(ep.poster, cacheWidth: nextUpBlurWidth);
+    if (soft != null) unawaited(precacheImage(soft, context, onError: (_, _) {}));
+  }
+
+  /// The precise seek on release (never the last 0.5 s: [videoScrubTarget]).
+  /// The next pill follows the new position.
   Future<void> _seek(double fraction) async {
     final c = _c;
     if (c == null || !_ours || !c.value.isInitialized) return;
-    final target = c.value.duration * fraction.clamp(0.0, 1.0);
+    final d = c.value.duration;
+    final target = videoScrubTarget(d, fraction);
     await c.seekTo(target);
+    if (!mounted) return;
     _lastPos = target;
-    if (_ended && fraction < 0.99) {
-      setState(() => _ended = false);
-      _sync();
+    final near = widget.current && d > Duration.zero && target >= _nextPillAt(d);
+    if (near && !_nearEnd) _precacheCaughtUp();
+    final wasEnded = _ended;
+    if (wasEnded || near != _nearEnd) {
+      setState(() {
+        _ended = false;
+        _nearEnd = near;
+      });
     }
+    if (wasEnded) _sync();
   }
 
   // ---------------------------------------------------------------- sheets
@@ -1083,7 +1162,12 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
     final band = !controls && !_ended && !widget.locked && !_error;
     // The ring: never over the paused play glyph (the seek bar shows the
     // loading state there).
-    final ring = waiting && !paused && !_ended && !(controls && ready);
+    final ring = waiting && !paused && !_ended && !_scrubbing && !(controls && ready);
+    // While the line scrubs, the band keeps only the line (no reveal, hint,
+    // 2× or next pill over the thumb and its time).
+    final quiet = band && !_scrubbing;
+    // The playing line's strip starts above the system gesture area.
+    final scrubBottom = videoScrubBottom(context);
     // Bars hide while the story plays; back on pause, cover and end. Set
     // once per change (PlayerSystemUi ignores repeats), never by buffering,
     // progress, the reveal or the chrome peek.
@@ -1203,23 +1287,35 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
           ),
         ),
       // ---- Playing: the bottom band only (never the caption zone).
-      // 2 dp progress line, hidden by Clean view.
+      // 2 dp progress line, hidden by Clean view; drag or tap it to scrub
+      // (Reels / Shorts), the controls stay hidden.
       if (band && !clean)
         Positioned(
           key: const ValueKey('hairline'),
-          left: KSpace.gutter + pad.left,
-          right: KSpace.gutter + pad.right,
-          bottom: bottom + videoHairlineInset,
-          child: VideoHairline(fraction: _progress.fraction, loading: waiting),
+          left: pad.left,
+          right: pad.right,
+          bottom: scrubBottom,
+          height: videoScrubStripHeight,
+          child: VideoScrubLine(
+            progress: _progress,
+            enabled: ready && !_fast,
+            loading: waiting,
+            left: KSpace.gutter,
+            right: KSpace.gutter,
+            onSeek: _seek,
+            onPreview: _preview,
+            onScrubStart: _onScrubStart,
+            onScrubEnd: _onScrubEnd,
+          ),
         ),
       // "Series · Part 9 of 40" for 2.5 s at the start of each part.
       Positioned(
         key: const ValueKey('reveal'),
         left: KSpace.gutter + pad.left,
         right: KSpace.gutter + pad.right,
-        bottom: bottom + videoBandInset,
+        bottom: scrubBottom + videoBandInset,
         child: ChromeFade(
-          visible: band && _reveal && !clean && !_fast,
+          visible: quiet && _reveal && !clean && !_fast,
           fadeOut: KMotion.partRevealFade,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
@@ -1232,9 +1328,9 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
         key: const ValueKey('hint'),
         left: KSpace.gutter + pad.left,
         right: KSpace.gutter + pad.right,
-        bottom: bottom + videoBandInset + 34,
+        bottom: scrubBottom + videoBandInset + 34,
         child: ChromeFade(
-          visible: band && _hint && !pinned,
+          visible: quiet && _hint && !pinned,
           child: Center(child: VideoBandLabel(text: s.videoFirstHint, boxed: true)),
         ),
       ),
@@ -1244,7 +1340,7 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
           key: const ValueKey('fast'),
           left: 0,
           right: 0,
-          bottom: bottom + videoBandInset,
+          bottom: scrubBottom + videoBandInset,
           child: Center(
             child: VideoBandLabel(text: s.fastForward2x, icon: Icons.fast_forward_rounded, boxed: true),
           ),
@@ -1254,10 +1350,11 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
         Positioned(
           key: const ValueKey('next-pill'),
           right: 12 + pad.right,
-          bottom: bottom + 14,
+          // On the scrub strip's top edge: it never takes a scrub.
+          bottom: scrubBottom + videoScrubStripHeight,
           child: ChromeFade(
             fadeIn: KMotion.storyBarIn,
-            visible: band && _nearEnd && widget.current && !clean,
+            visible: quiet && _nearEnd && widget.current && !clean,
             child: VideoNextPill(label: s.nextPartShort(next.episodeNumber), onTap: widget.onSwipeNext),
           ),
         ),
@@ -1306,8 +1403,9 @@ class _EpisodePageState extends State<_EpisodePage> with TickerProviderStateMixi
                       onNext: widget.onSwipeNext,
                       onMore: _openOptions,
                       onSeek: _seek,
-                      onScrubStart: _chrome.scrubStart,
-                      onScrubEnd: _chrome.scrubEnd,
+                      onPreview: _preview,
+                      onScrubStart: _onBarScrubStart,
+                      onScrubEnd: _onBarScrubEnd,
                       onTouch: _chrome.touch,
                     ),
                   ),
@@ -1486,6 +1584,7 @@ class _PausedBlock extends StatelessWidget {
     required this.onNext,
     required this.onMore,
     required this.onSeek,
+    required this.onPreview,
     required this.onScrubStart,
     required this.onScrubEnd,
     required this.onTouch,
@@ -1503,6 +1602,7 @@ class _PausedBlock extends StatelessWidget {
   final VoidCallback onNext;
   final VoidCallback onMore;
   final Future<void> Function(double fraction) onSeek;
+  final Future<void> Function(double fraction) onPreview;
   final VoidCallback onScrubStart;
   final VoidCallback onScrubEnd;
 
@@ -1588,6 +1688,7 @@ class _PausedBlock extends StatelessWidget {
             child: VideoSeekBar(
               progress: progress,
               onSeek: onSeek,
+              onPreview: onPreview,
               enabled: seekEnabled,
               loading: loading,
               onScrubStart: onScrubStart,

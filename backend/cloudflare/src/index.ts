@@ -25,6 +25,13 @@ export interface Env {
   MEDIA_TOKEN_SECRET: string;
   /** Comma-separated origins allowed to call the Worker from a browser (admin panel). */
   ADMIN_ORIGIN?: string;
+  /**
+   * Emergency switch: comma-separated user ids (the token's `u`) whose media
+   * tokens are refused at once, before they expire (a scraping account, a
+   * banned user). Set with `wrangler secret put REVOKED_USERS` (no redeploy of
+   * code needed). Rotating MEDIA_TOKEN_SECRET on both sides revokes everyone.
+   */
+  REVOKED_USERS?: string;
 }
 
 const CATALOG_CACHE = "public, max-age=60, stale-while-revalidate=600";
@@ -450,10 +457,24 @@ async function servePublic(
   return finish(await bodyResponse(loaded, h, req.headers.get("Range")), req, env, state);
 }
 
+let revokedSource: string | undefined;
+let revokedSet = new Set<string>();
+
+/** True when REVOKED_USERS lists this user id (parsed once per value). */
+export function isRevoked(env: Env, userId: string): boolean {
+  const raw = env.REVOKED_USERS ?? "";
+  if (raw !== revokedSource) {
+    revokedSource = raw;
+    revokedSet = new Set(raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0));
+  }
+  return revokedSet.size > 0 && revokedSet.has(userId);
+}
+
 async function serveProtected(key: string, url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const token = url.searchParams.get("t");
   const check = await verifyToken(env.MEDIA_TOKEN_SECRET, token, key);
   if (!check.ok) return finish(error(403, check.reason), req, env);
+  if (isRevoked(env, check.payload.u)) return finish(error(403, "revoked"), req, env);
 
   if (key.startsWith("k/")) {
     const buf = await loadKey(key, url, env, ctx);

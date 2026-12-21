@@ -20,6 +20,10 @@ Deno.test("track: IST day boundaries", () => {
 Deno.test("track: allow-list and validation", () => {
   assertEquals(mapEvent("made_up", {}), null);
   assertEquals(mapEvent("share", { target: "telegram" }), null);
+  assertEquals(mapEvent("video_error", { code: "E-PLAYER: ERROR_CODE_IO 403", screen: "stories" })?.counters, [
+    { metric: "video_error", dim: "E-PLAYER@stories" },
+  ]);
+  assertEquals(mapEvent("video_error", { code: "https://x/y" }), null);
   assertEquals(mapEvent("episode_start", { series: "last-train", ep: 0 }), null);
   assertEquals(mapEvent("episode_start", { series: "bad id!", ep: 2 }), null);
   assertEquals(mapEvent("episode_start", { series: "last-train", ep: 2 })?.counters, [

@@ -27,6 +27,7 @@ import 'services/download_service.dart';
 import 'services/install_handoff.dart';
 import 'services/net_warmup.dart';
 import 'services/platform_extras.dart';
+import 'services/release_log.dart';
 import 'services/screen_security.dart';
 import 'services/share_service.dart';
 import 'services/user_sync.dart';
@@ -37,6 +38,8 @@ import 'state/catalog.dart';
 import 'state/user_prefs.dart';
 
 Future<void> main() async {
+  // Release builds: keep tokens, URLs and ids out of the system log.
+  installReleaseLogging();
   WidgetsFlutterBinding.ensureInitialized();
   unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
   final prefs = await UserPrefs.open();

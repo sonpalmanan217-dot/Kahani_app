@@ -62,7 +62,7 @@ Left sidebar → **Authentication** → **Sign In / Providers** (in some version
 
 ### A6. Rate limits (2 min)
 **Authentication** → **Rate Limits**:
-- **Rate limit for anonymous users** (sign-ins per hour per IP): set **2000** (many Jio/Airtel users share one IP).
+- **Rate limit for anonymous users** (sign-ins per hour per IP): set **500** (many Jio/Airtel users share one IP, but each new guest is a billed MAU and a fresh per-user rate-limit budget; 2000/h lets one IP create ~48,000 accounts a day). Watch **Authentication › Users** growth after launch; raise it only if real users report "can't start", lower it if guests spike.
 - **Rate limit for token refreshes:** raise to **2000** if it's lower.
 - **Rate limit for sign-ups and sign-ins:** raise to **300–500**.
 - **Save changes.**

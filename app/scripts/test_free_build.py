@@ -44,12 +44,30 @@ class FreeBuildTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.temp = Path(temporary.name)
 
-    def check(self, files):
+    def check(self, files, require_obfuscation=False):
         path = self.temp / "build.zip"
         with ZipFile(path, "w") as archive:
             for name, data in files.items():
                 archive.writestr(name, data)
-        return checker.verify(path)
+        return checker.verify(path, require_obfuscation)
+
+    def test_server_secret_in_any_file(self):
+        for marker in checker.SECRETS:
+            for name in ("base/assets/flutter_assets/assets/x.json", "base/lib/arm64-v8a/libapp.so",
+                         "base/res/raw/a.bin"):
+                for encoding in ("utf-8", "utf-16-le"):
+                    files = android()
+                    files[name] = files.get(name, b"") + marker.decode().encode(encoding)
+                    self.assertTrue(any("secret" in item for item in self.check(files)), (marker, name))
+
+    def test_unobfuscated_dart_only_when_required(self):
+        for build, dart in ((android, "base/lib/arm64-v8a/libapp.so"),
+                            (ios, "Payload/Runner.app/Frameworks/App.framework/App")):
+            files = build()
+            files[dart] += b"VideoTokenService"
+            self.assertEqual(self.check(files), [])
+            self.assertTrue(any("obfuscated" in item for item in self.check(files, require_obfuscation=True)))
+            self.assertEqual(self.check(build(), require_obfuscation=True), [])
 
     def test_clean_bundle_and_ipa(self):
         self.assertEqual(self.check(android()), [])

@@ -159,12 +159,15 @@ for (const [kind, id, prefix] of [["episode", "mahabharat-untold-09", "v"], ["sh
   });
 }
 
-Deno.test("cross: offline token (7 days) is accepted by the Worker for the whole download window", async () => {
+Deno.test("cross: offline token (24 h) is accepted by the Worker for the whole download window, then expires", async () => {
   const url = await mint("episode", "mahabharat-untold-09", true);
   const t = url.searchParams.get("t")!;
-  const r = await workerVerify(SECRET, t, `v/mahabharat-untold-09/${VER}/480p/seg_00003.ts`, NOW_S + 6 * 86400);
+  const seg = `v/mahabharat-untold-09/${VER}/480p/seg_00003.ts`;
+  const r = await workerVerify(SECRET, t, seg, NOW_S + 23 * 3600);
   assert(r.ok, JSON.stringify(r));
   assertEquals(r.ok && r.payload.o, 1);
+  const late = await workerVerify(SECRET, t, seg, NOW_S + 86400 + 1);
+  assertEquals(late.ok, false);
 });
 
 Deno.test("cross: the app's rewarded-ad claim field (ad_unlocked) unlocks an 'ad' episode (SSV fallback mode)", async () => {

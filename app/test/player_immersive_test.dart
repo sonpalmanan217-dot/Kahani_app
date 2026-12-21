@@ -21,6 +21,7 @@ import 'package:kahani/screens/player/video_chrome.dart';
 import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart' hide Thumb;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart' show VideoPlayerValue;
 // ignore: depend_on_referenced_packages
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -36,6 +37,9 @@ class _FakeVideo extends VideoPlayerPlatform {
   final positions = <int, Duration>{};
   final playing = <int>{};
   final speeds = <int, double>{};
+
+  /// Every seek, per player (previews and releases).
+  final seeks = <int, List<Duration>>{};
 
   int get created => _next;
 
@@ -99,7 +103,11 @@ class _FakeVideo extends VideoPlayerPlatform {
   @override
   Future<Duration> getPosition(int playerId) async => positions[playerId] ?? Duration.zero;
   @override
-  Future<void> seekTo(int playerId, Duration position) async => positions[playerId] = position;
+  Future<void> seekTo(int playerId, Duration position) async {
+    (seeks[playerId] ??= []).add(position);
+    positions[playerId] = position;
+  }
+
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
   @override
@@ -744,6 +752,26 @@ void main() {
     await shutDown(tester);
   });
 
+  testWidgets('a player ready late gets its own 12 s (no retry right after it starts)', (tester) async {
+    // Slow phone network: ready 21 s in, first frame 2.5 s later. The watch
+    // used to count from the page's start and threw it away ~1.5 s after
+    // it became ready.
+    fake.holdInit = true;
+    await _open(tester);
+    await advance(tester, const Duration(seconds: 21));
+    expect(fake.created, 1);
+    fake.releaseInit();
+    await advance(tester, const Duration(milliseconds: 2500));
+    fake.positions[0] = const Duration(milliseconds: 300);
+    await advance(tester, const Duration(seconds: 1));
+    expect(fake.created, 1, reason: 'no new player');
+    await advance(tester, const Duration(seconds: 15));
+    expect(fake.created, 1);
+    expect(fake.playing, {0});
+    expect(find.text(s.videoError), findsNothing);
+    await shutDown(tester);
+  });
+
   testWidgets('a slow load or a growing download is never thrown away', (tester) async {
     // Still loading after 30 s (weak network): left to the pool's own
     // load timeout, no retry from the page.
@@ -782,6 +810,249 @@ void main() {
     expect(find.text(s.videoError), findsNothing);
     expect(fake.playing, contains(1), reason: 'the new player plays');
     await shutDown(tester);
+  });
+
+  // ---------------------------------------------------------------- scrub line
+
+  group('scrub line (playing)', () {
+    Finder strip() => find.byType(VideoScrubLine);
+    Finder thumb() => find.descendant(of: strip(), matching: find.byKey(const ValueKey('scrub-thumb')));
+    Finder bubble() => find.descendant(of: strip(), matching: find.byKey(const ValueKey('scrub-bubble')));
+
+    /// x on screen for [f] of the line (16 dp gutters).
+    double xAt(WidgetTester tester, double f) {
+      final r = tester.getRect(strip());
+      return r.left + 16 + (r.width - 32) * f;
+    }
+
+    testWidgets('a drag while playing seeks and keeps playing; the screen stays clear', (tester) async {
+      await _open(tester);
+      final r = tester.getRect(strip());
+      expect(r.height, videoScrubStripHeight);
+      expect(tester.getRect(_hairline).height, 2);
+      expect(tester.getSize(thumb()), Size.zero, reason: 'no thumb while playing');
+
+      final g = await tester.startGesture(Offset(xAt(tester, 0.1), r.center.dy));
+      await g.moveBy(const Offset(24, 0));
+      await tester.pump();
+      for (var i = 0; i < 6; i++) {
+        await g.moveTo(Offset(xAt(tester, 0.1 + 0.4 * (i + 1) / 6), r.center.dy));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      // Dragging: 4 dp line, 14 dp thumb, "0:45 / 1:30" above it, nothing else.
+      expect(tester.getSize(thumb()), const Size(14, 14));
+      expect(tester.getRect(_hairline).height, 4);
+      expect(find.text('0:45 / 1:30'), findsOneWidget);
+      final zone = captionZone(videoFrameRect(const Size(390, 844)));
+      expect(tester.getRect(bubble()).top, greaterThan(zone.bottom), reason: 'never in the caption zone');
+      expect(tester.getRect(bubble()).bottom, lessThanOrEqualTo(tester.getRect(thumb()).top));
+      expect(_actions, findsNothing, reason: 'the controls stay hidden');
+      expect(_seek, findsNothing);
+      expect(fake.playing, isEmpty, reason: 'paused while the finger moves');
+      expect(PlayerSystemUi.isImmersive, isTrue);
+
+      await g.up();
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0], const Duration(seconds: 45));
+      expect(fake.playing, {0}, reason: 'plays on from there');
+      expect(_actions, findsNothing);
+      expect(bubble(), findsNothing);
+      expect(tester.getSize(thumb()), Size.zero);
+      await shutDown(tester);
+    });
+
+    testWidgets('a tap on the line seeks there; a vertical swipe from it still turns the page', (tester) async {
+      await _open(tester);
+      final r = tester.getRect(strip());
+      await tester.tapAt(Offset(xAt(tester, 0.25), r.center.dy));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0], const Duration(milliseconds: 22500));
+      expect(fake.playing, {0}, reason: 'a tap on the line never pauses');
+      expect(_actions, findsNothing);
+
+      await tester.timedDragFrom(
+        Offset(xAt(tester, 0.5), r.center.dy),
+        const Offset(0, -420),
+        const Duration(milliseconds: 200),
+      );
+      await advance(tester, const Duration(seconds: 2));
+      expect(fake.positions[0], const Duration(milliseconds: 22500), reason: 'no seek from a page swipe');
+      expect(fake.playing, isNot(contains(0)));
+      expect(fake.playing, hasLength(1), reason: 'the next part plays');
+      expect(find.textContaining('Part 2 of '), findsOneWidget);
+      await shutDown(tester);
+    });
+
+    testWidgets('a tap within the buffer seeks once (no preview seek before it)', (tester) async {
+      await _open(tester);
+      fake.streams[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, const Duration(seconds: 90))],
+        ),
+      );
+      await tester.pump();
+      fake.seeks.clear();
+      final r = tester.getRect(strip());
+      await tester.tapAt(Offset(xAt(tester, 0.5), r.center.dy));
+      await advance(tester, const Duration(milliseconds: 400));
+      expect(fake.seeks[0], [const Duration(seconds: 45)]);
+      await shutDown(tester);
+    });
+
+    testWidgets('kept clear of the system gesture area (a home swipe never seeks)', (tester) async {
+      tester.view.systemGestureInsets = const FakeViewPadding(bottom: 48 * 3);
+      await _open(tester, padding: const EdgeInsets.only(top: 24, bottom: 20));
+      final r = tester.getRect(strip());
+      expect(r.bottom, 844 - 48, reason: 'above the gesture area, not just the 20 dp safe area');
+      // A horizontal swipe along the gesture area: no seek, still playing.
+      await tester.timedDragFrom(const Offset(60, 844 - 12), const Offset(240, 0), const Duration(milliseconds: 200));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0] ?? Duration.zero, lessThan(const Duration(seconds: 1)));
+      expect(fake.playing, {0});
+      await shutDown(tester);
+    });
+
+    testWidgets('a scrub to the very end never ends the part; preview frames while the drag is within the buffer', (
+      tester,
+    ) async {
+      final prefs = await _open(tester);
+      fake.streams[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, const Duration(seconds: 90))],
+        ),
+      );
+      await tester.pump();
+      final r = tester.getRect(strip());
+      final g = await tester.startGesture(Offset(xAt(tester, 0.2), r.center.dy));
+      await g.moveTo(Offset(xAt(tester, 0.2) + 30, r.center.dy));
+      await tester.pump();
+      await g.moveTo(Offset(xAt(tester, 0.5), r.center.dy));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(fake.positions[0], const Duration(seconds: 45), reason: 'a live frame within the buffer');
+      await g.moveTo(Offset(r.right - 2, r.center.dy));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('1:30 / 1:30'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(NextUpOverlay), findsNothing, reason: 'held at the end: no end card');
+      await g.up();
+      await advance(tester, const Duration(milliseconds: 400));
+      expect(fake.positions[0], const Duration(milliseconds: 89500), reason: 'never the last half second');
+      expect(fake.playing, {0});
+      expect(find.byType(NextUpOverlay), findsNothing);
+      expect(prefs.isCompleted(_ep), isFalse, reason: 'no completion from a scrub');
+      await shutDown(tester);
+    });
+
+    testWidgets('the next pill follows a scrub back; it never sits on the line', (tester) async {
+      await _open(tester);
+      fake.positions[0] = const Duration(seconds: 79);
+      await advance(tester, const Duration(seconds: 1));
+      final pill = find.text(s.nextPartShort(2));
+      expect(pill, findsOneWidget);
+      final r = tester.getRect(strip());
+      final pillTap = tester.getRect(find.byType(VideoNextPill));
+      expect(pillTap.bottom, lessThanOrEqualTo(r.top), reason: 'the pill never takes a scrub');
+      await tester.tapAt(Offset(xAt(tester, 0.2), r.center.dy));
+      await advance(tester, const Duration(milliseconds: 600));
+      expect(fake.positions[0], const Duration(seconds: 18));
+      expect(pill, findsNothing, reason: 'back before max(85 %, last 12 s)');
+      await shutDown(tester);
+    });
+
+    testWidgets('paused: the seek bar scrubs the same way and the story stays paused', (tester) async {
+      await _open(tester);
+      await tester.tapAt(_center(tester));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.playing, isEmpty);
+      expect(strip(), findsNothing, reason: 'the seek bar takes over');
+      final bar = find.descendant(of: _seek, matching: find.byType(GestureDetector)).first;
+      final b = tester.getRect(bar);
+      final g = await tester.startGesture(b.centerLeft + const Offset(10, 0));
+      await g.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await g.moveTo(b.center);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('0:45 / 1:30'), findsOneWidget);
+      expect(
+        tester.getSize(find.descendant(of: _seek, matching: find.byKey(const ValueKey('scrub-thumb')))),
+        const Size(14, 14),
+      );
+      await g.up();
+      await advance(tester, const Duration(milliseconds: 400));
+      expect(fake.positions[0], const Duration(seconds: 45));
+      expect(fake.playing, isEmpty, reason: 'it was paused: it stays paused');
+      expect(_actions.hitTestable(), findsNWidgets(4), reason: 'the paused controls stay');
+
+      // To the very end: the bar shows where the seek landed (1:29.5), not
+      // the finger's 1:30.
+      final g2 = await tester.startGesture(b.center);
+      await g2.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await g2.moveTo(b.centerRight + const Offset(20, 0));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('1:30 / 1:30'), findsOneWidget);
+      await g2.up();
+      await advance(tester, const Duration(milliseconds: 400));
+      expect(fake.positions[0], const Duration(milliseconds: 89500));
+      final progress = tester.widget<VideoSeekBar>(find.byType(VideoSeekBar)).progress;
+      expect(progress.fraction.value, closeTo(89.5 / 90, 0.0001));
+      expect(progress.second.value, 89);
+      await shutDown(tester);
+    });
+
+    testWidgets('reduce motion: the thumb is there at once (no grow)', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await _open(tester);
+      final r = tester.getRect(strip());
+      final g = await tester.startGesture(Offset(xAt(tester, 0.3), r.center.dy));
+      await g.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getSize(thumb()), const Size(14, 14));
+      expect(tester.getRect(_hairline).height, 4);
+      await g.up();
+      await advance(tester, const Duration(milliseconds: 400));
+      await shutDown(tester);
+    });
+
+    testWidgets('screen reader: no line to scrub, the pinned slider instead', (tester) async {
+      final semantics = tester.ensureSemantics();
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        accessibleNavigation: true,
+      );
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await _open(tester);
+      expect(strip(), findsNothing);
+      expect(_seek.hitTestable(), findsOneWidget);
+      semantics.dispose();
+      await shutDown(tester);
+    });
+  });
+
+  test('watch clock: a seek or a resume jump is not watching', () {
+    final w = VideoWatchClock();
+    VideoPlayerValue at(int ms, {bool playing = true}) => VideoPlayerValue(
+      duration: const Duration(seconds: 90),
+      position: Duration(milliseconds: ms),
+      isInitialized: true,
+      isPlaying: playing,
+    );
+    w.update(at(30000)); // resumed at 0:30
+    w.update(at(30500));
+    w.update(at(31000));
+    expect(w.watched, const Duration(seconds: 1));
+    w.update(at(60000)); // scrubbed forward
+    w.update(at(60400));
+    expect(w.watched, const Duration(milliseconds: 1400));
+    w.update(at(70000, playing: false)); // paused preview
+    w.update(at(70300));
+    expect(w.watched, const Duration(milliseconds: 1700));
+    expect(videoScrubTarget(const Duration(seconds: 90), 1), const Duration(milliseconds: 89500));
+    expect(videoScrubTarget(const Duration(seconds: 90), 0.5), const Duration(seconds: 45));
   });
 
   group('NextUp countdown', () {

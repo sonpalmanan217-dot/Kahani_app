@@ -14,7 +14,7 @@ Kahani – Short Video Stories
 Watch short Hindi stories and find the next part with a reel code.
 ```
 
-### Full description (1139/4000)
+### Full description (1148/4000)
 
 ```text
 Saw a story in an Instagram reel and want to know what happens next? Enter the code from the reel in Kahani to find that part. You can also start on Home and pick a story that catches your eye.
@@ -27,7 +27,7 @@ Watch at your own pace
 • Pick up where you stopped with Continue watching.
 
 Discover a story
-• Watch a clip in Shorts and open the full series.
+• Swipe through Stories and continue any story from part 2.
 • Search by story name or reel code.
 • Try Surprise me when you want a new pick.
 
@@ -44,15 +44,15 @@ For help, write to hello@tracksync.dev.
 Kahani is an independent app. It is not affiliated with, endorsed by or sponsored by Instagram or Meta. Instagram is a trademark of Instagram, LLC.
 ```
 
-### Release notes (166/500)
+### Release notes (173/500)
 
 ```text
-Watch short Hindi stories, look up a reel code or explore Shorts. Save a series, return to the last part you watched and keep up to five episodes for offline viewing.
+Watch short Hindi stories, look up a reel code or swipe through Stories. Save a series, return to the last part you watched and keep up to five episodes for offline viewing.
 ```
 
 ## Before using this draft
 
-Confirm the spoken language, reel codes, share links, downloads and Shorts against the actual launch library. Keep only claims that work on the signed build. Use genuine phone screenshots with cleared artwork and finished videos. The development gallery and sample reel codes are for testing only.
+Confirm the spoken language, reel codes, share links, downloads and Stories against the actual launch library. Keep only claims that work on the signed build. Use genuine phone screenshots with cleared artwork and finished videos. The development gallery and sample reel codes are for testing only.
 
 Use [the free release forms](forms.md) for the audience, rating, reviewer access, privacy and country settings. See the [release checklist](independent-audit/owner-checklist.md) before submission.
 

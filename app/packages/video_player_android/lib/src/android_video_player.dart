@@ -328,6 +328,28 @@ class _PlayerInstance {
         _eventStreamController.addError(e);
       },
     );
+    // KAHANI FORK (see README.md): report the downloaded position while the
+    // player is still getting ready too (upstream starts at "initialized"),
+    // so a slow first segment shows as progress, not as a stuck start.
+    _startBufferPolling();
+  }
+
+  void _startBufferPolling() {
+    _bufferPollingTimer ??= Timer.periodic(const Duration(seconds: 1), (Timer timer) async {
+      if (_isDisposed) {
+        return;
+      }
+      final int position;
+      try {
+        position = await _api.getBufferedPosition();
+      } catch (_) {
+        // Not created on the native side yet, or already gone.
+        return;
+      }
+      if (!_isDisposed) {
+        _updateBufferPosition(position);
+      }
+    });
   }
 
   final VideoPlayerInstanceApi _api;
@@ -538,14 +560,9 @@ class _PlayerInstance {
           ),
         );
 
-        // Start polling for buffer position, since there is no buffer position
-        // event to listen to.
-        _bufferPollingTimer = Timer.periodic(const Duration(seconds: 1), (Timer timer) async {
-          final int position = await _api.getBufferedPosition();
-          if (!_isDisposed) {
-            _updateBufferPosition(position);
-          }
-        });
+        // Poll for buffer position, since there is no buffer position event
+        // to listen to (already running since creation, see the constructor).
+        _startBufferPolling();
       case IsPlayingStateEvent _:
         _eventStreamController.add(
           VideoEvent(eventType: VideoEventType.isPlayingStateUpdate, isPlaying: event.isPlaying),

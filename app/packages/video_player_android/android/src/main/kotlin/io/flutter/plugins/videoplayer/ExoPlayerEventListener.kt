@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 
 internal abstract class ExoPlayerEventListener(
@@ -109,7 +110,16 @@ internal abstract class ExoPlayerEventListener(
       exoPlayer.seekToDefaultPosition()
       exoPlayer.prepare()
     } else {
-      events.onError("VideoError", "Video player had error $error", null)
+      // KAHANI FORK (see README.md): the error code name (e.g.
+      // ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) and, for an HTTP error, its status ("Response
+      // code: 403"), so the app can show a short diagnosis and drop a refused token. Never the
+      // URL.
+      val status =
+          (error.cause as? HttpDataSource.InvalidResponseCodeException)?.let {
+            ", Response code: ${it.responseCode}"
+          } ?: ""
+      events.onError(
+          "VideoError", "Video player had error $error (${error.errorCodeName}$status)", null)
     }
   }
 

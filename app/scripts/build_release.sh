@@ -274,13 +274,20 @@ obf_args() {
   fi
 }
 
+verify_args() {
+  if [[ $OBFUSCATE == 1 ]]; then
+    echo "--require-obfuscation"
+  fi
+}
+
 if [[ $BUILD_ANDROID == 1 ]]; then
   echo
   echo "==> Android App Bundle"
   # shellcheck disable=SC2046
   flutter build appbundle --release --dart-define-from-file="$CONFIG" $(obf_args android)
   echo
-  python3 -I "$SCRIPT_DIR/verify_free_build.py" "$APP_DIR/build/app/outputs/bundle/release/app-release.aab"
+  # shellcheck disable=SC2046
+  python3 -I "$SCRIPT_DIR/verify_free_build.py" $(verify_args) "$APP_DIR/build/app/outputs/bundle/release/app-release.aab"
   echo "Android bundle: $APP_DIR/build/app/outputs/bundle/release/app-release.aab"
   echo "  Upload it in Play Console > Testing > Closed testing > Create release."
   if [[ $OBFUSCATE == 1 ]]; then
@@ -305,7 +312,8 @@ if [[ $BUILD_IOS == 1 ]]; then
       echo "REFUSED: expected one newly exported IPA. Verify the Xcode export and build/ios/ipa/." >&2
       exit 1
     fi
-    python3 -I "$SCRIPT_DIR/verify_free_build.py" "${fresh[0]}"
+    # shellcheck disable=SC2046
+    python3 -I "$SCRIPT_DIR/verify_free_build.py" $(verify_args) "${fresh[0]}"
     echo "iOS archive: $APP_DIR/build/ios/archive/Runner.xcarchive"
     echo "iOS ipa:     ${fresh[0]}"
     echo "  Upload with Transporter, or open the .xcarchive in Xcode > Organizer > Distribute App."
@@ -313,8 +321,9 @@ if [[ $BUILD_IOS == 1 ]]; then
     echo >&2
     echo "flutter build ipa failed. Usually no Apple Team / signing is set up for Runner." >&2
     echo "Do this instead:" >&2
-    echo "  1. flutter build ios --release --config-only --dart-define-from-file=\"$CONFIG\"" >&2
-    echo "     (writes the prod values into ios/Flutter/Generated.xcconfig; Xcode uses them)" >&2
+    echo "  1. flutter build ios --release --config-only --dart-define-from-file=\"$CONFIG\" $(obf_args ios)" >&2
+    echo "     (writes the prod values and DART_OBFUSCATION into ios/Flutter/Generated.xcconfig;" >&2
+    echo "     Xcode uses them. Run it again right before every Product > Archive.)" >&2
     echo "  2. open ios/Runner.xcworkspace > Runner > Signing & Capabilities > choose your Team" >&2
     echo "  3. Product > Archive > Distribute App > App Store Connect" >&2
     exit 1

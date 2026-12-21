@@ -1,8 +1,9 @@
 /// "Immersive by default" chrome shared by the episode Player and the
 /// Stories tab: while a story plays, only the video (and a 2 dp progress
-/// line) is on screen; a tap pauses and shows everything; play clears the
-/// screen again. Exported by `video_chrome.dart`, so importing that file is
-/// enough.
+/// line, which a horizontal drag or a tap scrubs, like Reels and Shorts:
+/// [VideoScrubLine]) is on screen; a tap pauses and shows everything; play
+/// clears the screen again. Exported by `video_chrome.dart`, so importing
+/// that file is enough.
 ///
 /// ```dart
 /// final chrome = ChromeController();               // playing = clean
@@ -85,7 +86,8 @@ enum ChromeState {
   /// Paused by the viewer: everything shows and never auto-hides.
   paused,
 
-  /// Dragging the seek bar.
+  /// Dragging the paused seek bar (a scrub on the playing line leaves the
+  /// state alone: the screen stays clear).
   scrubbing,
 
   /// A sheet ("⋯", Episodes) opened from the controls.
@@ -324,9 +326,25 @@ EdgeInsets stableVideoPadding(BuildContext context) {
 }
 
 final _stablePadding = <String, EdgeInsets>{};
+final _stableGestureBottom = <String, double>{};
+
+/// Where the playing scrub strip ([VideoScrubLine]) may start: above the
+/// bottom safe area and above the system gesture area (Android's gesture
+/// navigation, the iOS home indicator), so a swipe home never seeks. Stable
+/// like [stableVideoPadding] (immersive mode reports smaller insets).
+double videoScrubBottom(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  final key = '${size.width.round()}x${size.height.round()}';
+  final gesture = math.max(_stableGestureBottom[key] ?? 0, MediaQuery.systemGestureInsetsOf(context).bottom);
+  _stableGestureBottom[key] = gesture;
+  return math.max(stableVideoPadding(context).bottom, gesture);
+}
 
 @visibleForTesting
-void debugResetStableVideoPadding() => _stablePadding.clear();
+void debugResetStableVideoPadding() {
+  _stablePadding.clear();
+  _stableGestureBottom.clear();
+}
 
 /// Session-wide player choices from the "⋯" sheet.
 class PlayerSession {
@@ -445,13 +463,67 @@ const videoPausedScrim = LinearGradient(
 /// Shadow under icons and text drawn straight on video.
 const videoIconShadows = [Shadow(color: Color(0x80000000), blurRadius: 6, offset: Offset(0, 1))];
 
-/// Progress line (playing): 2 dp, 16 dp from each side, this far above
-/// the bottom safe area.
-const videoHairlineInset = 10.0;
+/// Playing progress ([VideoScrubLine]): a transparent strip this tall,
+/// its bottom at [videoScrubBottom], takes horizontal drags and taps (scrub
+/// like Reels / Shorts). The 2 dp line runs through its middle.
+const videoScrubStripHeight = 32.0;
 
-/// Things shown in the bottom band while playing (part reveal, 2×, next
-/// pill, hint) sit this far above the bottom safe area (over the line).
-const videoBandInset = 22.0;
+/// The progress line's centre above [videoScrubBottom] (mid-strip).
+const videoHairlineInset = videoScrubStripHeight / 2;
+
+/// Things shown in the bottom band while playing (part reveal, 2×, hint)
+/// sit this far above [videoScrubBottom] (over the line). The next pill
+/// sits on the strip's top edge, so it never takes a scrub.
+const videoBandInset = videoScrubStripHeight - 4;
+
+/// A scrub never lands in the last half second: a seek alone never ends a
+/// part (the end comes from playing into it, never from a paused drag).
+const videoScrubEndGuard = Duration(milliseconds: 500);
+
+/// Where a scrub to [fraction] of [duration] seeks ([videoScrubEndGuard]).
+Duration videoScrubTarget(Duration duration, double fraction) {
+  final t = duration * fraction.clamp(0.0, 1.0);
+  final last = duration - videoScrubEndGuard;
+  if (last <= Duration.zero) return Duration.zero;
+  return t > last ? last : t;
+}
+
+/// A live preview seek to [at] is cheap: between the playing position and
+/// the end of what is downloaded (episodes keep no back buffer, so a step
+/// back would fetch again; that one waits for the release).
+bool videoCanPreview(VideoPlayerValue v, Duration at) {
+  if (!v.isInitialized || at < v.position) return false;
+  var end = Duration.zero;
+  for (final r in v.buffered) {
+    if (r.end > end) end = r.end;
+  }
+  return at <= end;
+}
+
+/// Playback actually watched during a visit: forward steps of the playing
+/// position, so a seek (or a resume jump) never counts as watching (the
+/// view at 5 s is a view, not a scrub past 0:05).
+class VideoWatchClock {
+  Duration? _last;
+  Duration _total = Duration.zero;
+
+  Duration get watched => _total;
+
+  void reset() {
+    _last = null;
+    _total = Duration.zero;
+  }
+
+  void update(VideoPlayerValue v) {
+    if (!v.isInitialized) return;
+    final p = v.position;
+    final last = _last;
+    _last = p;
+    if (last == null || !v.isPlaying) return;
+    final step = p - last;
+    if (step > Duration.zero && step <= const Duration(seconds: 2)) _total += step;
+  }
+}
 
 // ==================================================================== pieces
 
@@ -590,20 +662,22 @@ class VideoActionColumn extends StatelessWidget {
   );
 }
 
-/// Playing-state progress: 2 dp, watched part white 90 %, rest white 20 %,
-/// an ember sweep while loading / buffering. Not interactive.
+/// Playing-state progress line: 2 dp ([height]), watched part white 90 %,
+/// rest white 20 %, an ember sweep while loading / buffering. Drawn only:
+/// [VideoScrubLine] makes it scrubbable.
 class VideoHairline extends StatelessWidget {
-  const VideoHairline({super.key, required this.fraction, this.loading = false});
+  const VideoHairline({super.key, required this.fraction, this.loading = false, this.height = 2});
   final ValueListenable<double> fraction;
   final bool loading;
+  final double height;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
     child: ExcludeSemantics(
       child: EmberProgress(
         listenable: fraction,
-        height: 2,
-        radius: 1,
+        height: height,
+        radius: height / 2,
         head: false,
         onVideo: true,
         buffering: loading,
@@ -965,12 +1039,14 @@ class VideoProgressTracker {
     second.value = (duration * f).inSeconds;
   }
 
-  /// Drag done (seeked to [at]).
+  /// Drag done (seeked to [at]): shows [at] at once (paused, nothing else
+  /// would replace the held finger position).
   void release({double? at}) {
     _hold = null;
     if (at != null) {
       _basePos = duration * at;
       _baseAt = _now;
+      _update(_basePos);
     }
   }
 
@@ -1025,16 +1101,384 @@ class VideoProgressTracker {
   }
 }
 
-/// Paused seek bar: a 4 dp bar with a 12 dp handle (16 dp while dragging),
-/// current time at the left end, total at the right (12 sp, tabular). Its
-/// tap area is 48 dp tall. While dragging, a time bubble rides above the
-/// finger, with a light haptic tick at the start and the end. Screen
-/// readers get a slider ("1:02 of 1:34") that moves 5 s per step.
+// ==================================================================== scrub
+
+/// Seconds-and-total label of a scrub ("0:42 / 1:24"), tabular digits.
+TextStyle _scrubTimeStyle() => KText.caption.copyWith(
+  fontSize: 12,
+  height: 16 / 12,
+  color: Colors.white,
+  fontWeight: FontWeight.w600,
+  fontFeatures: const [FontFeature.tabularFigures()],
+  shadows: videoIconShadows,
+);
+
+/// Thumb while dragging (both bars).
+const _scrubThumb = 14.0;
+
+/// Bar while dragging (both bars).
+const _scrubThickness = 4.0;
+
+/// The drag logic shared by [VideoScrubLine] (playing) and [VideoSeekBar]
+/// (paused): a light haptic at the start and the end; while dragging the
+/// tracker holds the finger's position and [VideoScrubLine.onPreview]
+/// seeks live at most every [_previewEvery] (the latest position wins); on
+/// release one precise [onSeek]. [onScrubEnd] always follows
+/// [onScrubStart], even when the bar goes away mid-drag.
+mixin _Scrubbing<T extends StatefulWidget> on State<T> {
+  VideoProgressTracker get scrubProgress;
+  Future<void> Function(double fraction) get scrubSeek;
+  Future<void> Function(double fraction)? get scrubPreview;
+  VoidCallback? get scrubStarted;
+  VoidCallback? get scrubEnded;
+
+  static const _previewEvery = Duration(milliseconds: 200);
+
+  bool dragging = false;
+  Timer? _cooldown;
+  double? _want;
+
+  double fractionAt(double dx, double left, double width) => width <= 0 ? 0 : ((dx - left) / width).clamp(0.0, 1.0);
+
+  /// [tap]: the start of a tap ([tapTo]), which seeks once on its commit:
+  /// no preview seek and no start haptic (one buzz per tap).
+  void dragTo(double f, {bool tap = false}) {
+    if (!dragging) {
+      if (!tap) KHaptics.light();
+      setState(() => dragging = true);
+      scrubStarted?.call();
+    }
+    scrubProgress.hold(f);
+    if (!tap && scrubPreview != null) {
+      _want = f;
+      if (_cooldown == null) _preview();
+    }
+  }
+
+  void _preview() {
+    final f = _want;
+    _want = null;
+    if (f == null || !dragging || !mounted) {
+      _cooldown = null;
+      return;
+    }
+    unawaited(scrubPreview!(f).catchError((Object _) {}));
+    _cooldown = Timer(_previewEvery, _preview);
+  }
+
+  void _stopPreview() {
+    _cooldown?.cancel();
+    _cooldown = null;
+    _want = null;
+  }
+
+  Future<void> commit() async {
+    if (!dragging) return;
+    _stopPreview();
+    final f = scrubProgress.fraction.value;
+    KHaptics.light();
+    final end = scrubEnded;
+    try {
+      await scrubSeek(f);
+    } finally {
+      // Where the seek lands (never the last 0.5 s, [videoScrubTarget]), not
+      // the raw finger: a scrub to the end shows 1:23.5, not 1:24.
+      final d = scrubProgress.duration;
+      final landed = d > Duration.zero ? videoScrubTarget(d, f).inMicroseconds / d.inMicroseconds : f;
+      scrubProgress.release(at: landed);
+      if (mounted) setState(() => dragging = false);
+      dragging = false;
+      end?.call();
+    }
+  }
+
+  /// A tap on the bar: seek there.
+  void tapTo(double f) {
+    dragTo(f, tap: true);
+    unawaited(commit());
+  }
+
+  @override
+  void dispose() {
+    _stopPreview();
+    if (dragging) {
+      // Gone mid-drag: the page still gets its end (outside the tree lock).
+      dragging = false;
+      scrubProgress.release();
+      final end = scrubEnded;
+      if (end != null) scheduleMicrotask(end);
+    }
+    super.dispose();
+  }
+}
+
+/// Track, thumb and time bubble of a scrub bar, [height] tall, the track
+/// through its middle between [left] and [right]. Idle: [idleThickness]
+/// and an [idleThumb] (0 = none); dragging: 4 dp with a 14 dp thumb and
+/// "0:42 / 1:24" in a bubble above the thumb. Reduce motion: no growing.
+class _ScrubTrack extends StatelessWidget {
+  const _ScrubTrack({
+    required this.progress,
+    required this.dragging,
+    required this.loading,
+    required this.height,
+    required this.idleThickness,
+    required this.idleThumb,
+    this.line = false,
+    this.left = 0,
+    this.right = 0,
+  });
+
+  final VideoProgressTracker progress;
+  final bool dragging;
+  final bool loading;
+  final double height;
+  final double idleThickness;
+  final double idleThumb;
+
+  /// The playing line's look ([VideoHairline]: white on white 20 %).
+  final bool line;
+  final double left;
+  final double right;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = context.reduceMotion;
+    final grow = still ? Duration.zero : KMotion.fast;
+    final thickness = dragging ? _scrubThickness : idleThickness;
+    final thumb = dragging ? _scrubThumb : idleThumb;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        final trackW = math.max(0.0, w - left - right);
+        return SizedBox(
+          height: height,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: left,
+                right: right,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(end: thickness),
+                    duration: grow,
+                    builder: (context, t, _) => line
+                        ? VideoHairline(fraction: progress.fraction, loading: loading && !dragging, height: t)
+                        : EmberProgress(
+                            listenable: progress.fraction,
+                            height: t,
+                            radius: t / 2,
+                            head: false,
+                            onVideo: true,
+                            buffering: loading && !dragging,
+                          ),
+                  ),
+                ),
+              ),
+              // The thumb (none on the idle line: it grows in from 0).
+              ValueListenableBuilder<double>(
+                valueListenable: progress.fraction,
+                builder: (context, f, _) => Positioned(
+                  left: left + trackW * f - _scrubThumb / 2,
+                  top: height / 2 - _scrubThumb / 2,
+                  child: SizedBox.square(
+                    dimension: _scrubThumb,
+                    child: Center(
+                      child: AnimatedContainer(
+                        key: const ValueKey('scrub-thumb'),
+                        duration: grow,
+                        width: thumb,
+                        height: thumb,
+                        decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (dragging)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: height / 2 + _scrubThumb / 2 + 6,
+                  child: _ScrubBubble(progress: progress, x: left, width: trackW),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// "0:42 / 1:24" on a dark pill, centred over the thumb, kept inside the
+/// bar's width.
+class _ScrubBubble extends StatelessWidget {
+  const _ScrubBubble({required this.progress, required this.x, required this.width});
+  final VideoProgressTracker progress;
+
+  /// Track start and width inside the bubble's box.
+  final double x;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final style = _scrubTimeStyle().copyWith(shadows: const []);
+    return IgnorePointer(
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.3,
+        child: ValueListenableBuilder<int>(
+          valueListenable: progress.second,
+          builder: (context, sec, _) {
+            final label = s.positionOf(formatDuration(Duration(seconds: sec)), formatDuration(progress.duration));
+            return CustomSingleChildLayout(
+              delegate: _BubbleLayout(x + width * progress.fraction.value),
+              child: Container(
+                key: const ValueKey('scrub-bubble'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xE6171513),
+                  borderRadius: BorderRadius.circular(KRadius.full),
+                ),
+                child: Text(label, maxLines: 1, style: style),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Lays the bubble out at its own size, centred on [x], inside the box.
+class _BubbleLayout extends SingleChildLayoutDelegate {
+  const _BubbleLayout(this.x);
+  final double x;
+
+  @override
+  Size getSize(BoxConstraints constraints) => Size(constraints.maxWidth, 28);
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) => constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size child) =>
+      Offset((x - child.width / 2).clamp(0.0, math.max(0.0, size.width - child.width)), size.height - child.height);
+
+  @override
+  bool shouldRelayout(_BubbleLayout old) => old.x != x;
+}
+
+/// Playing-state progress you can scrub, like Reels and Shorts: the 2 dp
+/// [VideoHairline] through the middle of a transparent
+/// [videoScrubStripHeight] strip (place its bottom at [videoScrubBottom]:
+/// clear of the system gesture area). A horizontal drag scrubs (vertical
+/// swipes still turn the page), a tap seeks there. Dragging: the line grows
+/// to 4 dp with a 14 dp thumb and "0:42 / 1:24" above it; the controls stay
+/// hidden (the page pauses the video in [onScrubStart], previews in
+/// [onPreview], seeks in [onSeek] and plays again in [onScrubEnd]). Not in
+/// the semantics tree: screen readers keep the controls and their slider
+/// ([VideoSeekBar]). Disabled (loading): touches reach the video.
+class VideoScrubLine extends StatefulWidget {
+  const VideoScrubLine({
+    super.key,
+    required this.progress,
+    required this.onSeek,
+    this.onPreview,
+    this.onScrubStart,
+    this.onScrubEnd,
+    this.enabled = true,
+    this.loading = false,
+    this.left = 0,
+    this.right = 0,
+  });
+
+  final VideoProgressTracker progress;
+  final Future<void> Function(double fraction) onSeek;
+
+  /// Live seek while dragging (at most every 200 ms; the page decides if it
+  /// is cheap, see [videoCanPreview]).
+  final Future<void> Function(double fraction)? onPreview;
+  final VoidCallback? onScrubStart;
+  final VoidCallback? onScrubEnd;
+  final bool enabled;
+  final bool loading;
+
+  /// Where the line starts and ends inside the strip (the strip itself
+  /// takes touches edge to edge).
+  final double left;
+  final double right;
+
+  @override
+  State<VideoScrubLine> createState() => _VideoScrubLineState();
+}
+
+class _VideoScrubLineState extends State<VideoScrubLine> with _Scrubbing<VideoScrubLine> {
+  @override
+  VideoProgressTracker get scrubProgress => widget.progress;
+  @override
+  Future<void> Function(double) get scrubSeek => widget.onSeek;
+  @override
+  Future<void> Function(double)? get scrubPreview => widget.onPreview;
+  @override
+  VoidCallback? get scrubStarted => widget.onScrubStart;
+  @override
+  VoidCallback? get scrubEnded => widget.onScrubEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    // A drag under way keeps its recognizer even if the bar turns disabled
+    // (it always ends with a seek and [VideoScrubLine.onScrubEnd]).
+    final enabled = widget.enabled || dragging;
+    return ExcludeSemantics(
+      child: IgnorePointer(
+        ignoring: !enabled,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth;
+            final trackW = w - widget.left - widget.right;
+            double at(Offset p) => fractionAt(p.dx, widget.left, trackW);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onHorizontalDragStart: enabled ? (d) => dragTo(at(d.localPosition)) : null,
+              onHorizontalDragUpdate: enabled ? (d) => dragTo(at(d.localPosition)) : null,
+              onHorizontalDragEnd: enabled ? (_) => unawaited(commit()) : null,
+              onHorizontalDragCancel: enabled ? () => unawaited(commit()) : null,
+              onTapUp: enabled ? (d) => tapTo(at(d.localPosition)) : null,
+              child: _ScrubTrack(
+                progress: widget.progress,
+                dragging: dragging,
+                loading: widget.loading,
+                height: videoScrubStripHeight,
+                idleThickness: 2,
+                idleThumb: 0,
+                line: true,
+                left: widget.left,
+                right: widget.right,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Paused seek bar: a 4 dp bar with a 12 dp handle, current time at the
+/// left end, total at the right (12 sp, tabular). Its tap area is 48 dp
+/// tall. Drags and taps work like [VideoScrubLine] (14 dp thumb, the time
+/// bubble, haptics, [onPreview]). Screen readers get a slider ("1:02 of
+/// 1:34") that moves 5 s per step.
 class VideoSeekBar extends StatefulWidget {
   const VideoSeekBar({
     super.key,
     required this.progress,
     required this.onSeek,
+    this.onPreview,
     this.enabled = true,
     this.loading = false,
     this.onScrubStart,
@@ -1043,6 +1487,7 @@ class VideoSeekBar extends StatefulWidget {
 
   final VideoProgressTracker progress;
   final Future<void> Function(double fraction) onSeek;
+  final Future<void> Function(double fraction)? onPreview;
   final bool enabled;
   final bool loading;
   final VoidCallback? onScrubStart;
@@ -1055,32 +1500,19 @@ class VideoSeekBar extends StatefulWidget {
   State<VideoSeekBar> createState() => _VideoSeekBarState();
 }
 
-class _VideoSeekBarState extends State<VideoSeekBar> {
-  bool _dragging = false;
-
+class _VideoSeekBarState extends State<VideoSeekBar> with _Scrubbing<VideoSeekBar> {
   VideoProgressTracker get _p => widget.progress;
 
-  double _fractionAt(double dx, double width) => width <= 0 ? 0 : (dx / width).clamp(0.0, 1.0);
-
-  void _drag(double f) {
-    if (!_dragging) {
-      KHaptics.light();
-      widget.onScrubStart?.call();
-      setState(() => _dragging = true);
-    }
-    _p.hold(f);
-  }
-
-  Future<void> _commit() async {
-    if (!_dragging) return;
-    final f = _p.fraction.value;
-    KHaptics.light();
-    await widget.onSeek(f);
-    if (!mounted) return;
-    _p.release(at: f);
-    setState(() => _dragging = false);
-    widget.onScrubEnd?.call();
-  }
+  @override
+  VideoProgressTracker get scrubProgress => widget.progress;
+  @override
+  Future<void> Function(double) get scrubSeek => widget.onSeek;
+  @override
+  Future<void> Function(double)? get scrubPreview => widget.onPreview;
+  @override
+  VoidCallback? get scrubStarted => widget.onScrubStart;
+  @override
+  VoidCallback? get scrubEnded => widget.onScrubEnd;
 
   Future<void> _stepBy(Duration by) async {
     final d = _p.duration;
@@ -1096,88 +1528,27 @@ class _VideoSeekBarState extends State<VideoSeekBar> {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final enabled = widget.enabled;
-    final timeStyle = KText.caption.copyWith(
-      fontSize: 12,
-      height: 16 / 12,
-      color: Colors.white,
-      fontWeight: FontWeight.w600,
-      fontFeatures: const [FontFeature.tabularFigures()],
-      shadows: videoIconShadows,
-    );
+    // A drag under way keeps its recognizer even if the bar turns disabled.
+    final live = enabled || dragging;
+    final timeStyle = _scrubTimeStyle();
     final bar = LayoutBuilder(
       builder: (context, box) {
         final w = box.maxWidth;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           excludeFromSemantics: true,
-          onHorizontalDragStart: enabled ? (d) => _drag(_fractionAt(d.localPosition.dx, w)) : null,
-          onHorizontalDragUpdate: enabled ? (d) => _drag(_fractionAt(d.localPosition.dx, w)) : null,
-          onHorizontalDragEnd: enabled ? (_) => _commit() : null,
-          onHorizontalDragCancel: enabled ? _commit : null,
-          onTapUp: enabled
-              ? (d) {
-                  _drag(_fractionAt(d.localPosition.dx, w));
-                  unawaited(_commit());
-                }
-              : null,
-          child: SizedBox(
+          onHorizontalDragStart: live ? (d) => dragTo(fractionAt(d.localPosition.dx, 0, w)) : null,
+          onHorizontalDragUpdate: live ? (d) => dragTo(fractionAt(d.localPosition.dx, 0, w)) : null,
+          onHorizontalDragEnd: live ? (_) => unawaited(commit()) : null,
+          onHorizontalDragCancel: live ? () => unawaited(commit()) : null,
+          onTapUp: live ? (d) => tapTo(fractionAt(d.localPosition.dx, 0, w)) : null,
+          child: _ScrubTrack(
+            progress: _p,
+            dragging: dragging,
+            loading: widget.loading,
             height: KSize.tapTarget,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Positioned.fill(
-                  child: Center(
-                    child: EmberProgress(
-                      listenable: _p.fraction,
-                      height: 4,
-                      radius: 2,
-                      head: false,
-                      onVideo: true,
-                      buffering: widget.loading,
-                    ),
-                  ),
-                ),
-                ValueListenableBuilder<double>(
-                  valueListenable: _p.fraction,
-                  builder: (context, f, _) {
-                    final r = _dragging ? 8.0 : 6.0;
-                    return Positioned(
-                      left: w * f - r,
-                      top: KSize.tapTarget / 2 - r,
-                      child: AnimatedContainer(
-                        duration: context.reduceMotion ? Duration.zero : KMotion.fast,
-                        width: r * 2,
-                        height: r * 2,
-                        decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                      ),
-                    );
-                  },
-                ),
-                if (_dragging)
-                  ValueListenableBuilder<int>(
-                    valueListenable: _p.second,
-                    builder: (context, sec, _) {
-                      final x = w * _p.fraction.value;
-                      final label = s.positionOf(formatDuration(Duration(seconds: sec)), formatDuration(_p.duration));
-                      return Positioned(
-                        left: (x - 60).clamp(0.0, math.max(0.0, w - 120)),
-                        width: 120,
-                        bottom: KSize.tapTarget - 4,
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xE6171513),
-                              borderRadius: BorderRadius.circular(KRadius.full),
-                            ),
-                            child: Text(label, maxLines: 1, style: timeStyle.copyWith(shadows: const [])),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-              ],
-            ),
+            idleThickness: 4,
+            idleThumb: 12,
           ),
         );
       },

@@ -1,5 +1,5 @@
 // The Stories tab, "immersive by default": playing = only the video, the
-// 3 dp progress line and the slim story bar (series name + "Continue ·
+// 2 dp progress line (drag or tap to scrub) and the slim story bar (series name + "Continue ·
 // Part 2 ▶", in with the first frame); a tap pauses at once and shows the
 // compact actions, title / caption and a seek bar above the story bar;
 // play clears after 1 s; screen readers keep the controls; reduce motion
@@ -8,6 +8,7 @@
 import 'dart:async';
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kahani/app/shell.dart';
 import 'package:kahani/design/widgets/widgets.dart';
@@ -15,11 +16,13 @@ import 'package:kahani/l10n/strings.dart';
 import 'package:kahani/main.dart';
 import 'package:kahani/screens/player/video_chrome.dart';
 import 'package:kahani/screens/shorts/shorts_screen.dart';
+import 'package:kahani/services/playback_diagnostics.dart';
 import 'package:kahani/state/catalog.dart';
 import 'package:kahani/state/user_prefs.dart';
 import 'package:material_ui/material_ui.dart' hide Thumb;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart' show VideoPlayer;
 // ignore: depend_on_referenced_packages
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -41,8 +44,31 @@ class _FakeVideo extends VideoPlayerPlatform {
   int get created => _next;
 
   /// Slow network: players stay loading until [holdInit] is cleared (held
-  /// ones never initialise).
+  /// ones initialise only when the test calls [ready]).
   bool holdInit = false;
+
+  /// The size the players report when ready (9:16 by default).
+  Size videoSize = const Size(1080, 1920);
+
+  /// The next [failNext] players fail before they are ready, with
+  /// [failMessage] (ExoPlayer's text, as the Android plugin sends it).
+  int failNext = 0;
+  String failMessage =
+      'Video player had error androidx.media3.exoplayer.ExoPlaybackException: Source error '
+      '(ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)';
+
+  /// A held player gets ready now.
+  void ready(int id) => streams[id]!.add(
+    VideoEvent(eventType: VideoEventType.initialized, duration: const Duration(seconds: 90), size: videoSize),
+  );
+
+  /// A player error (before or after it was ready).
+  void fail(int id, String message) => streams[id]!.addError(PlatformException(code: 'VideoError', message: message));
+
+  /// The platform stopped / started playing on its own (audio focus,
+  /// buffering): Android's isPlaying update.
+  void platformPlaying(int id, bool on) =>
+      streams[id]!.add(VideoEvent(eventType: VideoEventType.isPlayingStateUpdate, isPlaying: on));
 
   @override
   Future<void> init() async {}
@@ -55,15 +81,17 @@ class _FakeVideo extends VideoPlayerPlatform {
     final id = _next++;
     late final StreamController<VideoEvent> c;
     final hold = holdInit;
+    final failing = failNext > 0;
+    if (failing) failNext--;
     c = StreamController<VideoEvent>(
       onListen: () {
+        if (failing) {
+          c.addError(PlatformException(code: 'VideoError', message: failMessage));
+          return;
+        }
         if (hold) return;
         c.add(
-          VideoEvent(
-            eventType: VideoEventType.initialized,
-            duration: const Duration(seconds: 90),
-            size: const Size(1080, 1920),
-          ),
+          VideoEvent(eventType: VideoEventType.initialized, duration: const Duration(seconds: 90), size: videoSize),
         );
       },
     );
@@ -134,9 +162,8 @@ Finder get _pill => find.byKey(const ValueKey('story-bar-continue'));
 Finder _action(String label) =>
     find.byWidgetPredicate((w) => w is VideoActionButton && w.semanticLabel == label).hitTestable();
 
-/// The 3 dp ember line flush with the tab bar (the seek bar has its own).
-Finder get _line =>
-    find.descendant(of: _page, matching: find.byWidgetPredicate((w) => w is EmberProgress && w.height == 3));
+/// The playing scrub line of the first reel (the seek bar has its own).
+Finder get _line => find.descendant(of: find.byKey(const ValueKey('clip-0')), matching: find.byType(VideoScrubLine));
 
 /// [e]'s rect on screen, clipped to the paused block's scroll box (a block
 /// taller than its room scrolls; what is scrolled out of it is not drawn).
@@ -217,9 +244,17 @@ void main() {
     expect(page.right - pill.right, 16);
     expect(page.bottom - bar.bottom, 8);
     expect(pill.top, bar.top);
-    // The 3 dp progress line stays on the tab bar's top edge.
+    // The 2 dp progress line: its 32 dp scrub strip sits right on the story
+    // bar (never next to the tab bar), the line 16 dp from the sides.
     expect(_line, findsOneWidget);
-    expect(tester.getRect(_line).bottom, page.bottom);
+    final strip = tester.getRect(_line);
+    expect(strip.height, videoScrubStripHeight);
+    expect(strip.bottom, bar.top);
+    final hair = tester.getRect(find.descendant(of: _line, matching: find.byType(VideoHairline)));
+    expect(hair.height, 2);
+    expect(hair.left - page.left, 16);
+    expect(page.right - hair.right, 16);
+    expect(hair.center.dy, closeTo(strip.center.dy, 0.5));
     expect(PlayerSystemUi.isImmersive, isFalse, reason: 'the tab bar stays: no immersive mode on Stories');
 
     semantics.dispose();
@@ -628,5 +663,331 @@ void main() {
     expect(find.text(s.videoErrorTapRetry), findsNothing);
     expect(find.descendant(of: _page, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
     await shutDown(tester);
+  });
+
+  // ---------------------------------------------------------------- poster = video rect
+
+  group('poster and video: one rect', () {
+    Finder clip() => find.byKey(const ValueKey('clip-0'));
+    Rect posterRect(WidgetTester tester) =>
+        tester.getRect(find.descendant(of: clip(), matching: find.byKey(const ValueKey('poster'))));
+    Finder video() => find.descendant(of: clip(), matching: find.byType(VideoPlayer));
+
+    /// Where the 9:16 frame must be on screen for the clip page.
+    Rect expected(WidgetTester tester) {
+      final page = tester.getRect(clip());
+      return videoFrameRect(page.size).shift(page.topLeft);
+    }
+
+    void expectRect(Rect actual, Rect want, String reason) {
+      for (final (a, b, side) in [
+        (actual.left, want.left, 'left'),
+        (actual.top, want.top, 'top'),
+        (actual.right, want.right, 'right'),
+        (actual.bottom, want.bottom, 'bottom'),
+      ]) {
+        expect(a, closeTo(b, 0.01), reason: '$reason ($side)');
+      }
+    }
+
+    for (final (label, screen, pad) in [
+      ('390x844', const Size(390, 844), const EdgeInsets.only(top: 47, bottom: 34)),
+      // Pixel 1080x2400 px at 2.625 = 411.4x914.3 dp, gesture navigation.
+      ('1080x2400 px', const Size(1080 / 2.625, 2400 / 2.625), const EdgeInsets.only(top: 24, bottom: 16)),
+    ]) {
+      for (final (kind, size) in [
+        ('9:16', const Size(1080, 1920)),
+        // A first, lower quality (854 is not exactly 16/9 of 480).
+        ('480x854', const Size(480, 854)),
+        // Size not known yet: still the frame, never a zoom.
+        ('unknown size', Size.zero),
+      ]) {
+        testWidgets('$label, $kind: the first frame lands exactly on the poster', (tester) async {
+          fake.holdInit = true;
+          fake.videoSize = size;
+          await _open(tester, screen: screen, padding: pad);
+          final want = expected(tester);
+          expect(showWholeVideo(tester.getRect(clip()).size), isTrue, reason: 'tall phones show the whole frame');
+          expectRect(posterRect(tester), want, 'poster before the first frame');
+          expect(video(), findsNothing);
+
+          fake.ready(fake.created - 1);
+          fake.positions[fake.created - 1] = const Duration(milliseconds: 300);
+          await advance(tester, const Duration(seconds: 1));
+          expect(video(), findsOneWidget);
+          expectRect(tester.getRect(video()), want, 'video after the first frame');
+          expectRect(posterRect(tester), want, 'poster unchanged');
+          await shutDown(tester);
+        });
+      }
+    }
+
+    testWidgets('a wide video shows whole inside the frame, never zoomed', (tester) async {
+      fake.videoSize = const Size(1920, 1080);
+      await _open(tester);
+      final frame = expected(tester);
+      final r = tester.getRect(video());
+      expect(r.width, closeTo(frame.width, 0.01));
+      expect(r.height, closeTo(frame.width * 9 / 16, 0.01));
+      expect(frame.contains(r.topLeft) && frame.contains(r.bottomRight - const Offset(0.01, 0.01)), isTrue);
+      await shutDown(tester);
+    });
+  });
+
+  // ---------------------------------------------------------------- playback failures
+
+  group('playback failures', () {
+    Finder errorCode(String code) => find.descendant(of: _page, matching: find.text(code));
+    setUp(PlaybackDiagnostics.reported.clear);
+
+    testWidgets('a player ready late gets its own 12 s (no retry right after it starts)', (tester) async {
+      // Slow phone network: the player is ready 23 s after the reel came on
+      // screen and plays its first frame 1.5 s later. The watch used to
+      // count from the reel's start and threw it away at 24 s.
+      fake.holdInit = true;
+      await _open(tester);
+      final id = fake.created - 1;
+      await advance(tester, const Duration(seconds: 21));
+      expect(fake.created, id + 1, reason: 'still loading: left alone');
+      fake.ready(id);
+      await advance(tester, const Duration(milliseconds: 1500));
+      fake.positions[id] = const Duration(milliseconds: 300);
+      await advance(tester, const Duration(seconds: 1));
+      expect(fake.created, id + 1, reason: 'no new player');
+      await advance(tester, const Duration(seconds: 15));
+      expect(fake.created, id + 1);
+      expect(fake.playing, {id});
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+      await shutDown(tester);
+    });
+
+    testWidgets('a load error retries on its own after 1 s and 3 s, then shows the error with its code', (
+      tester,
+    ) async {
+      // Mobile data dropping while the reel loads (the player cannot
+      // connect): the reel used to show "Couldn't play" at once.
+      fake.failNext = 3;
+      await _open(tester);
+      // _open waited 2 s: the first try failed at once, the retry at 1 s too.
+      expect(fake.created, 2);
+      expect(find.text(s.videoErrorTapRetry), findsNothing, reason: 'still retrying');
+      await advance(tester, const Duration(seconds: 1));
+      expect(fake.created, 2, reason: 'the second retry waits 3 s');
+      await advance(tester, const Duration(milliseconds: 1500));
+      expect(fake.created, 3, reason: 'the second retry after 3 s');
+      expect(find.text(s.videoErrorTapRetry), findsOneWidget);
+      expect(errorCode('E-PLAYER: IO_NETWORK_CONNECTION_FAILED'), findsOneWidget);
+      expect(PlaybackDiagnostics.reported, ['E-PLAYER: IO_NETWORK_CONNECTION_FAILED']);
+      await advance(tester, const Duration(seconds: 10));
+      expect(fake.created, 3, reason: 'no endless retries');
+
+      // The network is back: a tap retries and plays.
+      await tester.tapAt(_middle(tester) + const Offset(0, 120));
+      await advance(tester, const Duration(seconds: 1));
+      expect(fake.created, 4);
+      expect(fake.playing, contains(3));
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+      expect(errorCode('E-PLAYER: IO_NETWORK_CONNECTION_FAILED'), findsNothing);
+      await shutDown(tester);
+    });
+
+    testWidgets('a player error while playing retries after 1 s (not at once), then 3 s, then shows its code', (
+      tester,
+    ) async {
+      fake.positions[0] = const Duration(milliseconds: 300);
+      await _open(tester);
+      expect(fake.playing, {0});
+      const refused =
+          'Video player had error androidx.media3.exoplayer.ExoPlaybackException: Source error '
+          '(ERROR_CODE_IO_BAD_HTTP_STATUS, Response code: 403)';
+      fake.fail(0, refused);
+      fake.failMessage = refused;
+      fake.failNext = 2;
+      await advance(tester, const Duration(milliseconds: 500));
+      final after = fake.created;
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+      await advance(tester, const Duration(milliseconds: 700));
+      expect(fake.created, after + 1, reason: 'retried after 1 s');
+      await advance(tester, const Duration(seconds: 3));
+      expect(fake.created, after + 2, reason: 'then after 3 s');
+      await advance(tester, const Duration(milliseconds: 500));
+      expect(find.text(s.videoErrorTapRetry), findsOneWidget);
+      expect(errorCode('E-PLAYER: IO_BAD_HTTP_STATUS 403'), findsOneWidget);
+      await shutDown(tester);
+    });
+
+    testWidgets('after a recovery, a later error gets its 1 s / 3 s retries again', (tester) async {
+      fake.positions[0] = const Duration(milliseconds: 300);
+      await _open(tester);
+      expect(fake.playing, {0});
+      const drop =
+          'Video player had error androidx.media3.exoplayer.ExoPlaybackException: Source error '
+          '(ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)';
+      // First drop: one retry fails, the second plays forward.
+      fake.fail(0, drop);
+      fake.failNext = 1;
+      await advance(tester, const Duration(milliseconds: 1200));
+      expect(fake.created, 2, reason: 'retry 1 after 1 s');
+      await advance(tester, const Duration(seconds: 3));
+      expect(fake.created, 3, reason: 'retry 2 after 3 s');
+      final id = fake.created - 1;
+      expect(fake.playing, contains(id));
+      fake.positions[id] = const Duration(seconds: 2);
+      await advance(tester, const Duration(milliseconds: 500));
+      fake.positions[id] = const Duration(seconds: 3);
+      await advance(tester, const Duration(seconds: 1));
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+
+      // A second drop on the same visit: retried again, not the error at once.
+      fake.fail(id, drop);
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(find.text(s.videoErrorTapRetry), findsNothing, reason: 'its retries are back');
+      expect(PlaybackDiagnostics.reported, isEmpty);
+      await advance(tester, const Duration(seconds: 1));
+      expect(fake.created, id + 2, reason: 'retry 1 after 1 s');
+      expect(fake.playing, contains(id + 1));
+      await shutDown(tester);
+    });
+
+    testWidgets('a start-up timeout shows the error at once (the pool already waited)', (tester) async {
+      fake.holdInit = true;
+      await _open(tester);
+      final first = fake.created;
+      await advance(tester, const Duration(seconds: 46));
+      expect(find.text(s.videoErrorTapRetry), findsOneWidget);
+      expect(errorCode('E-INIT-TIMEOUT'), findsOneWidget);
+      expect(PlaybackDiagnostics.reported, ['E-INIT-TIMEOUT']);
+      await advance(tester, const Duration(seconds: 10));
+      expect(fake.created, first, reason: 'no automatic retry after a timeout');
+      await shutDown(tester);
+    });
+
+    testWidgets('a failed reel tries again when the Stories tab shows again', (tester) async {
+      fake.failNext = 3;
+      await _open(tester);
+      await advance(tester, const Duration(seconds: 3));
+      expect(find.text(s.videoErrorTapRetry), findsOneWidget);
+      final shell = tester.element(find.byType(AppShell)).read<ShellController>();
+      shell.tab = AppTab.home;
+      await advance(tester, const Duration(seconds: 1));
+      final before = fake.created;
+      shell.tab = AppTab.shorts;
+      await advance(tester, const Duration(seconds: 1));
+      expect(fake.created, before + 1, reason: 'a new player, not the old error');
+      expect(fake.playing, {before});
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+      await shutDown(tester);
+    });
+
+    testWidgets('ready but the platform does not play it (audio focus): asked once more, then shown paused', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      await _open(tester);
+      final id = fake.created - 1;
+      // Android paused it on its own (a call, another app's audio).
+      fake.platformPlaying(id, false);
+      await advance(tester, const Duration(seconds: 9));
+      expect(fake.created, id + 1);
+      fake.playing.clear();
+      await advance(tester, const Duration(milliseconds: 1500));
+      expect(fake.playing, {id}, reason: 'play asked again');
+      expect(fake.created, id + 1, reason: 'not a broken player: kept');
+      fake.platformPlaying(id, false);
+      await advance(tester, const Duration(seconds: 13));
+      expect(fake.created, id + 1);
+      expect(find.text(s.videoErrorTapRetry), findsNothing, reason: 'never an error');
+      expect(PlaybackDiagnostics.reported, isEmpty);
+      expect(find.bySemanticsLabel(RegExp(s.play, caseSensitive: false)), findsWidgets, reason: 'shown paused');
+      semantics.dispose();
+      await shutDown(tester);
+    });
+
+    testWidgets('a scrub before the first frame never counts as a stall', (tester) async {
+      await _open(tester);
+      final id = fake.created - 1;
+      final r = tester.getRect(_line);
+      final g = await tester.startGesture(Offset(r.left + 60, r.center.dy));
+      await g.moveBy(const Offset(40, 0));
+      await g.moveBy(const Offset(40, 0));
+      await advance(tester, const Duration(seconds: 13));
+      expect(fake.created, id + 1, reason: 'held on the line for 13 s: no new player');
+      await g.up();
+      fake.positions[id] = const Duration(seconds: 20);
+      await advance(tester, const Duration(milliseconds: 500));
+      fake.positions[id] = const Duration(seconds: 20, milliseconds: 300);
+      await advance(tester, const Duration(seconds: 13));
+      expect(fake.created, id + 1);
+      expect(find.text(s.videoErrorTapRetry), findsNothing);
+      await shutDown(tester);
+    });
+  });
+
+  // ---------------------------------------------------------------- scrub line
+
+  group('scrub line (playing)', () {
+    Finder thumb() => find.descendant(of: _line, matching: find.byKey(const ValueKey('scrub-thumb')));
+    double xAt(WidgetTester tester, double f) {
+      final r = tester.getRect(_line);
+      return r.left + 16 + (r.width - 32) * f;
+    }
+
+    testWidgets('a drag while playing seeks and keeps playing; the controls stay hidden', (tester) async {
+      await _open(tester);
+      final r = tester.getRect(_line);
+      final g = await tester.startGesture(Offset(xAt(tester, 0.1), r.center.dy));
+      await g.moveBy(const Offset(24, 0));
+      await tester.pump();
+      await g.moveTo(Offset(xAt(tester, 0.5), r.center.dy));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getSize(thumb()), const Size(14, 14));
+      expect(find.descendant(of: _page, matching: find.text('0:45 / 1:30')), findsOneWidget);
+      expect(_actions, findsNothing, reason: 'no controls while scrubbing');
+      expect(_seek, findsNothing);
+      expect(fake.playing, isEmpty, reason: 'paused while the finger moves');
+      expect(_bar.hitTestable(), findsOneWidget, reason: 'the story bar stays');
+      await g.up();
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0], const Duration(seconds: 45));
+      expect(fake.playing, {0});
+      expect(_actions, findsNothing);
+      await shutDown(tester);
+    });
+
+    testWidgets('a tap on the line seeks; a vertical swipe from it turns to the next reel', (tester) async {
+      await _open(tester);
+      final r = tester.getRect(_line);
+      await tester.tapAt(Offset(xAt(tester, 0.75), r.center.dy));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0], const Duration(milliseconds: 67500));
+      expect(fake.playing, {0}, reason: 'a tap on the line never pauses');
+      expect(_actions, findsNothing);
+
+      await tester.timedDragFrom(
+        Offset(xAt(tester, 0.5), r.center.dy),
+        const Offset(0, -420),
+        const Duration(milliseconds: 200),
+      );
+      var frames = 0;
+      while (_pillOn(1).evaluate().isEmpty && frames++ < 300) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(_pillOn(1), findsOneWidget, reason: 'on the next reel');
+      expect(fake.playing, isNot(contains(0)));
+      expect(fake.positions[0], const Duration(milliseconds: 67500), reason: 'no seek from a page swipe');
+      await shutDown(tester);
+    });
+
+    testWidgets('a drag on the story bar never scrubs; nothing next to the tab bar does', (tester) async {
+      await _open(tester);
+      final page = _pageRect(tester);
+      final bar = tester.getRect(_bar);
+      await tester.timedDragFrom(bar.center, const Offset(120, 0), const Duration(milliseconds: 200));
+      await tester.timedDragFrom(Offset(60, page.bottom - 3), const Offset(200, 0), const Duration(milliseconds: 200));
+      await advance(tester, const Duration(milliseconds: 300));
+      expect(fake.positions[0] ?? Duration.zero, lessThan(const Duration(seconds: 1)));
+      expect(fake.playing, {0});
+      await shutDown(tester);
+    });
   });
 }

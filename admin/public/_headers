@@ -4,6 +4,8 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   X-Robots-Tag: noindex, nofollow
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://kahani-media.tracksync.tech; media-src 'self' blob: https://kahani-media.tracksync.tech; connect-src 'self' https://tewhdppsxegceqlamoqt.supabase.co wss://tewhdppsxegceqlamoqt.supabase.co https://kahani-media.tracksync.tech https://*.r2.cloudflarestorage.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

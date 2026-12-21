@@ -15,6 +15,23 @@ class VideoReleased implements Exception {
   String toString() => 'VideoReleased';
 }
 
+/// A player that was not ready within [VideoPool.initTimeout] (×2 while
+/// its download still grew).
+class VideoInitTimeout extends TimeoutException {
+  VideoInitTimeout(Duration duration) : super('video not ready', duration);
+}
+
+/// The playback token could not be fetched (no answer, a network error, a
+/// server error). [cause] is the original error; a refusal stays a
+/// [VideoAccessDenied] and a rate limit a [VideoServiceBusy].
+class VideoTokenError implements Exception {
+  const VideoTokenError(this.cause);
+  final Object cause;
+
+  @override
+  String toString() => 'VideoTokenError(${cause.runtimeType})';
+}
+
 /// Owns every [VideoPlayerController] in the app so at most [maxAlive]
 /// (3: previous / current / next; 2 on low-RAM phones) exist at once.
 ///
@@ -139,7 +156,7 @@ class VideoPool {
     if (local != null) {
       return _get(key, () => (_createLocal(local), local.watermark), startAt: startAt);
     }
-    final src = await _source(MediaKind.episode, e.id, e.videoUrl);
+    final src = await _tokenStep(_source(MediaKind.episode, e.id, e.videoUrl));
     _checkGen(key, gen);
     final uri = src.direct ? src.uri : withStartOffset(src.uri, startAt, length: e.duration);
     return _get(
@@ -193,6 +210,14 @@ class VideoPool {
     _plainKey.add(key);
     if (stalled && _stalled.add(key) && _stalled.length >= 2) _inlineKeyOff = true;
   }
+
+  /// Token failures other than a refusal, a rate limit or a release come
+  /// out as [VideoTokenError], so the screen can tell them from player
+  /// errors (see `playbackErrorCode`).
+  static Future<PlaybackSource> _tokenStep(Future<PlaybackSource> f) => f.catchError(
+    (Object e) => throw VideoTokenError(e),
+    test: (e) => e is! VideoAccessDenied && e is! VideoServiceBusy && e is! VideoReleased,
+  );
 
   Future<PlaybackSource> _source(MediaKind kind, String id, String url) {
     final t = tokens;
@@ -561,7 +586,7 @@ class _Slot {
       if (_ready.isCompleted) return;
       final b = bufferedEnd(controller.value);
       if (round < 2 && b > lastBuffered) return _watch(timeout, round + 1, b);
-      final e = TimeoutException('video not ready', timeout * round);
+      final e = VideoInitTimeout(timeout * round);
       error ??= e;
       _ready.completeError(e);
     });

@@ -325,14 +325,20 @@ with `Authorization: Bearer <user access token>` (anonymous sessions are fine).
   exclusive and Premium-only parts never open this way. **The app does not send `no_fill` yet**
   (audit finding #60, deferred to the next app update: the unlock sheet should offer it when AdMob
   reports no fill for the rewarded ad). Keep `NOFILL_PASS_ENABLED` off until that app ships.
-- Offline: `"offline": true` returns a 7-day token (`"o": 1`) for anything the
+- Offline: `"offline": true` returns a 24-hour token (`"o": 1`) for anything the
   viewer may watch (`OFFLINE_REQUIRES_PREMIUM=true` makes it Premium-only; the
   app then shows "unlock this episode first" instead of "download failed").
+  The app downloads at once and seals the AES key on the phone, so the token is
+  only needed during the download. At most `OFFLINE_PER_DAY` (default 20) offline
+  tokens per user per day (admins exempt): 429 `{"error":"rate_limited","reason":"offline_per_day"}`.
+- Episode batches also count each id against `EPISODE_PREFETCH_IDS_PER_HOUR`
+  (default 1200, its own bucket); over it the batch gets 429 and the app asks one
+  by one on tap.
 
 Token format (shared with the Cloudflare Worker, secret `MEDIA_TOKEN_SECRET`):
 `t = base64url(JSON) + "." + base64url(HMAC_SHA256(secret, base64url(JSON)))`,
 JSON `{"s": "v/<id>/<ver>/", "k": "k/<id>/<ver>/", "u": "<user id>", "exp": <unix s>, "w": 0|1, "o"?: 1}`.
-Playback tokens last 4 h, offline tokens 7 days. `<id>` is `[A-Za-z0-9_-]{1,100}` and
+Playback tokens last 4 h, offline tokens 24 h. `<id>` is `[A-Za-z0-9_-]{1,100}` and
 `<ver>` `[A-Za-z0-9._-]{1,40}` (the Worker rejects anything wider as `bad_scope`).
 Shared test vector (checked by both the Deno and the Worker test suites, see
 `backend/supabase/functions/tests/cross_component_test.ts`): secret `kahani-test-secret`,

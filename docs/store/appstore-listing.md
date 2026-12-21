@@ -14,13 +14,13 @@ Kahani – Short Video Stories
 Hindi stories in short parts
 ```
 
-### Promotional text (85/170)
+### Promotional text (92/170)
 
 ```text
-Pick up a story from a reel, explore Shorts or revisit a favourite episode on the go.
+Pick up a story from a reel, swipe through Stories or revisit a favourite episode on the go.
 ```
 
-### Description (1243/4000)
+### Description (1252/4000)
 
 ```text
 Saw a story in an Instagram reel and want to know what happens next? Enter the code from the reel in Kahani to find that part. You can also start on Home and pick a story that catches your eye.
@@ -33,7 +33,7 @@ Watch at your own pace
 • Pick up where you stopped with Continue watching.
 
 Discover a story
-• Watch a clip in Shorts and open the full series.
+• Swipe through Stories and continue any story from part 2.
 • Search by story name or reel code.
 • Try Surprise me when you want a new pick.
 
@@ -68,7 +68,7 @@ Confirm the actual rights holder with Manan and the publisher before filling in 
 
 ## Before using this draft
 
-Confirm the spoken language, reel codes, share links, downloads and Shorts against the actual launch library. Keep only claims that work on the signed build. Use genuine phone screenshots with cleared artwork and finished videos. The development gallery and sample reel codes are for testing only.
+Confirm the spoken language, reel codes, share links, downloads and Stories against the actual launch library. Keep only claims that work on the signed build. Use genuine phone screenshots with cleared artwork and finished videos. The development gallery and sample reel codes are for testing only.
 
 Use [the free release forms](forms.md) for the audience, rating, reviewer access, privacy and country settings. See the [release checklist](independent-audit/owner-checklist.md) before submission.
 

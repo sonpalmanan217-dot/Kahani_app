@@ -13,8 +13,13 @@ const _storyBarMaxWidth = 520.0;
 /// longer Continue label falls back to "Continue ▶".
 const _storyBarMinName = 96.0;
 
-/// The bottom band above the story bar (first-time hint, 2× pill).
-const _storyBandInset = _storyBarInset + _storyBarHeight + 12;
+/// The playing scrub strip ([VideoScrubLine], 32 dp) sits right on top of
+/// the story bar (no story bar: 8 dp above the tab bar, where the bar would
+/// start), never touching the tab bar, so a scrub never lands on a tab.
+const _storyScrubBottom = _storyBarInset + _storyBarHeight;
+
+/// The bottom band above the scrub line (first-time hint, 2× pill).
+const _storyBandInset = _storyScrubBottom + videoBandInset;
 
 /// Clean view: from this share of the reel the Continue pill comes back on
 /// its own (it is the whole point of the tab).
@@ -25,8 +30,9 @@ const _continueReturnsAt = 0.85;
 /// One Stories reel = a story's Part 1, "immersive by default" like the
 /// episode player (`player_chrome.dart`).
 ///
-/// Playing: only the video, the 3 dp progress line on the tab bar's edge
-/// and the slim story bar (series name + "Continue · Part 2 ▶"), which
+/// Playing: only the video, the 2 dp progress line just above the story
+/// bar (drag or tap it to scrub, like Reels; the controls stay hidden) and
+/// the slim story bar (series name + "Continue · Part 2 ▶"), which
 /// appears with the first frame (a 200 ms fade, a cut with reduce motion).
 /// A tap pauses at once and shows everything: 20 % dim, 64 dp play glyph,
 /// the compact Like / Save / Share / "⋯" column, title and caption (one
@@ -87,8 +93,23 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// The [_token] of the load on its way, if any.
   int? _loadingToken;
   bool get _loading => _loadingToken != null && _loadingToken == _token;
-  int _autoRetries = 0;
   bool _healthy = false;
+
+  /// Automatic retries after a load or player error since the reel last
+  /// played well: 1 s, then 3 s (as in the episode player); then the error.
+  int _retries = 0;
+  Timer? _retryTimer;
+
+  /// Loads in a row that ended with the slot released ([VideoReleased]).
+  int _releasedRetries = 0;
+
+  /// Why the reel could not play (`playbackErrorCode`), shown small under
+  /// "Couldn't play. Tap to retry." and logged.
+  String? _errorCode;
+
+  /// The frame watch found the player ready but not playing (play never
+  /// reached it, or the system paused it: audio focus) and asked again.
+  bool _nudged = false;
 
   /// [_ClipPage.onFirstFrame] was called during this visit.
   bool _firstFrameSent = false;
@@ -117,8 +138,8 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// Playing = clean screen; a tap pauses and shows everything.
   late final ChromeController _chrome = ChromeController()..addListener(_onChrome);
 
-  /// Position for the paused seek bar. Follows the video only while the
-  /// controls show, so a reel playing clean costs no extra frame work.
+  /// Position for the scrub line and the paused seek bar. Follows the video
+  /// while either shows (not in Clean view while playing, not while hidden).
   late final VideoProgressTracker _progress = VideoProgressTracker(
     vsync: this,
     fallbackDuration: widget.episode.duration,
@@ -165,6 +186,17 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// Marked completed during this page's life (the loop that follows does
   /// not save progress again).
   bool _completed = false;
+
+  /// A scrub is under way (the line or the paused seek bar): the loop, the
+  /// end and saving wait for it.
+  bool _scrubbing = false;
+
+  /// The reel was playing when the scrub started: it plays again after.
+  bool _resumeAfterScrub = false;
+
+  /// Playback actually watched since the reel started on this page (a scrub
+  /// never counts as watching).
+  final _watch = VideoWatchClock();
 
   /// ≥5 s watched: counted as a view (Analytics + bump_view) and from then
   /// on the position is saved, so a reel only swiped past never lands in
@@ -214,9 +246,15 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
         unawaited(c.pause());
       }
       if (old.active) _saveOnLeave(old.episode.id);
+      _token++; // a load for the old reel is ignored
       _detach();
       _resetWatch();
       _failed = false;
+      _errorCode = null;
+      _retries = 0;
+      _releasedRetries = 0;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       _stallRetried = false;
       _userPaused = false;
       _instant = false;
@@ -227,6 +265,8 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       _shown = false;
       _pastContinue = false;
       _cleanReel = false;
+      _scrubbing = false;
+      _resumeAfterScrub = false;
       _progress.fallbackDuration = widget.episode.duration;
       _chrome.hide();
       if (widget.active) unawaited(_load());
@@ -242,12 +282,28 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
           _chrome.hide();
         }
         _saveOnLeave(ep.id);
+        // A retry waiting to run belongs to the visit that just ended.
+        _retryTimer?.cancel();
+        _retryTimer = null;
       }
       if (widget.active) {
         _healthy = false;
         _firstFrameSent = false;
         _armed = false;
         _stallRetried = false;
+        _releasedRetries = 0;
+        if (_failed) {
+          // Back on a reel that failed (the network may be back): a new
+          // attempt with a fresh player, not the old error.
+          _failed = false;
+          _errorCode = null;
+          _retries = 0;
+          final c = _controller;
+          _detach();
+          if (c != null && identical(_pool.peek(_key), c)) _pool.release(_key);
+          unawaited(_load(fresh: true));
+          return;
+        }
       }
       _apply();
     }
@@ -258,6 +314,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     if (widget.active) _saveOnLeave(ep.id);
     _guard?.cancel();
     _frameWatch?.cancel();
+    _retryTimer?.cancel();
     _hintTimer?.cancel();
     _controller?.removeListener(_onValue);
     _controller = null;
@@ -273,10 +330,12 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     setState(() {});
   }
 
-  /// The seek bar follows the video only while the controls show.
+  /// The progress follows the video while the controls show, and while the
+  /// reel plays on screen with its scrub line (not in Clean view).
   void _syncProgress() {
     final c = _valid ? _controller : null;
-    _progress.bind(_pinned || _chrome.showsControls ? c : null);
+    final follow = _pinned || _chrome.showsControls || (widget.active && !_cleanReel);
+    _progress.bind(follow ? c : null);
   }
 
   void _attach(VideoPlayerController c) {
@@ -287,6 +346,11 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     _framed = v.isInitialized && v.position > Duration.zero;
     _buffering = v.isBuffering;
     _played.reset();
+    // A new player gets its own [videoFirstFrameTimeout] from now (the
+    // next build arms it), not what is left of the time its loading took.
+    _frameWatch?.cancel();
+    _frameWatch = null;
+    _nudged = false;
     _syncProgress();
   }
 
@@ -300,7 +364,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
 
   /// Watches for the first frame while the reel should be playing.
   void _syncFrameWatch() {
-    final want = !QaScreens.posterOnly && widget.active && !_failed && !_userPaused && !_played.moved;
+    final want = !QaScreens.posterOnly && widget.active && !_failed && !_userPaused && !_scrubbing && !_played.moved;
     if (!want) {
       _frameWatch?.cancel();
       _frameWatch = null;
@@ -309,17 +373,34 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     }
   }
 
-  /// Still no picture after [videoFirstFrameTimeout]: drop the player and
-  /// try once more with a fresh token and the key file; then the error.
-  /// A load still on its way (no player yet; the pool's load timeout ends
-  /// one that never gets ready) or a download still growing gets another
-  /// period instead.
+  /// Not playing forward [videoFirstFrameTimeout] after the player was
+  /// ready (or the reel became active): a load still on its way, a retry
+  /// waiting to run or a download still growing gets another period. A
+  /// ready player the platform is not playing (play never reached it, or
+  /// the system paused it for a call or another app's audio) is asked to
+  /// play once more, then shown paused: it is not broken. Only a player
+  /// that "plays" but neither moves nor downloads is dropped and tried once
+  /// more with a fresh token and the key file; then the error (`E-STALL`).
   void _onNoFirstFrame() {
     _frameWatch = null;
-    if (!mounted || _played.moved || !widget.active || _failed || _userPaused) return;
+    if (!mounted || _played.moved || !widget.active || _failed || _userPaused || _scrubbing) return;
     final c = _controller;
-    if ((c == null && _loading) || (c != null && _played.keepWaiting(c.value))) {
+    if (_retryTimer != null || (c == null && _loading) || (c != null && _played.keepWaiting(c.value))) {
       _frameWatch = Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+      return;
+    }
+    if (c != null && _valid && !c.value.isPlaying && !c.value.isBuffering) {
+      if (!_nudged) {
+        _nudged = true;
+        debugPrint('Kahani: Stories ${ep.id}: ready but not playing, play again');
+        unawaited(c.play());
+        _frameWatch = Timer(videoFirstFrameTimeout, _onNoFirstFrame);
+        return;
+      }
+      debugPrint('Kahani: Stories ${ep.id}: still not playing, shown paused');
+      setState(() => _userPaused = true);
+      _chrome.pause();
+      _apply();
       return;
     }
     if (c != null && c.value.isPlaying) unawaited(c.pause());
@@ -329,9 +410,43 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       unawaited(_load(fresh: true, stalled: true));
       return;
     }
-    _token++; // a load still on its way is ignored
+    _fail('E-STALL', retry: false);
+  }
+
+  /// The network was slow or gone ([code]): the retry keeps the token and
+  /// the inline key (a new token costs another round trip on that same
+  /// network; nothing was wrong with either).
+  static bool _networkOnly(String code) =>
+      code.contains('IO_NETWORK') || code == 'E-INIT-TIMEOUT' || code == 'E-TOKEN: net' || code == 'E-TOKEN: timeout';
+
+  /// A load or playback failure ([code], see `playbackErrorCode`): retries
+  /// on its own after 1 s, then 3 s (where the viewer was; [fresh]: with a
+  /// new token and the key file, see [VideoPool.episode]), unless [retry] is
+  /// false (refused by the server, a start-up timeout, stalled twice); then "Couldn't play. Tap
+  /// to retry." with [code] under it, logged.
+  void _fail(String code, {bool retry = true, bool fresh = true}) {
+    if (!mounted) return;
     PlaybackWakelock.set(this, false);
-    setState(() => _failed = true);
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    if (retry && widget.active && _retries < 2) {
+      final wait = Duration(seconds: _retries == 0 ? 1 : 3);
+      _retries++;
+      debugPrint('Kahani: Stories ${ep.id}: $code, retry $_retries in ${wait.inSeconds} s');
+      _retryTimer = Timer(wait, () {
+        _retryTimer = null;
+        if (mounted && widget.active && !_failed) unawaited(_load(fresh: fresh));
+      });
+      setState(() {});
+      return;
+    }
+    _token++; // a load still on its way is ignored
+    setState(() {
+      _failed = true;
+      _errorCode = code;
+    });
+    // Not on screen (left while loading): it retries when it comes back.
+    if (widget.active) PlaybackDiagnostics.report(code, screen: 'stories', id: ep.id);
   }
 
   /// While this reel plays, re-check once a second that its controller is
@@ -361,6 +476,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     _looping = false;
     _completed = false;
     _viewed = false;
+    _watch.reset();
   }
 
   /// Leaving a reel watched ≥5 s: keep where the viewer was (Continue
@@ -409,27 +525,40 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
       // kind 'episode', from the saved position.
       final c = await _pool.episode(ep, startAt: _prefs.positionOf(ep.id), fresh: fresh, stalled: stalled);
       if (!mounted || token != _token) return;
+      _releasedRetries = 0;
       setState(() {
         _attach(c);
         _failed = false;
+        _errorCode = null;
       });
       _apply();
     } on VideoReleased {
       // Released while loading (fast swipes / tab switch): ask again if
-      // this clip is still the one on screen.
+      // this clip is still the one on screen (a few times, never a loop).
       if (mounted && token == _token && widget.active) {
         _controller = null;
-        unawaited(_load());
+        if (_releasedRetries++ < 3) {
+          unawaited(_load());
+        } else {
+          _fail('E-RELEASED', retry: false);
+        }
       }
-    } catch (_) {
-      if (mounted && token == _token) setState(() => _failed = true);
+    } catch (e) {
+      // Token or a player error before it was ready: the same automatic
+      // retries as a later player error. Not a refusal, and not a start-up
+      // timeout: the pool already waited (and extended a slow but moving
+      // start); waiting that long again would hide Retry for minutes.
+      if (mounted && token == _token) {
+        final code = playbackErrorCode(e);
+        _fail(code, retry: e is! VideoAccessDenied && e is! VideoInitTimeout, fresh: !_networkOnly(code));
+      }
     } finally {
       if (_loadingToken == token) _loadingToken = null;
     }
   }
 
   /// Errors after the start (network drop, expired token, codec lost):
-  /// drop the player and retry once on its own; then show Retry.
+  /// drop the player and retry on its own (1 s, 3 s); then show Retry.
   void _onValue() {
     final c = _controller;
     if (c == null || !mounted) return;
@@ -442,19 +571,20 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     }
     if (v.hasError) {
       _detach();
-      PlaybackWakelock.set(this, false);
       if (identical(_pool.peek(_key), c)) _pool.release(_key);
-      if (widget.active && _autoRetries++ < 1) {
-        setState(() {});
-        unawaited(_load(fresh: true));
-      } else {
-        // The story bar stays (the story is still one tap away).
-        setState(() => _failed = true);
-      }
+      // Retries on its own (1 s, 3 s); then the error. The story bar stays
+      // (the story is still one tap away).
+      final code = playerErrorCode(v.errorDescription);
+      _fail(code, fresh: !_networkOnly(code));
       return;
     }
     _track(c, v);
-    if (_played.update(v)) _syncFrameWatch();
+    if (_played.update(v)) {
+      // This player plays forward ([_played] restarts with each attach): a
+      // later error gets its 1 s / 3 s retries again.
+      _retries = 0;
+      _syncFrameWatch();
+    }
     final framed = _framed || (v.isInitialized && v.position > Duration.zero);
     if (framed != _framed || v.isBuffering != _buffering) {
       setState(() {
@@ -477,7 +607,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     // one on weak 4G.
     if (!_healthy && VideoPool.readyForNext(v)) {
       _healthy = true;
-      _autoRetries = 0;
+      _retries = 0;
       widget.onHealthy?.call();
     }
   }
@@ -499,8 +629,11 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   /// reel loops (an episode player does not loop on its own).
   void _track(VideoPlayerController c, VideoPlayerValue v) {
     if (!v.isInitialized || _looping) return;
+    _watch.update(v);
+    // Preview positions while dragging: no save, no end, no loop.
+    if (_scrubbing) return;
     if (v.position > Duration.zero) _lastPos = v.position;
-    if (v.isPlaying && !_viewed && v.position >= const Duration(seconds: 5)) {
+    if (v.isPlaying && !_viewed && _watch.watched >= const Duration(seconds: 5)) {
       _viewed = true;
       Analytics.I.episodeStart(ep);
       Provider.of<UserSyncService?>(context, listen: false)?.reportView(ep.id);
@@ -540,7 +673,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     final c = _controller;
     if (!_valid || c == null) {
       PlaybackWakelock.set(this, false);
-      if (widget.active && !_failed) {
+      if (widget.active && !_failed && _retryTimer == null) {
         _detach();
         unawaited(_load());
       }
@@ -570,10 +703,16 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
   }
 
   void _retry() {
-    _autoRetries = 0;
+    _retries = 0;
+    _releasedRetries = 0;
     _stallRetried = false;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _dropPlayer();
-    setState(() => _failed = false);
+    setState(() {
+      _failed = false;
+      _errorCode = null;
+    });
     unawaited(_load(fresh: true));
   }
 
@@ -647,10 +786,54 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     setState(() => _fast = false);
   }
 
+  // ---------------------------------------------------------------- scrub
+
+  /// A scrub starts (the line or the paused seek bar): a playing reel
+  /// pauses for the drag without showing the controls, and plays again
+  /// after it ([_onScrubEnd]).
+  void _onScrubStart() {
+    final c = _valid ? _controller : null;
+    _resumeAfterScrub = c != null && c.value.isPlaying;
+    if (_resumeAfterScrub) unawaited(c!.pause());
+    setState(() {
+      _scrubbing = true;
+      _hint = false;
+    });
+  }
+
+  void _onScrubEnd() {
+    if (!mounted) return;
+    final resume = _resumeAfterScrub;
+    _resumeAfterScrub = false;
+    setState(() => _scrubbing = false);
+    if (resume) _apply();
+  }
+
+  /// The paused seek bar also keeps the chrome up while it drags.
+  void _onBarScrubStart() {
+    _chrome.scrubStart();
+    _onScrubStart();
+  }
+
+  void _onBarScrubEnd() {
+    _chrome.scrubEnd();
+    _onScrubEnd();
+  }
+
+  /// A frame while dragging, only where it is cheap ([videoCanPreview]).
+  Future<void> _preview(double fraction) async {
+    final c = _controller;
+    if (!_valid || c == null) return;
+    final target = videoScrubTarget(c.value.duration, fraction);
+    if (videoCanPreview(c.value, target)) await c.seekTo(target);
+  }
+
+  /// The precise seek on release (never the last 0.5 s, so the reel loops
+  /// only by playing into its end).
   Future<void> _seek(double fraction) async {
     final c = _controller;
     if (!_valid || c == null) return;
-    final target = c.value.duration * fraction.clamp(0.0, 1.0);
+    final target = videoScrubTarget(c.value.duration, fraction);
     await c.seekTo(target);
     if (target > Duration.zero) _lastPos = target;
   }
@@ -699,6 +882,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
         cleanView: wasClean,
         onCleanView: (on) {
           if (mounted) setState(() => _cleanReel = on);
+          if (mounted) _syncProgress();
           if (on) unawaited(Navigator.of(context, rootNavigator: true).maybePop());
         },
         onReport: canReport ? _report : null,
@@ -754,7 +938,7 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
     final pictured = _instant || _framed;
     final buffering = c != null && c.value.isBuffering;
     final waiting = !QaScreens.posterOnly && widget.active && !_failed && (c == null || buffering || !pictured);
-    final ring = waiting && !_userPaused && !(controls && c != null);
+    final ring = waiting && !_userPaused && !_scrubbing && !(controls && c != null);
     // Starting: 280 ms; ready but the first frame is late: 1.2 s; a stall
     // after the picture: 400 ms. A fast start shows nothing.
     final ringDelay = c == null || (buffering && !pictured)
@@ -776,7 +960,10 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
         // over a soft poster. Poster and video share the fit, so nothing
         // moves when the first frame replaces the poster.
         final whole = showWholeVideo(size);
-        final zone = captionZone(videoFrameRect(size));
+        // The one rect poster and video both fill: the centred 9:16 frame
+        // (whole), else the page (cover).
+        final frame = videoFrameRect(size);
+        final zone = captionZone(frame);
         final aboveBar = series == null ? KSpace.s2 : _storyBarInset + _storyBarHeight + KSpace.s1;
         // Keyed layers: a layer shown conditionally (backdrop, error, glyph,
         // 2×, line) must not rebuild the ones after it (their fades and
@@ -787,13 +974,16 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
             if (whole) VideoBackdrop(key: const ValueKey('backdrop'), source: ep.poster),
             // Poster until the first frame, then the looping video (never a
             // black frame).
-            KImage(
+            Positioned.fromRect(
               key: const ValueKey('poster'),
-              ep.poster,
-              seed: ep.seriesId,
-              placeholderColor: Colors.black,
-              cacheWidth: sharp ? storyPosterCacheWidth : KImage.previewWidth,
-              fit: whole ? BoxFit.contain : BoxFit.cover,
+              rect: frame,
+              child: KImage(
+                ep.poster,
+                seed: ep.seriesId,
+                placeholderColor: Colors.black,
+                cacheWidth: sharp ? storyPosterCacheWidth : KImage.previewWidth,
+                fit: BoxFit.cover,
+              ),
             ),
             // FLAG_SECURE / capture blur / watermark while this reel is on screen.
             SecureVideoGuard(
@@ -805,12 +995,19 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                   ? const SizedBox.expand()
                   // Poster → first frame without a hard cut (instant when
                   // the clip was ready before the page appeared).
-                  : _ClipFade(
-                      key: ObjectKey(c),
-                      instant: _instant,
-                      child: RepaintBoundary(
-                        child: _VideoCover(controller: c, whole: whole),
-                      ),
+                  // Exactly the poster's rect (never the reported video
+                  // size: it can be a first, smaller quality or unknown).
+                  : Stack(
+                      children: [
+                        Positioned.fromRect(
+                          rect: frame,
+                          child: _ClipFade(
+                            key: ObjectKey(c),
+                            instant: _instant,
+                            child: RepaintBoundary(child: _FrameVideo(controller: c)),
+                          ),
+                        ),
+                      ],
                     ),
             ),
             // Paused: the frame dims a little (colour alpha, no layer).
@@ -849,6 +1046,20 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                         style: KText.forText(KText.bodyStrong.copyWith(color: Colors.white), s.videoErrorTapRetry),
                       ),
                     ),
+                    // A short code for support ("E-STALL", "E-TOKEN: 403").
+                    if (_errorCode != null) ...[
+                      const SizedBox(height: KSpace.s1),
+                      Text(
+                        _errorCode!,
+                        key: const ValueKey('error-code'),
+                        textAlign: TextAlign.center,
+                        style: KText.label.copyWith(
+                          color: const Color(0xCCFFFFFF),
+                          letterSpacing: 0,
+                          shadows: railLabelShadows,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: KSpace.s3),
                     _GlassPill(label: s.retry, onTap: _retry),
                   ],
@@ -895,13 +1106,15 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                     likePop: _likePop,
                     progress: _progress,
                     seekEnabled: c != null,
+                    loading: waiting,
                     onTitle: series == null ? null : () => unawaited(AppNav.openSeries(context, ep.seriesId)),
                     onSave: () => unawaited(_toggleSave(s)),
                     onShare: () => unawaited(_share()),
                     onMore: () => unawaited(_openOptions()),
                     onSeek: _seek,
-                    onScrubStart: _chrome.scrubStart,
-                    onScrubEnd: _chrome.scrubEnd,
+                    onPreview: _preview,
+                    onScrubStart: _onBarScrubStart,
+                    onScrubEnd: _onBarScrubEnd,
                     onTouch: _chrome.touch,
                   ),
                 ),
@@ -916,12 +1129,12 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
               right: KSpace.gutter,
               bottom: _storyBandInset,
               child: ChromeFade(
-                visible: _hint && !controls && !_fast,
+                visible: _hint && !controls && !_fast && !_scrubbing,
                 child: Center(child: VideoBandLabel(text: s.videoFirstHint, boxed: true)),
               ),
             ),
             // Hold = 2×: centred above the story bar.
-            if (_fast)
+            if (_fast && !_scrubbing)
               Positioned(
                 key: const ValueKey('fast'),
                 left: 0,
@@ -955,16 +1168,27 @@ class _ClipPageState extends State<_ClipPage> with TickerProviderStateMixin {
                 ),
               ),
 
-            // Playback progress (ember), flush with the tab bar. Clean view
-            // hides it while playing.
-            if ((c != null || waiting) && (!clean || controls))
+            // Playing progress: the 2 dp line in a 32 dp strip on top of
+            // the story bar; drag or tap it to scrub (the controls stay
+            // hidden). Clean view hides it; paused, the seek bar takes over.
+            if ((c != null || waiting) && !clean && !controls)
               Positioned(
                 key: const ValueKey('line'),
                 left: 0,
                 right: 0,
-                bottom: 0,
-                height: 3,
-                child: _ProgressLine(controller: c, loading: waiting),
+                bottom: series == null ? _storyBarInset : _storyScrubBottom,
+                height: videoScrubStripHeight,
+                child: VideoScrubLine(
+                  progress: _progress,
+                  enabled: c != null && !_fast,
+                  loading: waiting,
+                  left: KSpace.gutter,
+                  right: KSpace.gutter,
+                  onSeek: _seek,
+                  onPreview: _preview,
+                  onScrubStart: _onScrubStart,
+                  onScrubEnd: _onScrubEnd,
+                ),
               ),
           ],
         );
@@ -1015,51 +1239,25 @@ class _ClipFadeState extends State<_ClipFade> with SingleTickerProviderStateMixi
   Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
 }
 
-/// Shows the whole clip (contain) when [whole] ([showWholeVideo]);
-/// otherwise fills the page like `object-fit: cover` (16:9 phones, where
-/// that crops only a sliver).
-class _VideoCover extends StatelessWidget {
-  const _VideoCover({required this.controller, this.whole = false});
+/// The video in its frame rect ([videoFrameRect], the poster's rect too):
+/// a 9:16 story (or one whose size is not known yet) fills it exactly, so
+/// nothing moves or zooms when the first frame replaces the poster. Any
+/// other shape (a wide video) shows whole inside it on black, never cropped.
+class _FrameVideo extends StatelessWidget {
+  const _FrameVideo({required this.controller});
   final VideoPlayerController controller;
-  final bool whole;
 
   @override
   Widget build(BuildContext context) {
     final v = controller.value.size;
-    if (v.width <= 0 || v.height <= 0) return const SizedBox.expand();
-    return FittedBox(
-      fit: whole ? BoxFit.contain : BoxFit.cover,
-      clipBehavior: Clip.hardEdge,
-      child: SizedBox(width: v.width, height: v.height, child: VideoPlayer(controller)),
-    );
-  }
-}
-
-/// 3 dp ember progress; rebuilds only itself on each video tick.
-class _ProgressLine extends StatelessWidget {
-  const _ProgressLine({required this.controller, this.loading = false});
-
-  /// Null while the reel loads (the line only sweeps).
-  final VideoPlayerController? controller;
-
-  /// Loading or stalled: the ember sweep.
-  final bool loading;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = controller;
-    return IgnorePointer(
-      child: RepaintBoundary(
-        child: c == null
-            ? EmberProgress(value: 0, height: 3, radius: 0, onVideo: true, buffering: loading)
-            : ValueListenableBuilder<VideoPlayerValue>(
-                valueListenable: c,
-                builder: (context, v, _) {
-                  final total = v.duration.inMilliseconds;
-                  final f = total <= 0 ? 0.0 : (v.position.inMilliseconds / total).clamp(0.0, 1.0);
-                  return EmberProgress(value: f, height: 3, radius: 0, onVideo: true, buffering: loading);
-                },
-              ),
+    if (v.width <= 0 || v.height <= 0 || storyShaped(v)) return SizedBox.expand(child: VideoPlayer(controller));
+    return ColoredBox(
+      color: Colors.black,
+      child: SizedBox.expand(
+        child: FittedBox(
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(width: v.width, height: v.height, child: VideoPlayer(controller)),
+        ),
       ),
     );
   }
@@ -1312,11 +1510,13 @@ class _ReelControls extends StatelessWidget {
     required this.likePop,
     required this.progress,
     required this.seekEnabled,
+    required this.loading,
     required this.onTitle,
     required this.onSave,
     required this.onShare,
     required this.onMore,
     required this.onSeek,
+    required this.onPreview,
     required this.onScrubStart,
     required this.onScrubEnd,
     required this.onTouch,
@@ -1328,11 +1528,13 @@ class _ReelControls extends StatelessWidget {
   final int likePop;
   final VideoProgressTracker progress;
   final bool seekEnabled;
+  final bool loading;
   final VoidCallback? onTitle;
   final VoidCallback onSave;
   final VoidCallback onShare;
   final VoidCallback onMore;
   final Future<void> Function(double fraction) onSeek;
+  final Future<void> Function(double fraction) onPreview;
   final VoidCallback onScrubStart;
   final VoidCallback onScrubEnd;
 
@@ -1375,7 +1577,9 @@ class _ReelControls extends StatelessWidget {
             child: VideoSeekBar(
               progress: progress,
               onSeek: onSeek,
+              onPreview: onPreview,
               enabled: seekEnabled,
+              loading: loading,
               onScrubStart: onScrubStart,
               onScrubEnd: onScrubEnd,
             ),

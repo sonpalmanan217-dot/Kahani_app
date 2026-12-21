@@ -88,6 +88,18 @@ class CrashReporting {
     return _apply();
   }
 
+  /// A handled problem the viewer saw (e.g. a video that could not play),
+  /// as a non-fatal report. Only in release builds with Firebase set up and
+  /// only when the viewer allows it ([collecting]).
+  static Future<void> recordNonFatal(Object error, {String? reason}) async {
+    if (!enabled || !kReleaseMode || !_collect) return;
+    try {
+      await FirebaseCrashlytics.instance.recordError(error, null, reason: reason, fatal: false);
+    } catch (e) {
+      debugPrint('Crash report failed: ${e.runtimeType}');
+    }
+  }
+
   /// Pseudonymous Supabase user id (no name, phone or e-mail).
   static void setUser(String? userId) {
     if (!_collect || _viewer == userId) return;

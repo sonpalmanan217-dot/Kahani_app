@@ -113,6 +113,16 @@ android {
 
     buildTypes {
         release {
+            // R8: shrink, obfuscate and optimize Java/Kotlin, and drop unused
+            // resources. Flutter turns these on by default, but only unless
+            // `--no-shrink` is passed; set here so no release can ship without
+            // them. Rules: proguard-rules.pro (plus each library's own rules).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // Debug key only for -PALLOW_DEBUG_RELEASE=true test builds (the check above refuses otherwise).
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")

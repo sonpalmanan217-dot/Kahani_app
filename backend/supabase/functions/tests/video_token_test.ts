@@ -371,12 +371,12 @@ Deno.test("video-token: premium episode + watermark; offline needs premium", asy
   assertEquals(res.status, 200);
   const j = await res.json();
   assertEquals(j.watermark, true);
-  assertEquals(j.expires_in, 7 * 24 * 3600);
+  assertEquals(j.expires_in, 24 * 3600);
   const p = await verifyToken(
     SECRET,
     new URL(j.url).searchParams.get("t")!,
     "/v/prem/b2/480p/index.m3u8",
-    NOW_S + 86400,
+    NOW_S + 86400 - 60,
   );
   assertEquals(p?.o, 1);
   assertEquals(p?.w, 1);
@@ -854,6 +854,48 @@ Deno.test("video-token episode batch: one rate-limit hit per batch, shared with 
   const limited = await call(tight.db, { kind: "episode", ids: ["free"] });
   assertEquals(limited.status, 429);
   assert(Number(limited.headers.get("retry-after")) > 0);
+});
+
+Deno.test("video-token episode batch: every id counts against the prefetch limit, taps still work", async () => {
+  const f = fakeDb();
+  const thirty = Array.from({ length: 30 }, (_, i) => i === 0 ? "free" : `e${i}`);
+  assertEquals((await call(f.db, { kind: "episode", ids: thirty })).status, 200);
+  assertEquals(f.hits.video_token_prefetch, 30);
+
+  const env = envOf({ ...ENV_VARS, EPISODE_PREFETCH_IDS_PER_HOUR: "40" });
+  const g = fakeDb();
+  assertEquals((await call(g.db, { kind: "episode", ids: thirty }, "Bearer good", env)).status, 200);
+  const limited = await call(g.db, { kind: "episode", ids: thirty }, "Bearer good", env);
+  assertEquals(limited.status, 429);
+  assert(Number(limited.headers.get("retry-after")) > 0);
+  // A refused prefetch never blocks a tap (its own bucket).
+  assertEquals((await call(g.db, { kind: "episode", id: "free" }, "Bearer good", env)).status, 200);
+});
+
+Deno.test("video-token: offline tokens are capped per day on the server; admins exempt", async () => {
+  const env = envOf({ ...ENV_VARS, OFFLINE_PER_DAY: "2" });
+  const f = fakeDb();
+  for (let i = 0; i < 2; i++) {
+    assertEquals((await call(f.db, { kind: "episode", id: "free", offline: true }, "Bearer good", env)).status, 200);
+  }
+  const limited = await call(f.db, { kind: "episode", id: "free", offline: true }, "Bearer good", env);
+  assertEquals(limited.status, 429);
+  assertEquals((await limited.json()).reason, "offline_per_day");
+  assert(Number(limited.headers.get("retry-after")) > 0);
+  // Streaming is not affected by the download cap.
+  assertEquals((await call(f.db, { kind: "episode", id: "free" }, "Bearer good", env)).status, 200);
+  // Refused (locked) downloads do not use the allowance.
+  const g = fakeDb();
+  assertEquals((await call(g.db, { kind: "episode", id: "prem", offline: true }, "Bearer good", env)).status, 403);
+  assertEquals(g.hits.video_token_offline ?? 0, 0);
+  const admin = fakeDb({ admin: true });
+  for (let i = 0; i < 3; i++) {
+    assertEquals(
+      (await call(admin.db, { kind: "episode", id: "free", offline: true }, "Bearer good", env)).status,
+      200,
+    );
+  }
+  assertEquals(admin.hits.video_token_offline ?? 0, 0);
 });
 
 Deno.test("video-token episode batch: payload limits, no offline, no claims", async () => {

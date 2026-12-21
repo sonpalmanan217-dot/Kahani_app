@@ -31,7 +31,7 @@ class LocalMedia {
 
 /// Saves episodes on the phone for offline watching.
 ///
-/// * **Backend mode** (`video-token` configured): asks for a 7-day offline
+/// * **Backend mode** (`video-token` configured): asks for a (24 h) offline
 ///   token, downloads the 480p rendition of the AES-128 encrypted HLS stream
 ///   (playlist + segments stay encrypted on disk), stores the segment key
 ///   sealed by [OfflineKeyVault], and plays it back through the loopback

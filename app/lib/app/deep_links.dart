@@ -44,7 +44,7 @@ class DeepLinkController extends ChangeNotifier {
   void start() {
     final links = _appLinks;
     if (links == null || _sub != null) return;
-    _sub = links.uriLinkStream.listen(handle, onError: (Object e) => debugPrint('Deep link error: $e'));
+    _sub = links.uriLinkStream.listen(handle, onError: (Object e) => debugPrint('Deep link error: ${e.runtimeType}'));
   }
 
   /// Also usable for links from inside the app (e.g. tapped in a caption).

@@ -71,6 +71,11 @@ double coverCropFraction(Size box, {double aspectRatio = storyAspectRatio}) {
 bool showWholeVideo(Size box, {double aspectRatio = storyAspectRatio}) =>
     coverCropFraction(box, aspectRatio: aspectRatio) > wholeVideoCropTolerance;
 
+/// A video of [size] is a 9:16 story within [wholeVideoCropTolerance]
+/// (1080×1920, 480×854, ...): it can fill the story's frame rect exactly
+/// (stretched by at most that much, which nobody sees).
+bool storyShaped(Size size) => !size.isEmpty && coverCropFraction(size) <= wholeVideoCropTolerance;
+
 /// Where the whole story sits in [box] when [showWholeVideo]: centred,
 /// [BoxFit.contain].
 Rect wholeVideoRect(Size box, {double aspectRatio = storyAspectRatio}) {

@@ -323,7 +323,7 @@ void main() {
     expect(warms, atLaunch + 5, reason: 'closed: timer cancelled');
   });
 
-  testWidgets('stories: an error after start retries once, then shows Retry', (tester) async {
+  testWidgets('stories: an error after start retries on its own (1 s, then 3 s), then shows Retry', (tester) async {
     await _boot(tester);
     await goToTab(tester, AppTab.shorts);
     await advance(tester, const Duration(seconds: 1));
@@ -332,9 +332,16 @@ void main() {
     expect(fake.playing, {first});
 
     fake.fail(first);
-    await advance(tester, const Duration(seconds: 1));
-    expect(fake.created, 2, reason: 'retried on its own');
+    await advance(tester, const Duration(milliseconds: 500));
+    expect(fake.created, 1, reason: 'not at once: a dropped network needs a moment');
+    await advance(tester, const Duration(milliseconds: 700));
+    expect(fake.created, 2, reason: 'retried on its own after 1 s');
     expect(fake.playing, contains(1));
+    expect(find.text(s.retry), findsNothing);
+
+    fake.fail(fake.created - 1);
+    await advance(tester, const Duration(seconds: 3, milliseconds: 200));
+    expect(fake.created, 3, reason: 'again after 3 s');
     expect(find.text(s.retry), findsNothing);
 
     fake.fail(fake.created - 1);

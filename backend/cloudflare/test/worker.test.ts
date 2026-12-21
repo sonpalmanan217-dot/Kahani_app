@@ -273,6 +273,28 @@ describe("routes", () => {
     await short.arrayBuffer();
   });
 
+  it("REVOKED_USERS refuses that user's valid tokens on every protected path", async () => {
+    const revokedEnv = { ...(env as unknown as Env), REVOKED_USERS: " user-9 , user-7" };
+    const callAs = async (path: string, e: Env) => {
+      const ctx = createExecutionContext();
+      const res = await worker.fetch(new Request(`${ORIGIN}${path}`), e, ctx);
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+    for (const p of ["/v/ep1/v1/master.m3u8", "/v/ep1/v1/720p/seg_00001.ts", "/k/ep1/v1/key.bin"]) {
+      const bad = await callAs(`${p}?t=${await tok({ u: "user-9" })}`, revokedEnv);
+      expect(bad.status, p).toBe(403);
+      expect(await bad.json()).toEqual({ error: "revoked" });
+      const ok = await callAs(`${p}?t=${await tok({ u: "user-1" })}`, revokedEnv);
+      expect(ok.status, p).toBe(200);
+      await ok.arrayBuffer();
+    }
+    // Unset again: the same token works.
+    const back = await callAs(`/k/ep1/v1/key.bin?t=${await tok({ u: "user-9" })}`, env as unknown as Env);
+    expect(back.status).toBe(200);
+    await back.arrayBuffer();
+  });
+
   it("master and media playlists are rewritten with the same token and never cached publicly", async () => {
     const t = await tok();
     const m = await call(`/v/ep1/v1/master.m3u8?t=${t}`);

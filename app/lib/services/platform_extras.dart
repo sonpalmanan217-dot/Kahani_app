@@ -21,7 +21,7 @@ class PlatformExtras {
     try {
       await _channel.invokeMethod<bool>('excludeFromBackup', path);
     } catch (e) {
-      debugPrint('excludeFromBackup failed: $e');
+      debugPrint('excludeFromBackup failed: ${e.runtimeType}');
     }
   }
 
@@ -36,7 +36,7 @@ class PlatformExtras {
       final id = await _channel.invokeMethod<String>('googleClientId');
       return (id == null || id.isEmpty) ? null : id;
     } catch (e) {
-      debugPrint('googleClientId failed: $e');
+      debugPrint('googleClientId failed: ${e.runtimeType}');
       return null;
     }
   }

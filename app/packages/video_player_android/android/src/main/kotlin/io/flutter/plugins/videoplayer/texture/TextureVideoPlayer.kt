@@ -10,6 +10,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import io.flutter.plugins.videoplayer.ExoPlayerEventListener
@@ -110,7 +111,11 @@ constructor(
         options: VideoPlayerOptions
     ): TextureVideoPlayer {
       return TextureVideoPlayer(events, surfaceProducer, asset.mediaItem, options) {
-        val builder = ExoPlayer.Builder(context)
+        // KAHANI FORK (see README.md): non-adaptive video decoders, so each decoder buffer
+        // is exactly one frame (the ImageReader texture ignores crop rectangles).
+        val renderersFactory =
+            DefaultRenderersFactory(context).setMediaCodecSelector(NonAdaptiveVideoCodecSelector)
+        val builder = ExoPlayer.Builder(context, renderersFactory)
         // KAHANI FORK (see README.md): start playback on 1 s of buffer instead of
         // ExoPlayer's 2.5 s, so READY arrives partway through the first HLS segment.
         // min 15 s / max 30 s buffered, 1 s to start, 2 s after a rebuffer.

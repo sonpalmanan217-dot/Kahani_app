@@ -753,6 +753,57 @@ drop policy if exists "own likes read" on public.user_likes;
 create policy "own likes read" on public.user_likes for select to authenticated
   using (user_id = (select auth.uid()));
 
+-- ---- user-writable rows: bounded (any anonymous account can write these through
+-- the REST API, so cap their size and count). Ids use the same format video-token
+-- accepts; NOT VALID = existing rows are not re-checked, new writes are.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'user_progress_episode_id_fmt') then
+    alter table public.user_progress add constraint user_progress_episode_id_fmt
+      check (episode_id ~ '^[A-Za-z0-9_-]{1,120}$') not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'user_list_series_id_fmt') then
+    alter table public.user_list add constraint user_list_series_id_fmt
+      check (series_id ~ '^[A-Za-z0-9_-]{1,120}$') not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_display_name_len') then
+    alter table public.profiles add constraint profiles_display_name_len
+      check (char_length(display_name) <= 100) not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_language_len') then
+    alter table public.profiles add constraint profiles_language_len
+      check (char_length(language) <= 10) not valid;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_interests_cap') then
+    alter table public.profiles add constraint profiles_interests_cap
+      check (cardinality(interests) <= 30 and char_length(array_to_string(interests, ',')) <= 600) not valid;
+  end if;
+end $$;
+
+-- At most N rows per user (trigger argument 1) in user_progress / user_list. An
+-- upsert of a row the user already has (argument 2 = its key column) always passes,
+-- so the app's progress sync keeps working at the cap.
+create or replace function public.cap_user_rows() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare n int; v_key text; v_exists boolean;
+begin
+  v_key := to_jsonb(new) ->> tg_argv[1];
+  execute format('select exists (select 1 from public.%I where user_id = $1 and %I = $2)', tg_table_name, tg_argv[1])
+    into v_exists using new.user_id, v_key;
+  if v_exists then return new; end if;
+  execute format('select count(*) from public.%I where user_id = $1', tg_table_name) into n using new.user_id;
+  if n >= tg_argv[0]::int then
+    raise exception 'row limit reached' using errcode = '54000';
+  end if;
+  return new;
+end $$;
+revoke execute on function public.cap_user_rows() from public, anon, authenticated;
+drop trigger if exists user_progress_cap on public.user_progress;
+create trigger user_progress_cap before insert on public.user_progress
+  for each row execute function public.cap_user_rows('5000', 'episode_id');
+drop trigger if exists user_list_cap on public.user_list;
+create trigger user_list_cap before insert on public.user_list
+  for each row execute function public.cap_user_rows('1000', 'series_id');
+
 -- ---- media jobs + publish log: admins
 drop policy if exists "admin media jobs" on public.media_jobs;
 create policy "admin media jobs" on public.media_jobs for all to authenticated
