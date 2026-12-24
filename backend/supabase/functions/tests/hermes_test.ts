@@ -626,14 +626,14 @@ Deno.test("hermes media: open uploads per key are capped and agent URLs expire i
   assertEquals(new URL(ok.body.data.upload_url).searchParams.get("X-Amz-Expires"), "7200");
   assertEquals(
     work().filter((c) => c.query.includes("agent_id="))[0].query,
-    '?select=status&agent_id=eq.11111111-0000-0000-0000-000000000001&or=(status.in.(queued,processing),and(status.eq.uploading,created_at.gt."2026-12-05T10:00:00Z"))&limit=10',
+    '?select=status&agent_id=eq.11111111-0000-0000-0000-000000000001&or=(status.in.(queued,processing),and(status.eq.uploading,created_at.gt."2026-12-05T10:00:00Z"))&limit=25',
   );
-  mine = Array(3).fill({ status: "uploading" });
+  mine = Array(5).fill({ status: "uploading" });
   const busy = await call(handler, act("request_upload", input));
   assertEquals([busy.status, busy.body.error], [429, "too_many_uploads"]);
-  mine = Array(10).fill({ status: "queued" });
+  mine = Array(25).fill({ status: "queued" });
   assertEquals((await call(handler, act("request_upload", input))).status, 429);
-  mine = [{ status: "uploading" }, { status: "uploading" }, { status: "queued" }];
+  mine = [...Array(4).fill({ status: "uploading" }), ...Array(20).fill({ status: "queued" })];
   assertEquals((await call(handler, act("request_upload", input))).status, 200);
   assertEquals(work().filter((c) => c.method === "POST").length, 2);
 });

@@ -129,7 +129,7 @@ STEPS FOR EVERY EPISODE
 5. The episode stays "pending_review" until the owner approves it in the admin panel.
    You cannot approve, publish or change a live episode, and you should never ask for a key that can.
 
-Limits: one upload per episode at a time, at most 3 open uploads per key, videos up to 2 GB
+Limits: one upload per episode at a time, at most 5 open uploads and 25 unpackaged videos per key (call finish_upload right after each PUT), videos up to 2 GB
 and 15 minutes (episodes are 1–2 minutes anyway). An upload link expires after 2 hours.
 
 episode.json

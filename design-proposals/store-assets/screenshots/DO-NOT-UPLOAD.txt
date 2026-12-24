@@ -1,0 +1,11 @@
+DO NOT UPLOAD these screenshots to Google Play or the App Store.
+
+They were made from an older build and show things the app does not have:
+- a Hindi app UI (the app's screens are English only; the stories are in Hindi),
+- an early-access screen ("tomorrow's story, today") and an "early" badge,
+- 5-9 minute parts (real parts are 1-2 minutes),
+- Premium in android-4.png (Android v1 has no Premium),
+- "Instagram" and "Hindi and English" in headlines.
+
+New screenshots wait until real series are live. Follow the "Screenshots" rules in
+docs/store/play-listing.md and docs/store/appstore-listing.md.

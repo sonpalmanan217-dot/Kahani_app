@@ -87,3 +87,6 @@ Thumbs.db
 .vscode/
 *.iml
 *.swp
+
+# Claude Code local state (agent worktrees, settings)
+.claude/

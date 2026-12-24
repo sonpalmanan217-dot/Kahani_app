@@ -421,7 +421,7 @@ waits in **Review queue** for you. Full guide: `backend/hermes/README.md`.
    permissions, review and revocation. `backend/hermes/publish_episode.py` needs them, so it is for
    the owner only.
 6. [ ] Optional: `HERMES_MAX_UPLOAD_MB` (Edge Function secret, default 2048) caps one agent video.
-   Agent upload links last 2 hours, and each key may have 3 open uploads and 10 unfinished jobs.
+   Agent upload links last 2 hours, and each key may have 5 open uploads and 25 unfinished jobs.
 
 ---
 

@@ -173,7 +173,7 @@ R2 keys, which skip every agent permission, the review queue and revocation. Nev
 keys, or the packaging server (`backend/media`), on the computer where an agent runs. The agent
 needs only `KAHANI_API_URL` and `KAHANI_AGENT_KEY`.
 
-Upload limits for agent keys: one open upload per item, 3 open uploads and 10 unfinished jobs per
+Upload limits for agent keys: one open upload per item, 5 open uploads and 25 unfinished jobs per
 key, links valid for 2 hours, videos up to 2 GB (`HERMES_MAX_UPLOAD_MB`). The packager also refuses
 files over `PACKAGER_MAX_INPUT_MB` (4096) or `PACKAGER_MAX_INPUT_SEC` (900) and deletes them.
 

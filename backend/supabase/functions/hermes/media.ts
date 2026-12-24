@@ -26,8 +26,8 @@ type Kind = keyof typeof tables;
 // Agent uploads are bounded: a short-lived URL, a few open uploads per key and
 // a size check before anything is queued for packaging.
 export const AGENT_VIDEO_TTL = 2 * 3600;
-export const MAX_OPEN_UPLOADS = 3;
-export const MAX_OPEN_JOBS = 10;
+export const MAX_OPEN_UPLOADS = 5;
+export const MAX_OPEN_JOBS = 25;
 export const DEFAULT_MAX_UPLOAD_MB = 2048;
 
 function maxUploadBytes(env: Context["env"]): number {
@@ -182,7 +182,7 @@ export const mediaTools: Tool[] = [
   tool(
     "request_upload",
     "media.upload",
-    "Create a signed PUT URL (videos: valid 2 hours). Send only file bytes to it without the agent key. For videos call finish_upload after PUT; at most 3 open uploads per key. For posters save the returned public_url on the content.",
+    `Create a signed PUT URL (videos: valid 2 hours). Send only file bytes to it without the agent key. For videos call finish_upload right after PUT (an unfinished upload holds a slot for 2 hours); at most ${MAX_OPEN_UPLOADS} open uploads and ${MAX_OPEN_JOBS} unpackaged videos per key. For posters save the returned public_url on the content.`,
     {
       purpose: oneOf("video", "poster"),
       kind: oneOf("episode", "short", "genre", "series"),
