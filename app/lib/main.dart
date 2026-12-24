@@ -117,7 +117,7 @@ class _KahaniAppState extends State<KahaniApp> with WidgetsBindingObserver {
   );
   late final ShareService share = ShareService();
   late final VideoPool videos = VideoPool(downloads: downloads, tokens: tokens);
-  late final ScreenSecurity security = ScreenSecurity(enabled: widget.platformServices);
+  late final ScreenSecurity security = ScreenSecurity(enabled: widget.platformServices && !AppConfig.storeCapture);
   late final UserSyncService sync = UserSyncService(
     prefs: prefs,
     auth: auth,

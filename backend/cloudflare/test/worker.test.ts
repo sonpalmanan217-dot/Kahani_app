@@ -1,7 +1,8 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import worker, { clearCatalogRefresh, clearKeyMemory, objectKey, parseRange, type Env } from "../src/index";
-import { keyDataUri, rewritePlaylist, withToken } from "../src/playlist";
+import { dropLowVariants, keyDataUri, rewritePlaylist, withToken } from "../src/playlist";
+import { minVideoSide } from "../src/index";
 import { signToken, verifyToken, type TokenPayload } from "../src/token";
 
 declare global {
@@ -303,7 +304,8 @@ describe("routes", () => {
     expect(m.headers.get("Cache-Control")).toBe("private, no-store");
     const mt = await text(m);
     expect(mt).toContain(`720p/index.m3u8?t=${t}`);
-    expect(mt).toContain(`480p/index.m3u8?foo=1&t=${t}`);
+    // MIN_VIDEO_SIDE defaults to 720: the 480p variant is not offered.
+    expect(mt).not.toContain("480p/index.m3u8");
     const p = await call(`/v/ep1/v1/720p/index.m3u8?t=${t}`);
     const pt = await text(p);
     expect(pt).toContain(`#EXT-X-KEY:METHOD=AES-128,URI="/k/ep1/v1/key.bin?t=${t}"`);
@@ -602,5 +604,64 @@ describe("routes", () => {
     const hd = await call("/healthz", { method: "HEAD" });
     expect(hd.status).toBe(200);
     expect(await text(hd)).toBe("");
+  });
+});
+
+describe("minimum video quality", () => {
+  // Exactly what package_hls.py writes (blank line after each variant).
+  const MASTER = [
+    "#EXTM3U",
+    "#EXT-X-VERSION:6",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1912336,AVERAGE-BANDWIDTH=1704740,RESOLUTION=720x1280,CODECS="avc1.4d401f,mp4a.40.2"',
+    "720p/index.m3u8",
+    "",
+    '#EXT-X-STREAM-INF:BANDWIDTH=4476034,AVERAGE-BANDWIDTH=4011251,RESOLUTION=1080x1920,CODECS="avc1.4d4028,mp4a.40.2"',
+    "1080p/index.m3u8",
+    "",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1164096,AVERAGE-BANDWIDTH=1025479,RESOLUTION=480x854,CODECS="avc1.4d401f,mp4a.40.2"',
+    "480p/index.m3u8",
+    "",
+    '#EXT-X-STREAM-INF:BANDWIDTH=659504,AVERAGE-BANDWIDTH=604424,RESOLUTION=360x640,CODECS="avc1.4d401e,mp4a.40.2"',
+    "360p/index.m3u8",
+    "",
+    '#EXT-X-STREAM-INF:BANDWIDTH=394048,AVERAGE-BANDWIDTH=365302,RESOLUTION=240x426,CODECS="avc1.4d4015,mp4a.40.2"',
+    "240p/index.m3u8",
+    "",
+  ].join("\n");
+  const uris = (pl: string) => pl.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"));
+
+  it("keeps only 720p and 1080p at 720, with their tags", () => {
+    const out = dropLowVariants(MASTER, 720);
+    expect(uris(out)).toEqual(["720p/index.m3u8", "1080p/index.m3u8"]);
+    expect(out.match(/#EXT-X-STREAM-INF/g)?.length).toBe(2);
+    expect(out).toContain("RESOLUTION=720x1280");
+    expect(out).not.toContain("RESOLUTION=480x854");
+    expect(out.startsWith("#EXTM3U\n#EXT-X-VERSION:6")).toBe(true);
+  });
+
+  it("480 floor keeps 480p; 0 keeps everything", () => {
+    expect(uris(dropLowVariants(MASTER, 480))).toEqual(["720p/index.m3u8", "1080p/index.m3u8", "480p/index.m3u8"]);
+    expect(dropLowVariants(MASTER, 0)).toBe(MASTER);
+  });
+
+  it("never removes every variant, and leaves media playlists alone", () => {
+    const tiny = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=240x426\n240p/index.m3u8\n";
+    expect(dropLowVariants(tiny, 720)).toBe(tiny);
+    expect(dropLowVariants(MEDIA_PL, 720)).toBe(MEDIA_PL);
+  });
+
+  it("drops low variants before tokens are added", () => {
+    const ctx = { token: "TOK.EN", requestUrl: new URL(`${ORIGIN}/v/ep1/v1/master.m3u8?t=TOK.EN`), mediaBaseUrl: ORIGIN };
+    const out = rewritePlaylist(dropLowVariants(MASTER, 720), ctx);
+    expect(uris(out).every((u) => u.includes("t=TOK.EN"))).toBe(true);
+    expect(uris(out).length).toBe(2);
+  });
+
+  it("MIN_VIDEO_SIDE: default 720, 0 turns it off, junk falls back", () => {
+    expect(minVideoSide({})).toBe(720);
+    expect(minVideoSide({ MIN_VIDEO_SIDE: "" })).toBe(720);
+    expect(minVideoSide({ MIN_VIDEO_SIDE: "0" })).toBe(0);
+    expect(minVideoSide({ MIN_VIDEO_SIDE: "480" })).toBe(480);
+    expect(minVideoSide({ MIN_VIDEO_SIDE: "abc" })).toBe(720);
   });
 });

@@ -24,6 +24,11 @@ class AppConfig {
   /// (or pass --dart-define=APP_VERSION=... from CI).
   static const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
 
+  /// Store-screenshot builds only (`--dart-define=KAHANI_STORE_CAPTURE=true`):
+  /// turns off the screenshot/recording block so the player can be captured.
+  /// Never set for a build that is uploaded to a store.
+  static const storeCapture = bool.fromEnvironment('KAHANI_STORE_CAPTURE');
+
   // ---- Content backend (Supabase). Empty = bundled demo feed. ----
   static const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 

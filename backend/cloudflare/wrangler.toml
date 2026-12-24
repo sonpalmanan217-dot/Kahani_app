@@ -20,6 +20,8 @@ bucket_name = "kahani-media"
 MEDIA_BASE_URL = "https://kahani-media.tracksync.tech"
 # Admin panel origin(s) allowed to call the Worker from a browser (comma-separated).
 ADMIN_ORIGIN = "https://kahani-admin.tracksync.tech"
+# Lowest video quality offered (shorter side in px). 720 = only 720p/1080p; "0" = all qualities.
+MIN_VIDEO_SIDE = "720"
 
 # Secret (NOT in this file):  npx wrangler secret put MEDIA_TOKEN_SECRET
 # Use the same value as the Supabase function secret MEDIA_TOKEN_SECRET.

@@ -16,7 +16,7 @@
 // the cache. Playlists are rewritten per request so every URI
 // (segments, child playlists, EXT-X-KEY, EXT-X-MAP) carries the same token.
 
-import { inlineKeyRequested, keyDataUri, rewritePlaylist } from "./playlist";
+import { dropLowVariants, inlineKeyRequested, keyDataUri, rewritePlaylist } from "./playlist";
 import { verifyToken } from "./token";
 
 export interface Env {
@@ -32,6 +32,20 @@ export interface Env {
    * code needed). Rotating MEDIA_TOKEN_SECRET on both sides revokes everyone.
    */
   REVOKED_USERS?: string;
+  /**
+   * Lowest quality offered to players, as the video's shorter side in pixels
+   * (default 720: only 720p and 1080p are listed in master playlists). "0"
+   * offers every quality again (480p/360p/240p for weak networks).
+   */
+  MIN_VIDEO_SIDE?: string;
+}
+
+/** MIN_VIDEO_SIDE as a number; default 720, invalid values fall back to it. */
+export function minVideoSide(env: Pick<Env, "MIN_VIDEO_SIDE">): number {
+  const raw = env.MIN_VIDEO_SIDE?.trim();
+  if (raw === undefined || raw === "") return 720;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 720;
 }
 
 const CATALOG_CACHE = "public, max-age=60, stale-while-revalidate=600";
@@ -516,7 +530,8 @@ async function serveProtected(key: string, url: URL, req: Request, env: Env, ctx
       const buf = await (keyP ?? loadInlineKey());
       if (buf && buf.byteLength === 16) inlineKey = keyDataUri(new Uint8Array(buf));
     }
-    const text = rewritePlaylist(source, {
+    const filtered = key.endsWith("/master.m3u8") ? dropLowVariants(source, minVideoSide(env)) : source;
+    const text = rewritePlaylist(filtered, {
       token: token as string,
       requestUrl: url,
       mediaBaseUrl: env.MEDIA_BASE_URL,

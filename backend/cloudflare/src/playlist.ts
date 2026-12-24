@@ -139,6 +139,38 @@ function withParam(uri: string, name: string, value: string): string {
   return `${path}?${parts.join("&")}${frag}`;
 }
 
+/**
+ * Master playlists only: drop variants whose shorter side is below `minSide`
+ * (e.g. 720 keeps 720p/1080p, drops 480p/360p/240p), so neither the Android
+ * player's network guess nor a dip in speed can pick a blurry quality. Never
+ * drops everything: if no variant would remain, the playlist is unchanged.
+ * Variants without RESOLUTION (audio-only) are kept. `minSide` <= 0 = off.
+ */
+export function dropLowVariants(text: string, minSide: number): string {
+  if (!(minSide > 0) || !text.includes("#EXT-X-STREAM-INF")) return text;
+  const lines = text.split(/\r?\n/);
+  const low = (tag: string): boolean => {
+    const m = /RESOLUTION=(\d+)x(\d+)/.exec(tag);
+    return m !== null && Math.min(Number(m[1]), Number(m[2])) < minSide;
+  };
+  let kept = 0;
+  for (const l of lines) if (l.startsWith("#EXT-X-STREAM-INF") && !low(l)) kept++;
+  if (kept === 0) return text;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith("#EXT-X-I-FRAME-STREAM-INF") && low(l)) continue;
+    if (l.startsWith("#EXT-X-STREAM-INF") && low(l)) {
+      // Skip the tag and its URI line (the next non-empty, non-tag line).
+      while (i + 1 < lines.length && (lines[i + 1].trim() === "" || (lines[i + 1].startsWith("#") && !lines[i + 1].startsWith("#EXT")))) i++;
+      if (i + 1 < lines.length && !lines[i + 1].startsWith("#")) i++;
+      continue;
+    }
+    out.push(l);
+  }
+  return out.join("\n");
+}
+
 export function rewritePlaylist(text: string, ctx: RewriteContext): string {
   const lines = text.split(/\r?\n/);
   const out = lines.map((line) => {
