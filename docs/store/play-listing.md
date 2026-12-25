@@ -27,7 +27,7 @@ Watch at your own pace
 • Pick up where you stopped with Continue watching.
 
 Discover a story
-• Swipe through Stories and continue any story from part 2.
+• Swipe through Stories and keep watching from the next part.
 • Search by story name or reel code.
 • Try Surprise me when you want a new pick.
 

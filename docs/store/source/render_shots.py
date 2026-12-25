@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render App Store marketing screenshots from real iPhone captures.
 
-Usage: render_shots.py <captures-dir> <out-dir>
+Usage: render_shots.py <captures-dir> <out-dir> [apple|play]
 Captures come from capture_ios.sh (1320x2868, iPhone 6.9"). Output: 24-bit RGB PNGs
 at 1320x2868 (6.9") and 1206x2622 (6.3"). Headlines follow docs/store design spec:
 no prices, rankings, "new/free", calls to action or other platforms' names.
@@ -21,9 +21,13 @@ SHOTS = [
     ("4_stories", "stories.png", "Swipe into|your next story", "पसंद आई? भाग 2 से आगे देखें।", "15,94,88,.55", ""),
 ]
 SIZES = [(1320, 2868, "6.9in"), (1206, 2622, "6.3in")]
+# Google Play (Android captures are 1080x1920, so the card is a little narrower to fit).
+PLAY_SIZES = [(1080, 1920, "play")]
+PLAY_CARD = "880"
 
 
-def main(src, out):
+def main(src, out, target="apple"):
+    sizes = PLAY_SIZES if target == "play" else SIZES
     os.makedirs(out, exist_ok=True)
     work = tempfile.mkdtemp()
     try:
@@ -35,8 +39,10 @@ def main(src, out):
             capture = Image.open(os.path.join(src, cap)).convert("RGB")
             capture.save(os.path.join(work, cap))
             ar = capture.height / capture.width
-            for w, h, label in SIZES:
+            for w, h, label in sizes:
                 params = dict(w=w, h=h, img=cap, head=head, hi=hi, tint=tint, ar=f"{ar:.5f}")
+                if target == "play":
+                    params.update(cw=PLAY_CARD, cardTop="560")
                 if ticket:
                     params["ticket"] = ticket
                 url = "file://" + os.path.join(work, "shot.html") + "#" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
@@ -55,4 +61,4 @@ def main(src, out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "apple")
