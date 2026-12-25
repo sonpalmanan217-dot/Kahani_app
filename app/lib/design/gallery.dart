@@ -188,7 +188,7 @@ class _DesignGalleryState extends State<DesignGallery> with SingleTickerProvider
                     KMetaLine([
                       'Mythology',
                       '1:52',
-                      'Watched on Instagram',
+                      'Watched in a reel',
                     ], style: KText.caption.copyWith(color: c.inkMuted)),
                     const SizedBox(height: 8),
                     Row(

@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- Store screenshot template. Rendered by render_shots.py with headless Chrome.
+     URL hash: #w=1320&h=2868&img=capture.png&head=Line1|Line2&hi=...&tint=r,g,b,a&ticket=K107
+     The phone area is ALWAYS a real, unedited app capture. -->
+<html><head><meta charset="utf-8">
+<style>
+@font-face{font-family:Rozha;src:url(fonts/RozhaOne-Regular.ttf)}
+@font-face{font-family:Poppins;src:url(fonts/Poppins-Bold.ttf);font-weight:700}
+@font-face{font-family:NotoDeva;src:url(fonts/NotoSansDevanagari-SemiBold.ttf);font-weight:600}
+html,body{margin:0;overflow:hidden}
+#c{position:relative;overflow:hidden;background:linear-gradient(180deg,#141C3F 0%,#1B2650 36%,#3B1D3A 74%,#6E1D26 100%)}
+#glow{position:absolute;inset:0}
+#grain{position:absolute;inset:0;opacity:.05;mix-blend-mode:overlay}
+#arch{position:absolute;left:50%;transform:translateX(-50%)}
+#cap{position:absolute;left:0;right:0;text-align:center}
+#head{font-family:Rozha,serif;color:#FFFBF6;line-height:1.06;letter-spacing:-.5px;margin:0}
+#head .a{color:#F5C451}
+#hi{font-family:NotoDeva,sans-serif;font-weight:600;color:#FFE9C7;margin:0;white-space:nowrap}
+#card{position:absolute;overflow:hidden;background:#000}
+#card img{width:100%;height:100%;object-fit:cover;display:block}
+#ticket{position:absolute;display:flex;align-items:center;justify-content:center;gap:.28em;background:#A84A0A;color:#fff;
+ font-family:Poppins,sans-serif;font-weight:700;letter-spacing:2px;transform:rotate(-5deg);
+ -webkit-mask:radial-gradient(circle at 0 50%,transparent var(--n),#000 calc(var(--n) + 1px)) left/51% 100% no-repeat,
+              radial-gradient(circle at 100% 50%,transparent var(--n),#000 calc(var(--n) + 1px)) right/51% 100% no-repeat;
+ box-shadow:inset 0 0 0 2px rgba(255,255,255,.18)}
+#tw{position:absolute;filter:drop-shadow(0 20px 40px rgba(0,0,0,.55))}
+</style></head><body>
+<div id="c"><div id="glow"></div>
+<svg id="grain" width="100%" height="100%"><filter id="f"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#f)"/></svg>
+<svg id="arch" viewBox="0 0 888 1500" preserveAspectRatio="none" fill="none" stroke="#F5C451" stroke-opacity=".16" stroke-width="3">
+ <path d="M24 1500 V560 C24 330 170 200 300 150 C360 128 400 100 420 60 Q444 10 468 60 C488 100 528 128 588 150 C718 200 864 330 864 560 V1500"/>
+ <path d="M64 1500 V585 C64 380 196 262 318 214 C372 193 408 168 426 132 Q444 96 462 132 C480 168 516 193 570 214 C692 262 824 380 824 585 V1500"/>
+</svg>
+<div id="cap"><p id="head"></p><p id="hi" lang="hi"></p></div>
+<div id="card"><img id="img"></div>
+<div id="tw"><div id="ticket"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg><span id="code"></span></div></div>
+</div>
+<script>
+const q=Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+const W=+q.w, H=+q.h, k=W/1320;           // all sizes designed for the 1320-wide App Store canvas
+const S=v=>Math.round(v*k)+'px';
+const c=document.getElementById('c'); c.style.width=W+'px'; c.style.height=H+'px';
+const t=(q.tint||'240,122,34,.5');
+document.getElementById('glow').style.background=`radial-gradient(ellipse 75% 40% at 50% 64%, rgba(${t}) 0%, transparent 70%)`;
+// caption
+const cap=document.getElementById('cap'); cap.style.top=S(q.capTop||150); cap.style.padding=`0 ${S(88)}`;
+const head=document.getElementById('head'); head.style.fontSize=S(q.hs||112);
+const [l1,l2]=(q.head||'').split('|'); head.innerHTML=`${l1}<br><span class="a">${l2||''}</span>`;
+const hi=document.getElementById('hi'); hi.textContent=q.hi||''; hi.style.fontSize=S(q.his||56); hi.style.marginTop=S(26); hi.style.lineHeight='1.4';
+// card: keeps the capture's own aspect ratio
+const cw=+(q.cw||1000)*k, ar=+(q.ar||(2868/1320)), ch=cw*ar, ctop=+(q.cardTop||600)*k, cleft=(W-cw)/2;
+const card=document.getElementById('card'); Object.assign(card.style,{width:cw+'px',height:ch+'px',left:cleft+'px',top:ctop+'px',borderRadius:S(64),
+ boxShadow:`0 0 0 ${S(4)} rgba(245,196,81,.42), 0 ${S(56)} ${S(110)} ${S(-24)} rgba(0,0,0,.70), 0 0 ${S(180)} rgba(240,122,34,.22)`});
+document.getElementById('img').src=q.img;
+const arch=document.getElementById('arch'); Object.assign(arch.style,{width:(cw+120*k)+'px',height:(ch+160*k)+'px',top:(ctop-70*k)+'px'});
+// ticket (screenshot 1 only): straddles the card's top-right corner
+const tw=document.getElementById('tw');
+if(q.ticket){document.getElementById('code').textContent=q.ticket;const tk=document.getElementById('ticket');
+ Object.assign(tk.style,{width:S(330),height:S(108),fontSize:S(54),borderRadius:S(10)});tk.style.setProperty('--n',S(16));
+ Object.assign(tw.style,{left:(cleft+cw-330*k+36*k)+'px',top:(ctop-54*k)+'px'});} else tw.style.display='none';
+document.fonts.ready.then(()=>{ // never let the Hindi line wrap
+ let fs=parseFloat(hi.style.fontSize); while(hi.scrollWidth>hi.clientWidth+1&&fs>30){fs-=2;hi.style.fontSize=fs+'px'}
+ document.title='ready';});
+</script></body></html>

@@ -23,9 +23,9 @@ Pick up a story from a reel, swipe through Stories or revisit a favourite episod
 ### Description (1252/4000)
 
 ```text
-Saw a story in an Instagram reel and want to know what happens next? Enter the code from the reel in Kahani to find that part. You can also start on Home and pick a story that catches your eye.
+Saw Part 1 of a story in a short reel and want to know what happens next? Enter the code from the reel in Kahani to find that part. You can also start on Home and pick a story that catches your eye.
 
-These short, vertical stories are told in Hindi. Menus and buttons are in English.
+Most stories are short, vertical videos told in Hindi. Menus and buttons are in English.
 
 Watch at your own pace
 • Tap to pause. Swipe up to move to the next available part.
@@ -46,8 +46,6 @@ Make it yours
 Start watching as a guest. You can manage optional usage reporting and delete your data in Profile.
 
 For help, write to hello@tracksync.dev.
-
-Kahani is an independent app. It is not affiliated with, endorsed by or sponsored by Instagram or Meta. Instagram is a trademark of Instagram, LLC.
 
 Terms of Use
 https://kahani.tracksync.tech/terms

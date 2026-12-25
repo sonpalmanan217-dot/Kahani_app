@@ -14,11 +14,11 @@ Please tell us your phone model, whether you use Android or iPhone, and what wen
 
 Kahani is for teens and adults **13 or older**. If you are under 13, please do not use it. Teens should review the Terms and Privacy Policy with a parent or guardian. If you are a parent or guardian with a concern about a story or a young person's data, e-mail **hello@tracksync.dev**. Include the story name or Support ID if available. Please leave out identity documents.
 
-### How do I watch Part 2 from an Instagram story?
+### How do I watch Part 2 of a story I saw in a reel?
 
 If a reel shows an **app code**, look for the letter K followed by digits. Use the code from that reel.
 
-- choose **Came from Instagram?** or **Reel code** during setup, or **Reel code** on Home while you are new to Kahani. Type the code or paste a Kahani share link, or
+- choose **Came from a reel?** or **Reel code** during setup, or **Reel code** on Home while you are new to Kahani. Type the code or paste a Kahani share link, or
 - open **Search** and type the code.
 
 If you installed through a link on Google Play, Kahani may open the story automatically. On iPhone, paste the copied story link in the reel code field or reopen the original page and tap **Open in the Kahani app**.

@@ -215,7 +215,7 @@ class S {
   String get premiumExclusiveBadge => _t('PREMIUM EXCLUSIVE', 'प्रीमियम एक्सक्लूसिव');
   String get premiumExclusive => _t('Premium exclusive', 'प्रीमियम एक्सक्लूसिव');
   String get exclusiveSeriesNote => _t('Only for Premium members', 'सिर्फ़ प्रीमियम सदस्यों के लिए');
-  String get fromInstagramRow => _t('From Instagram', 'Instagram से');
+  String get fromInstagramRow => _t('From the reels', 'रील्स से');
   String get seeAll => _t('See all', 'सभी देखें');
 
   /// "Code K482"
@@ -556,8 +556,8 @@ class S {
   String get searchFieldHint => _t('Story or code', 'कहानियाँ या ऐप कोड खोजें');
   String get appCodeMatch => _t('APP CODE MATCH', 'ऐप कोड मिला');
   String get codeHelp => _t(
-    'Saw a code on Instagram? Type it here to jump straight to that episode.',
-    'Instagram पर कोड देखा? उसे यहाँ लिखें और सीधे उस एपिसोड पर जाएँ।',
+    'Saw a code in a reel? Type it here to jump straight to that episode.',
+    'रील में कोड देखा? उसे यहाँ लिखें और सीधे उस एपिसोड पर जाएँ।',
   );
   String get suggestedSearches => _t('Suggested searches', 'सुझाई गई खोजें');
   String get browseGenres => _t('Browse genres', 'शैलियाँ देखें');
@@ -755,8 +755,8 @@ class S {
   String version(String v) => _t('Version $v', 'वर्ज़न $v');
 
   // ---------------------------------------------------------------- 16 from insta
-  String get fromInstagram => _t('From Instagram', 'Instagram से');
-  String get watchedPart1 => _t('You watched Part 1 on Instagram', 'आपने भाग 1 Instagram पर देखा');
+  String get fromInstagram => _t('From the reels', 'रील्स से');
+  String get watchedPart1 => _t('You watched Part 1 in a reel', 'आपने भाग 1 रील में देखा');
 
   /// "Shakuni's Dice · Part 2"
   String titleWithPart(String title, String part) => part.isEmpty ? title : '$title · $part';
@@ -778,7 +778,7 @@ class S {
   String get episodeNotFound => _t("This episode isn't available yet.", 'यह एपिसोड अभी उपलब्ध नहीं है।');
 
   // "Came from Instagram?" code entry (Interests, Home for new viewers).
-  String get cameFromInstagram => _t('Came from Instagram?', 'Instagram से आए हैं?');
+  String get cameFromInstagram => _t('Came from a reel?', 'रील से आए हैं?');
   String get enterReelCode => _t('Enter a code or paste a link', 'कोड डालें या लिंक पेस्ट करें');
   String get reelCodeSub => _t(
     "Use a code from the reel, like K482, or paste a Kahani story link.",
@@ -827,17 +827,17 @@ class S {
   String get partWord => _t('PART', 'भाग');
 
   /// Story thread stops: "Part 1 · On Instagram" → "Part 2 · Now".
-  String get threadOnInstagram => _t('On Instagram', 'Instagram पर');
+  String get threadOnInstagram => _t('In a reel', 'रील में');
   String get threadNow => _t('Now', 'अभी');
 
   /// Semantics of the Instagram glyph on Part-2 cards.
-  String get part1OnInstagram => _t('Part 1 was on Instagram', 'भाग 1 Instagram पर था');
+  String get part1OnInstagram => _t('Part 1 was in a reel', 'भाग 1 रील में था');
 
   /// "PART 1 · WATCHED ON INSTAGRAM"
-  String watchedOnInstagramKicker(int n) => _t('PART $n · WATCHED ON INSTAGRAM', 'भाग $n · INSTAGRAM पर देखा');
+  String watchedOnInstagramKicker(int n) => _t('PART $n · WATCHED IN A REEL', 'भाग $n · रील में देखा');
 
   /// Episode row meta for parts that ran on Instagram.
-  String get watchedOnInstagram => _t('On Instagram', 'Instagram पर');
+  String get watchedOnInstagram => _t('In a reel', 'रील में');
 
   /// "Parts 3–5 are already here" / "Part 3 is already here"; "3 more parts
   /// are already here" when the [parts] numbers skip (a range would promise
